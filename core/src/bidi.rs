@@ -89,19 +89,27 @@ pub const RLM: char = '\u{200F}';
 /// character, so a line that starts with a number or a Latin name would
 /// turn left to right. Each such line gets a RIGHT-TO-LEFT MARK in front,
 /// so every line reads right to left, as it did in the composer. Empty
-/// lines and quoted lines ("> ") are left as they are.
+/// lines and quoted lines ("> ") are left as they are, and so is a
+/// signature typed by hand: from its "-- " separator on (RFC 3676 4.3),
+/// nothing is marked, so readers still recognise the separator.
 pub fn mark_rtl_lines(text: &str) -> String {
-    text.split('\n')
-        .map(|line| {
-            let blank = line.trim().is_empty();
-            if blank || line.starts_with('>') || first_strong_rtl(line) == Some(true) {
-                line.to_owned()
-            } else {
-                format!("{RLM}{line}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut out = String::with_capacity(text.len() + text.len() / 16);
+    let mut signature = false;
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        signature |= line.strip_suffix('\r').unwrap_or(line) == "-- ";
+        let keep = signature
+            || line.trim().is_empty()
+            || line.starts_with('>')
+            || first_strong_rtl(line) == Some(true);
+        if !keep {
+            out.push(RLM);
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -141,6 +149,14 @@ mod tests {
             "שלום\n12:30 בבית\n\u{200F}12:30\n\u{200F}Zoom מחר\n\n> quoted\n  "
         );
         // Marking twice changes nothing more.
+        assert_eq!(
+            mark_rtl_lines("שלום\n12:30\n-- \nMatteo\n12:30"),
+            "שלום\n\u{200F}12:30\n-- \nMatteo\n12:30"
+        );
+        assert_eq!(
+            mark_rtl_lines("שלום\r\n-- \r\nMatteo"),
+            "שלום\r\n-- \r\nMatteo"
+        );
         let once = mark_rtl_lines("Zoom מחר");
         assert_eq!(mark_rtl_lines(&once), once);
     }

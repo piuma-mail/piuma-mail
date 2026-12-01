@@ -1637,6 +1637,17 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_signature_separator_survives_flowed_text() {
+        let mut d = draft();
+        d.plain_text = true;
+        d.body = "שלום\n\n-- \nMatteo".into();
+        let raw = String::from_utf8(build(&d).unwrap().formatted()).unwrap();
+        assert!(raw.contains("format=flowed"));
+        let (plain, _) = sent_text(&d);
+        assert_eq!(plain, "שלום\n\n-- \nMatteo");
+    }
+
+    #[test]
     fn a_kept_draft_gains_no_marks() {
         let mut d = draft();
         d.body = "שלום\nPDF קובץ".into();
@@ -1645,7 +1656,8 @@ mod tests {
         assert_eq!(back.body.replace("\r\n", "\n"), "שלום\nPDF קובץ");
         d.plain_text = true;
         let raw = build_unsent(&d).unwrap().formatted();
-        assert!(!String::from_utf8_lossy(&raw).contains('\u{200F}'));
+        let back = crate::imap::parse_draft(&raw);
+        assert_eq!(back.body.replace("\r\n", "\n"), "שלום\nPDF קובץ");
     }
 
     #[test]
