@@ -16,16 +16,20 @@ database, so regenerate it with a recent Python after a Unicode release:
 
     python3 tools/gen_bidi_table.py
 
+`--check` writes nothing and fails when either file differs from what
+this Python's Unicode version gives.
+
 The Dart output is already as `dart format` leaves it, and the Rust
 output is kept out of `rustfmt`'s way, so regenerating with the same
 Unicode version gives the same bytes. The data is the Unicode
-Character Database's, under the Unicode License v3: the generated file
+Character Database's, under the Unicode License v3: each generated file
 carries its notice, and the full text is in
 app/assets/licenses/Unicode-3.0.txt (shown on the app's licenses screen,
 listed in THIRD_PARTY.md).
 """
 
 import pathlib
+import sys
 import unicodedata
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -74,7 +78,8 @@ def header():
     )
 
 
-def write_rust(rs):
+def rust(rs):
+    """The table as Rust, for core/src/bidi_table.rs."""
     kinds = "".join(s for _, s in rs)
     starts = "".join(
         "    "
@@ -85,7 +90,7 @@ def write_rust(rs):
     letters = "\\\n    ".join(
         kinds[i:i + 70] for i in range(0, len(kinds), 70)
     )
-    OUT_RS.write_text(
+    return (
         f"{header()}"
         "\n"
         "/// Where each run of [`KINDS`] starts, ascending.\n"
@@ -95,13 +100,12 @@ def write_rust(rs):
         "];\n\n"
         "/// One letter per run: L, R (R or AL) or N (not strong).\n"
         "#[rustfmt::skip]\n"
-        f"pub(crate) static KINDS: &[u8; {len(rs)}] = b\"\\\n    {letters}\";\n",
-        encoding="utf-8",
+        f"pub(crate) static KINDS: &[u8; {len(rs)}] = b\"\\\n    {letters}\";\n"
     )
 
 
-def main():
-    rs = runs()
+def dart(rs):
+    """The table as Dart, for app/lib/widgets/bidi_table.g.dart."""
     kinds = "".join(s for _, s in rs)
     # One element per line with a trailing comma, as `dart format` puts a
     # list that doesn't fit on one line.
@@ -109,7 +113,7 @@ def main():
     letters = "\n".join(
         f"    '{kinds[i:i + 70]}'" for i in range(0, len(kinds), 70)
     )
-    OUT.write_text(
+    return (
         f"{header()}"
         "\n"
         "// ignore_for_file: lines_longer_than_80_chars\n\n"
@@ -119,10 +123,26 @@ def main():
         "];\n\n"
         "/// One letter per run: L, R (R or AL) or N (not strong).\n"
         "const String bidiStrongKinds =\n"
-        f"{letters};\n",
-        encoding="utf-8",
+        f"{letters};\n"
     )
-    write_rust(rs)
+
+
+def main():
+    check = "--check" in sys.argv[1:]
+    rs = runs()
+    stale = []
+    for path, text in ((OUT, dart(rs)), (OUT_RS, rust(rs))):
+        if check:
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
+                stale.append(path.relative_to(ROOT).as_posix())
+        else:
+            path.write_text(text, encoding="utf-8")
+    if stale:
+        sys.exit(
+            f"Out of date for Unicode {unicodedata.unidata_version}: "
+            + ", ".join(stale)
+            + ". Run python3 tools/gen_bidi_table.py."
+        )
 
 
 if __name__ == "__main__":

@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
@@ -225,6 +228,23 @@ void main() {
     test('marks decide, isolates do not', () {
       expect(firstStrongDirection('\u200F123 abc'), TextDirection.rtl);
       expect(firstStrongDirection('\u2068Anna\u2069 مرحبا'), TextDirection.rtl);
+    });
+
+    test('as the engine reads it for the mail it sends', () {
+      // The same cases `core/src/bidi.rs` checks `first_strong_rtl`
+      // against, so the composer and the sent message agree.
+      final cases = jsonDecode(
+        File('../core/tests/fixtures/first_strong.json').readAsStringSync(),
+      ) as List<dynamic>;
+      expect(cases.length, greaterThan(20));
+      for (final c in cases.cast<List<dynamic>>()) {
+        final want = switch (c[1] as String?) {
+          'rtl' => TextDirection.rtl,
+          'ltr' => TextDirection.ltr,
+          _ => null,
+        };
+        expect(firstStrongDirection(c[0] as String), want, reason: c[0]);
+      }
     });
 
     test('a subject skips its reply prefixes', () {
