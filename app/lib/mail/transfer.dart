@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../design/look.dart' show Appearance;
+import 'phone_files.dart';
+
 /// Mail to and from other mail apps, and settings in a file: what
 /// Settings › Import and export, a folder's "Export folder…" and the
 /// selection's Export do. The defaults pretend, for the demo and tests;
@@ -101,6 +104,43 @@ class TransferUpdate {
   final TransferResult? result;
 }
 
+/// An import or export under way, or just ended. The source keeps it,
+/// not the page that started it: leaving the page neither stops it nor
+/// loses its end (a phone's file still moves into Downloads, a folder
+/// still refreshes), and coming back shows it again.
+class TransferJob extends ChangeNotifier {
+  TransferJob._(this.title, this.export);
+
+  final String title;
+  final bool export;
+
+  /// 0 to 1.
+  double fraction = 0;
+
+  /// Messages handled so far.
+  int messages = 0;
+
+  /// How it ended; null while it runs.
+  TransferResult? result;
+
+  /// Cancel was pressed: it stops between two messages.
+  bool stopping = false;
+
+  bool get running => result == null;
+
+  void _stop() {
+    stopping = true;
+    notifyListeners();
+  }
+
+  void _update(double fraction, int messages, TransferResult? result) {
+    this.fraction = fraction;
+    this.messages = messages;
+    this.result = result;
+    notifyListeners();
+  }
+}
+
 /// An account from a settings file: it fills the add-account form, and
 /// the password is asked for there.
 @immutable
@@ -159,12 +199,20 @@ class SettingsFileSummary {
 /// What applying a settings file did.
 @immutable
 class SettingsApplied {
-  const SettingsApplied({this.signaturesAdded = 0, this.signaturesWaiting = 0});
+  const SettingsApplied({
+    this.signaturesAdded = 0,
+    this.signaturesWaiting = 0,
+    this.appearance,
+  });
 
   final int signaturesAdded;
 
   /// Of accounts not added yet: applying again once they are brings them.
   final int signaturesWaiting;
+
+  /// The appearance now kept, read back after the file's was applied;
+  /// null when the file had none or it was not applied.
+  final Appearance? appearance;
 }
 
 /// Why a settings file was not read.
@@ -179,6 +227,87 @@ class SettingsFileException implements Exception {
 /// memory: a few steps of progress, then a summary.
 mixin TransferExtras {
   bool _cancelled = false;
+  TransferJob? _job;
+
+  /// Where a written file settles: a phone's moves into Downloads (a
+  /// content:// address comes back); elsewhere it stays. Tests replace it.
+  static Future<String> Function(String path) settle = (path) async =>
+      await PhoneFiles.toDownloads(path) ?? path;
+
+  /// The import or export under way, or the last one until
+  /// [forgetTransfer]: what Settings › Import and export shows.
+  TransferJob? get currentTransfer => _job;
+
+  /// Follows [updates] here, whatever page started it, and gives the job
+  /// to show. A finished export's file settles (see [settle]) before the
+  /// job ends; [onResult] hears the end. While another job runs the new
+  /// one is not kept as [currentTransfer] (it ends at once, busy).
+  TransferJob track(
+    String title,
+    bool export,
+    Stream<TransferUpdate> updates, {
+    void Function(TransferResult result)? onResult,
+  }) {
+    final job = TransferJob._(title, export);
+    if (!(_job?.running ?? false)) _job = job;
+    () async {
+      TransferResult? end;
+      try {
+        await for (final u in updates) {
+          var r = u.result;
+          if (r != null) r = await _settled(r);
+          job._update(u.fraction, u.messages, r);
+          if (r != null) {
+            end = r;
+            break;
+          }
+        }
+      } catch (e) {
+        end = TransferResult(export: export, error: '$e');
+        job._update(job.fraction, job.messages, end);
+      }
+      if (end == null) {
+        end = TransferResult(export: export, cancelled: true);
+        job._update(job.fraction, job.messages, end);
+      }
+      onResult?.call(end);
+    }();
+    return job;
+  }
+
+  /// A finished export whose file was written moves it into place.
+  Future<TransferResult> _settled(TransferResult r) async {
+    final path = r.path;
+    if (!r.export ||
+        path == null ||
+        r.cancelled ||
+        r.error != null ||
+        r.done == 0) {
+      return r;
+    }
+    final moved = await settle(path).catchError((_) => path);
+    return TransferResult(
+      export: r.export,
+      done: r.done,
+      rebuilt: r.rebuilt,
+      skipped: r.skipped,
+      skippedCount: r.skippedCount,
+      offline: r.offline,
+      path: moved,
+    );
+  }
+
+  /// Asks [job] to stop between two messages.
+  void stopTransfer(TransferJob job) {
+    if (!job.running || job.stopping) return;
+    job._stop();
+    cancelTransfer();
+  }
+
+  /// The person closed a finished job's summary: it is not shown again.
+  void forgetTransfer(TransferJob job) {
+    if (identical(_job, job) && !job.running) _job = null;
+  }
 
   /// Each step the pretend jobs take.
   @visibleForTesting

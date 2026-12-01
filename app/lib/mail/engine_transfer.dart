@@ -1,3 +1,4 @@
+import '../design/look.dart';
 import '../engine/api/engine.dart' as engine;
 import '../engine/api/transfer.dart' as t;
 import 'mail_source.dart';
@@ -205,6 +206,24 @@ mixin EngineTransfer on MailSource {
     return SettingsApplied(
       signaturesAdded: a.signaturesAdded,
       signaturesWaiting: a.signaturesWaiting,
+      appearance: appearance ? _storedAppearance() : null,
     );
+  }
+
+  /// The appearance as the engine keeps it now; null when it can't say.
+  static Appearance? _storedAppearance() {
+    try {
+      final a = engine.appearanceSettings();
+      return Appearance(
+        theme: ThemeChoice.values.byName(a.theme.name),
+        compact: a.compact,
+        previewLines: a.previewLines,
+        translateInto: a.translateInto,
+        language: a.language,
+        openOriginal: a.openOriginal,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }

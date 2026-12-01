@@ -1916,6 +1916,7 @@
   "transferSettingsNewer": "Este ficheiro vem de uma versão mais recente do Piuma. Atualize a app para o ler.",
   "transferSettingsSaved": "Definições guardadas como {name}",
   "transferSettingsNotSaved": "Não foi possível guardar as definições.",
+  "transferSettingsNotApplied": "Não foi possível aplicar as definições.",
   "fileTypeMbox": "Ficheiro de caixa de correio",
   "fileTypeZip": "Arquivo ZIP",
   "fileTypeSettings": "Definições do Piuma",

@@ -8018,6 +8018,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get transferSettingsNotSaved => 'Couldn’t save the settings.';
 
   @override
+  String get transferSettingsNotApplied => 'Couldn’t apply the settings.';
+
+  @override
   String get fileTypeMbox => 'Mailbox file';
 
   @override

@@ -1,11 +1,16 @@
+import 'dart:convert' show Utf8Encoder;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:piuma_mail/design/icons.dart';
+import 'package:piuma_mail/design/look.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/onboarding/add_account_screen.dart';
 import 'package:piuma_mail/settings/settings_screen.dart';
 import 'package:piuma_mail/settings/transfer_page.dart';
+import 'package:piuma_mail/widgets/button.dart';
 
 final _now = DateTime(2026, 10, 15, 10, 30);
 
@@ -15,6 +20,7 @@ Future<DemoMailSource> openTransfer(
   bool phone = false,
   bool dark = false,
   List<String>? saved,
+  DemoMailSource? using,
 }) async {
   tester.view.physicalSize = phone
       ? const Size(390, 844)
@@ -28,7 +34,7 @@ Future<DemoMailSource> openTransfer(
   phoneStagingPath = (name) async => '/tmp/piuma-test/$name';
   pickMailFiles = (label) async => ['/tmp/Takeout.mbox', '/tmp/loose.eml'];
   pickSettingsFile = (label) async => '/tmp/Piuma settings.json';
-  final source = DemoMailSource(now: _now);
+  final source = using ?? DemoMailSource(now: _now);
   await tester.pumpWidget(
     PiumaApp(
       initialDark: dark,
@@ -230,6 +236,165 @@ void main() {
     expect(transferFileName('', 'mbox'), 'Mail.mbox');
     expect(transferFileName('Caffè', 'mbox'), 'Caffè.mbox');
   });
+
+  test('File names stay short and never name a Windows device', () {
+    final long = transferFileName('a' * 500, 'mbox');
+    expect(long, '${'a' * 80}.mbox');
+    // Two bytes a letter: the byte cap comes first.
+    final wide = transferFileName('è' * 120, 'zip');
+    expect(
+      utf8Length(wide.substring(0, wide.length - 4)),
+      lessThanOrEqualTo(180),
+    );
+    expect(wide, endsWith('.zip'));
+    expect(transferFileName('CON', 'mbox'), 'CON_.mbox');
+    expect(transferFileName('nul', 'zip'), 'nul_.zip');
+    expect(transferFileName('Com1', 'mbox'), 'Com1_.mbox');
+    expect(transferFileName('Console', 'mbox'), 'Console.mbox');
+  });
+
+  testWidgets('An export goes on when the page is left, and its file settles', (
+    tester,
+  ) async {
+    final settled = <String>[];
+    final settle = TransferExtras.settle;
+    TransferExtras.settle = (path) async {
+      settled.add(path);
+      return 'content://downloads/1';
+    };
+    addTearDown(() => TransferExtras.settle = settle);
+    final source = await openTransfer(tester);
+    await tester.tap(find.text('Export…').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Cancel'), findsOneWidget);
+    // Away to another page while it runs.
+    await tester.tap(find.text('Storage'));
+    await tester.pump();
+    expect(find.byType(TransferPage), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    // It ended without the page, and its file moved all the same.
+    expect(settled.single, endsWith('.mbox'));
+    final job = source.currentTransfer!;
+    expect(job.running, isFalse);
+    expect(job.result!.path, 'content://downloads/1');
+    // Back: the summary is there and the buttons work again.
+    await tester.tap(find.text('Import and export'));
+    await tester.pumpAndSettle();
+    expect(find.text('Exported 1,238 messages'), findsOneWidget);
+    final export = tester.widget<PiumaButton>(
+      find.widgetWithText(PiumaButton, 'Export…').first,
+    );
+    expect(export.onPressed, isNotNull);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(source.currentTransfer, isNull);
+  });
+
+  testWidgets('A finished import refreshes its folder', (tester) async {
+    final source = _Recording(now: _now);
+    await openTransfer(tester, using: source);
+    await tester.tap(find.text('Choose files…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Imported 1,180 messages'), findsOneWidget);
+    expect(source.refreshed, [(source.accounts.first.id, 'INBOX')]);
+  });
+
+  testWidgets('An import stopped partway shows a warning, not a check', (
+    tester,
+  ) async {
+    final source = _Recording(now: _now, partial: true);
+    await openTransfer(tester, using: source);
+    await tester.tap(find.text('Choose files…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Imported 40 messages'), findsOneWidget);
+    final icons = tester
+        .widgetList<PiumaIconView>(find.byType(PiumaIconView))
+        .map((i) => i.icon);
+    expect(icons, contains(PiumaIcon.warning));
+    expect(icons, isNot(contains(PiumaIcon.check)));
+  });
+
+  testWidgets('Applied settings change the look at once', (tester) async {
+    final source = _Recording(now: _now);
+    await openTransfer(tester, using: source);
+    expect(
+      Theme.of(tester.element(find.byType(TransferPage))).brightness,
+      Brightness.light,
+    );
+    await tester.ensureVisible(find.text('Import…'));
+    await tester.tap(find.text('Import…'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Apply signatures and appearance'));
+    await tester.tap(find.text('Apply signatures and appearance'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 signature added.'), findsOneWidget);
+    final page = tester.element(find.byType(TransferPage));
+    expect(PiumaLook.of(page).theme, ThemeChoice.dark);
+    expect(Theme.of(page).brightness, Brightness.dark);
+  });
+
+  testWidgets('Settings that fail to apply say so', (tester) async {
+    final source = _Recording(now: _now, applyFails: true);
+    await openTransfer(tester, using: source);
+    await tester.ensureVisible(find.text('Import…'));
+    await tester.tap(find.text('Import…'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Apply signatures and appearance'));
+    await tester.tap(find.text('Apply signatures and appearance'));
+    await tester.pumpAndSettle();
+    expect(find.text('Couldn’t apply the settings.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+int utf8Length(String s) => const Utf8Encoder().convert(s).length;
+
+/// The demo, remembering what an import refreshed, and answering as told.
+class _Recording extends DemoMailSource {
+  _Recording({super.now, this.partial = false, this.applyFails = false});
+
+  final bool partial;
+  final bool applyFails;
+  final refreshed = <(int, String)>[];
+
+  @override
+  Future<void> refreshFolder(int accountId, String mailbox) async {
+    refreshed.add((accountId, mailbox));
+  }
+
+  @override
+  Stream<TransferUpdate> importMail(
+    int accountId,
+    String mailbox,
+    List<String> paths,
+  ) {
+    if (!partial) return super.importMail(accountId, mailbox, paths);
+    return Stream.value(
+      const TransferUpdate(
+        fraction: 0.3,
+        messages: 40,
+        result: TransferResult(
+          export: false,
+          done: 40,
+          error: 'the server went away',
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<SettingsApplied> applySettingsFile(
+    String path, {
+    required bool appearance,
+  }) async {
+    if (applyFails) throw StateError('disk full');
+    return const SettingsApplied(
+      signaturesAdded: 1,
+      appearance: Appearance(theme: ThemeChoice.dark),
+    );
+  }
 }
 
 /// A folder of the demo's first account.

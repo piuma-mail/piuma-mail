@@ -8067,6 +8067,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get transferSettingsNotSaved => 'No se pudieron guardar los ajustes.';
 
   @override
+  String get transferSettingsNotApplied =>
+      'No se pudieron aplicar los ajustes.';
+
+  @override
   String get fileTypeMbox => 'Archivo de buzón';
 
   @override

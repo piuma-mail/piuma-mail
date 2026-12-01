@@ -8063,6 +8063,10 @@ class AppLocalizationsPt extends AppLocalizations {
       'Não foi possível guardar as definições.';
 
   @override
+  String get transferSettingsNotApplied =>
+      'Não foi possível aplicar as definições.';
+
+  @override
   String get fileTypeMbox => 'Ficheiro de caixa de correio';
 
   @override

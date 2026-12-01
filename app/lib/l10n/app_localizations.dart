@@ -11596,6 +11596,12 @@ abstract class AppLocalizations {
   /// **'Couldn’t save the settings.'**
   String get transferSettingsNotSaved;
 
+  /// No description provided for @transferSettingsNotApplied.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t apply the settings.'**
+  String get transferSettingsNotApplied;
+
   /// No description provided for @fileTypeMbox.
   ///
   /// In en, this message translates to:

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -7,6 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../design/icons.dart';
+import '../design/look.dart';
 import '../design/motion.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
@@ -71,19 +73,43 @@ Future<String> Function(String name) phoneStagingPath = (name) async {
   return file.path;
 };
 
+/// Longest name before the extension, in characters and in UTF-8 bytes:
+/// well within what every file system takes (255 bytes), with room for
+/// the number a phone's Downloads adds to a name it already has.
+const _stemChars = 80;
+const _stemBytes = 180;
+
+/// Names Windows keeps for devices, whatever the extension.
+final _reserved = RegExp(
+  r'^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$',
+  caseSensitive: false,
+);
+
 /// A file name made from what the person calls a folder: letters, digits
-/// and a few signs, never a path.
+/// and a few signs, never a path, never too long, never a name Windows
+/// keeps for a device.
 String transferFileName(String name, String extension) {
-  final safe = name
+  var safe = name
       .replaceAll(RegExp(r'[^\p{L}\p{N} _\-()]', unicode: true), ' ')
       .trim()
       .replaceAll(RegExp(r'\s+'), ' ');
-  return '${safe.isEmpty ? 'Mail' : safe}.$extension';
+  final runes = safe.runes.toList();
+  if (runes.length > _stemChars) {
+    safe = String.fromCharCodes(runes.take(_stemChars));
+  }
+  while (utf8.encode(safe).length > _stemBytes) {
+    final r = safe.runes.toList();
+    safe = String.fromCharCodes(r.take(r.length - 1));
+  }
+  safe = safe.trim();
+  if (safe.isEmpty) safe = 'Mail';
+  if (_reserved.hasMatch(safe)) safe = '${safe}_';
+  return '$safe.$extension';
 }
 
 /// Where a file chosen to be written ends up: on a computer the save
 /// window; on a phone the app's staging, moved to Downloads once written
-/// (see [settleSaved]). Null when the person closed the window.
+/// (see [TransferExtras.settle]). Null when the person closed the window.
 Future<String?> chooseSavePath(
   String name,
   String label,
@@ -96,130 +122,53 @@ Future<String?> chooseSavePath(
   return pickTransferSaveLocation(name, label, extensions);
 }
 
-/// A phone's written file goes into Downloads; elsewhere it stays.
-Future<String> settleSaved(String path) async =>
-    await PhoneFiles.toDownloads(path) ?? path;
-
-/// A running import or export as the page shows it.
-class _Job {
-  _Job(this.title, this.export);
-  final String title;
-  final bool export;
-  double fraction = 0;
-  int messages = 0;
-}
-
-/// Runs an import or export: its progress, Cancel, then its summary with
-/// what was skipped. One at a time; the page and a folder's "Export
+/// Shows an import or export: its progress, Cancel, then its summary
+/// with what was skipped. The job is the source's ([TransferExtras.track]):
+/// it goes on when this is closed. The page and a folder's "Export
 /// folder…" both show it.
-class TransferRun extends StatefulWidget {
+class TransferRun extends StatelessWidget {
   const TransferRun({
     super.key,
     required this.source,
-    required this.title,
-    required this.export,
-    required this.updates,
-    this.onDone,
+    required this.job,
     this.onClose,
   });
 
   final MailSource source;
-  final String title;
-  final bool export;
-  final Stream<TransferUpdate> updates;
-
-  /// Hears the summary once it ends (a phone moves the file first).
-  final ValueChanged<TransferResult>? onDone;
+  final TransferJob job;
 
   /// Done, after the summary; hidden when null.
   final VoidCallback? onClose;
 
   @override
-  State<TransferRun> createState() => _TransferRunState();
-}
-
-class _TransferRunState extends State<TransferRun> {
-  late final _job = _Job(widget.title, widget.export);
-  StreamSubscription<TransferUpdate>? _sub;
-  TransferResult? _result;
-  bool _stopping = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _sub = widget.updates.listen((u) async {
-      var result = u.result;
-      final path = result?.path;
-      if (result != null &&
-          path != null &&
-          !result.cancelled &&
-          result.error == null) {
-        // A phone's file moves into Downloads once it is complete.
-        final moved = await settleSaved(path).catchError((_) => path);
-        result = TransferResult(
-          export: result.export,
-          done: result.done,
-          rebuilt: result.rebuilt,
-          skipped: result.skipped,
-          skippedCount: result.skippedCount,
-          offline: result.offline,
-          path: moved,
-        );
-      }
-      if (!mounted) return;
-      setState(() {
-        _job
-          ..fraction = u.fraction
-          ..messages = u.messages;
-        _result = result;
-      });
-      if (result != null) widget.onDone?.call(result);
-    });
-  }
-
-  @override
-  void dispose() {
-    // Leaving the page doesn't stop the job: it finishes on its own.
-    _sub?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final result = _result;
-    return AnimatedSwitcher(
-      duration: reduceMotion(context) ? Duration.zero : PiumaMotion.move,
-      switchInCurve: PiumaMotion.curve,
-      switchOutCurve: PiumaMotion.curve,
-      child: result == null
-          ? _Progress(
-              key: const ValueKey('progress'),
-              job: _job,
-              stopping: _stopping,
-              onCancel: () {
-                widget.source.cancelTransfer();
-                setState(() => _stopping = true);
-              },
-            )
-          : TransferSummary(
-              key: const ValueKey('summary'),
-              result: result,
-              onClose: widget.onClose,
-            ),
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: job,
+    builder: (context, _) {
+      final result = job.result;
+      return AnimatedSwitcher(
+        duration: reduceMotion(context) ? Duration.zero : PiumaMotion.move,
+        switchInCurve: PiumaMotion.curve,
+        switchOutCurve: PiumaMotion.curve,
+        child: result == null
+            ? _Progress(
+                key: const ValueKey('progress'),
+                job: job,
+                onCancel: () => source.stopTransfer(job),
+              )
+            : TransferSummary(
+                key: const ValueKey('summary'),
+                result: result,
+                onClose: onClose,
+              ),
+      );
+    },
+  );
 }
 
 class _Progress extends StatelessWidget {
-  const _Progress({
-    super.key,
-    required this.job,
-    required this.stopping,
-    required this.onCancel,
-  });
+  const _Progress({super.key, required this.job, required this.onCancel});
 
-  final _Job job;
-  final bool stopping;
+  final TransferJob job;
   final VoidCallback onCancel;
 
   @override
@@ -257,7 +206,7 @@ class _Progress extends StatelessWidget {
                 label: l.cancel,
                 kind: PiumaButtonKind.secondary,
                 size: PiumaButtonSize.compact,
-                onPressed: stopping ? null : onCancel,
+                onPressed: job.stopping ? null : onCancel,
               ),
             ],
           ),
@@ -293,7 +242,8 @@ class TransferSummary extends StatelessWidget {
     final r = result;
     final hint = PiumaType.small.copyWith(color: c.muted);
     final failed = (r.error != null || r.busy) && r.done == 0 && !r.cancelled;
-    final ok = !failed && !r.cancelled;
+    // Stopped partway by an error: what was done stays, with a warning.
+    final ok = !failed && !r.cancelled && r.error == null;
     final headline = r.cancelled
         ? (r.export ? l.transferExportStopped : l.transferImportStopped)
         : r.busy
@@ -718,10 +668,9 @@ class _TransferPageState extends State<TransferPage> {
   MailAccount? _importAccount;
   AccountFolder? _importFolder;
 
-  /// The job under way or just ended, with its key so a new one starts
-  /// fresh.
-  ({Key key, String title, bool export, Stream<TransferUpdate> updates})? _run;
-  late bool _running = widget.source.transferRunning;
+  /// The job under way or just ended: the source's, so one started
+  /// before the page was left is shown again.
+  TransferJob? _job;
 
   String? _settingsPath;
   SettingsFileSummary? _settings;
@@ -739,18 +688,42 @@ class _TransferPageState extends State<TransferPage> {
     _importAccount = first;
     _exportFolder = inbox;
     _importFolder = inbox;
+    _follow(widget.source.currentTransfer);
   }
+
+  @override
+  void dispose() {
+    _job?.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  void _follow(TransferJob? job) {
+    _job?.removeListener(_changed);
+    _job = job;
+    job?.addListener(_changed);
+  }
+
+  /// A job runs: here, or one the engine still has.
+  bool get _running =>
+      (_job?.running ?? false) || widget.source.transferRunning;
 
   AccountFolder? _named(AccountFolder? f, AppLocalizations l) =>
       f != null && f.mailbox == 'INBOX'
       ? AccountFolder(mailbox: 'INBOX', name: l.inbox)
       : f;
 
-  void _start(String title, bool export, Stream<TransferUpdate> updates) {
-    setState(() {
-      _running = true;
-      _run = (key: UniqueKey(), title: title, export: export, updates: updates);
-    });
+  void _start(
+    String title,
+    bool export,
+    Stream<TransferUpdate> updates, {
+    void Function(TransferResult)? onResult,
+  }) {
+    final job = widget.source.track(title, export, updates, onResult: onResult);
+    setState(() => _follow(job));
   }
 
   Future<void> _export() async {
@@ -786,12 +759,19 @@ class _TransferPageState extends State<TransferPage> {
     if (account == null || folder == null || _running) return;
     final paths = await pickMailFiles(l.fileTypeMailFiles);
     if (paths.isEmpty || !mounted) return;
+    final source = widget.source;
     _start(
       l.transferImporting(
         '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}',
       ),
       false,
       widget.source.importMail(account.id, folder.mailbox, paths),
+      // The folder shows what came in, even once the page is left.
+      onResult: (r) {
+        if (r.done > 0) {
+          source.refreshFolder(account.id, folder.mailbox).ignore();
+        }
+      },
     );
   }
 
@@ -827,15 +807,21 @@ class _TransferPageState extends State<TransferPage> {
       phone: widget.phone,
     );
     if (path == null || !mounted) return;
-    String note;
+    String? name;
     try {
       await widget.source.exportSettings(path);
-      final saved = await settleSaved(path);
-      note = l.transferSettingsSaved(saved.split(RegExp(r'[\\/]')).last);
+      await TransferExtras.settle(path);
+      // The name as written: on a phone the place it moves to is a
+      // content:// address, whose end is a number.
+      name = path.split(RegExp(r'[\\/]')).last;
     } catch (_) {
-      note = l.transferSettingsNotSaved;
+      name = null;
     }
-    if (mounted) setState(() => _settingsNote = note);
+    if (!mounted) return;
+    final note = name == null
+        ? l.transferSettingsNotSaved
+        : l.transferSettingsSaved(bidiArg(context, name));
+    setState(() => _settingsNote = note);
   }
 
   Future<void> _importSettings() async {
@@ -865,13 +851,30 @@ class _TransferPageState extends State<TransferPage> {
   }
 
   Future<void> _apply() async {
+    final l = AppLocalizations.of(context);
     final path = _settingsPath;
     if (path == null) return;
-    final applied = await widget.source.applySettingsFile(
-      path,
-      appearance: true,
-    );
-    if (mounted) setState(() => _applied = applied);
+    final SettingsApplied applied;
+    try {
+      applied = await widget.source.applySettingsFile(path, appearance: true);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _applied = null;
+          _settingsNote = l.transferSettingsNotApplied;
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    // The app takes the new look now, so a later change in Appearance
+    // starts from it instead of writing the old one back.
+    final look = applied.appearance;
+    if (look != null) PiumaLook.set(context, look);
+    setState(() {
+      _applied = applied;
+      _settingsNote = null;
+    });
   }
 
   /// The add-account form, filled in from the file.
@@ -921,7 +924,7 @@ class _TransferPageState extends State<TransferPage> {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     final hint = PiumaType.small.copyWith(color: c.muted);
-    final run = _run;
+    final job = _job;
     final noAccounts = widget.source.accounts.isEmpty;
     final settings = _settings;
     final applied = _applied;
@@ -1011,15 +1014,15 @@ class _TransferPageState extends State<TransferPage> {
                 ),
               ],
             ),
-            if (run != null)
+            if (job != null)
               TransferRun(
-                key: run.key,
+                key: ObjectKey(job),
                 source: widget.source,
-                title: run.title,
-                export: run.export,
-                updates: run.updates,
-                onDone: (_) => setState(() => _running = false),
-                onClose: () => setState(() => _run = null),
+                job: job,
+                onClose: () {
+                  widget.source.forgetTransfer(job);
+                  setState(() => _follow(null));
+                },
               ),
           ],
         ),
@@ -1072,8 +1075,9 @@ class _TransferPageState extends State<TransferPage> {
                                 ),
                                 Text(
                                   a.jmap
-                                      ? '${a.email} · JMAP'
-                                      : '${a.email} · ${a.imapHost}',
+                                      ? '${bidiArg(context, a.email)} · JMAP'
+                                      : '${bidiArg(context, a.email)} · '
+                                            '${bidiArg(context, a.imapHost)}',
                                   style: hint,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -1192,15 +1196,20 @@ Future<void> showExportMessages(
   );
   if (path == null || !context.mounted) return;
   final title = l.transferExportingMessages(messages.length);
-  final updates = source.exportMessages(messages, MailFileFormat.mbox, path);
+  final job = source.track(
+    title,
+    true,
+    source.exportMessages(messages, MailFileFormat.mbox, path),
+  );
   Widget panel(BuildContext context) => Padding(
     padding: EdgeInsets.symmetric(horizontal: phone ? PiumaSpace.s20 : 0),
     child: TransferRun(
       source: source,
-      title: title,
-      export: true,
-      updates: updates,
-      onClose: () => Navigator.of(context).pop(),
+      job: job,
+      onClose: () {
+        source.forgetTransfer(job);
+        Navigator.of(context).pop();
+      },
     ),
   );
   return phone
@@ -1229,7 +1238,7 @@ class _ExportFolderPanel extends StatefulWidget {
 
 class _ExportFolderPanelState extends State<_ExportFolderPanel> {
   MailFileFormat _format = MailFileFormat.mbox;
-  Stream<TransferUpdate>? _updates;
+  TransferJob? _job;
   late final int _count = widget.source.exportFolderSize(
     widget.account.id,
     widget.folder.mailbox,
@@ -1248,28 +1257,32 @@ class _ExportFolderPanelState extends State<_ExportFolderPanel> {
       phone: widget.phone,
     );
     if (path == null || !mounted) return;
-    setState(
-      () => _updates = widget.source.exportFolder(
+    final job = widget.source.track(
+      l.transferExporting(bidiArg(context, widget.folder.name)),
+      true,
+      widget.source.exportFolder(
         widget.account.id,
         widget.folder.mailbox,
         _format,
         path,
       ),
     );
+    setState(() => _job = job);
   }
 
   @override
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
-    final updates = _updates;
-    if (updates != null) {
+    final job = _job;
+    if (job != null) {
       return TransferRun(
         source: widget.source,
-        title: l.transferExporting(bidiArg(context, widget.folder.name)),
-        export: true,
-        updates: updates,
-        onClose: () => Navigator.of(context).pop(),
+        job: job,
+        onClose: () {
+          widget.source.forgetTransfer(job);
+          Navigator.of(context).pop();
+        },
       );
     }
     return Column(

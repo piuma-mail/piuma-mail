@@ -8082,6 +8082,10 @@ class AppLocalizationsDe extends AppLocalizations {
       'Die Einstellungen konnten nicht gespeichert werden.';
 
   @override
+  String get transferSettingsNotApplied =>
+      'Die Einstellungen konnten nicht übernommen werden.';
+
+  @override
   String get fileTypeMbox => 'Postfachdatei';
 
   @override

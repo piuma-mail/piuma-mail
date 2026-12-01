@@ -8091,6 +8091,10 @@ class AppLocalizationsFr extends AppLocalizations {
       'Impossible d’enregistrer les réglages.';
 
   @override
+  String get transferSettingsNotApplied =>
+      'Impossible d’appliquer les réglages.';
+
+  @override
   String get fileTypeMbox => 'Fichier de boîte aux lettres';
 
   @override

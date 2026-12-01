@@ -8090,6 +8090,10 @@ class AppLocalizationsIt extends AppLocalizations {
   String get transferSettingsNotSaved => 'Impossibile salvare le impostazioni.';
 
   @override
+  String get transferSettingsNotApplied =>
+      'Impossibile applicare le impostazioni.';
+
+  @override
   String get fileTypeMbox => 'File di posta';
 
   @override

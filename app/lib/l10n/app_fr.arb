@@ -1916,6 +1916,7 @@
   "transferSettingsNewer": "Ce fichier vient d’une version plus récente de Piuma. Mettez l’app à jour pour le lire.",
   "transferSettingsSaved": "Réglages enregistrés sous {name}",
   "transferSettingsNotSaved": "Impossible d’enregistrer les réglages.",
+  "transferSettingsNotApplied": "Impossible d’appliquer les réglages.",
   "fileTypeMbox": "Fichier de boîte aux lettres",
   "fileTypeZip": "Archive ZIP",
   "fileTypeSettings": "Réglages Piuma",

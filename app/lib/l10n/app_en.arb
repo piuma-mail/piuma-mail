@@ -2565,6 +2565,7 @@
   "transferSettingsSaved": "Settings saved as {name}",
   "@transferSettingsSaved": {"placeholders": {"name": {"type": "String"}}},
   "transferSettingsNotSaved": "Couldn’t save the settings.",
+  "transferSettingsNotApplied": "Couldn’t apply the settings.",
   "fileTypeMbox": "Mailbox file",
   "fileTypeZip": "ZIP archive",
   "fileTypeSettings": "Piuma settings",
