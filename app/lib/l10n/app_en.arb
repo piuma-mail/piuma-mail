@@ -2570,6 +2570,8 @@
   "fileTypeSettings": "Piuma settings",
   "fileTypeMailFiles": "Email files",
   "transferSelectionExport": "Export as .mbox…",
+  "transferExportingMessages": "{count, plural, =1{Exporting 1 message} other{Exporting {count} messages}}",
+  "@transferExportingMessages": {"placeholders": {"count": {"type": "int", "format": "decimalPattern"}}},
   "lockSetting": "Lock Piuma",
   "lockSettingHint": "Ask for your PIN, or this device’s own unlock, to open Piuma.",
   "lockAfter": "Lock after",

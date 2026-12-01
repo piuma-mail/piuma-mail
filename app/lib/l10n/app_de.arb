@@ -1921,6 +1921,7 @@
   "fileTypeSettings": "Piuma-Einstellungen",
   "fileTypeMailFiles": "E-Mail-Dateien",
   "transferSelectionExport": "Als .mbox exportieren …",
+  "transferExportingMessages": "{count, plural, =1{1 Nachricht wird exportiert} other{{count} Nachrichten werden exportiert}}",
   "lockSetting": "Piuma sperren",
   "lockSettingHint": "Zum Öffnen von Piuma nach deiner PIN oder der Entsperrung dieses Geräts fragen.",
   "lockAfter": "Sperren nach",

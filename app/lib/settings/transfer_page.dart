@@ -1172,6 +1172,42 @@ Future<void> showExportFolder(
       : showPiumaDialog<void>(context, label: title, builder: panel);
 }
 
+/// "Export as .mbox…" on picked mail: where the file goes, then the
+/// export's progress and summary, in a sheet on the phone and a dialog
+/// elsewhere. [name] suggests the file's name.
+Future<void> showExportMessages(
+  BuildContext context, {
+  required MailSource source,
+  required List<MailCopy> messages,
+  required String name,
+  bool phone = false,
+}) async {
+  if (messages.isEmpty) return;
+  final l = AppLocalizations.of(context);
+  final path = await chooseSavePath(
+    transferFileName(name, 'mbox'),
+    l.fileTypeMbox,
+    const ['mbox'],
+    phone: phone,
+  );
+  if (path == null || !context.mounted) return;
+  final title = l.transferExportingMessages(messages.length);
+  final updates = source.exportMessages(messages, MailFileFormat.mbox, path);
+  Widget panel(BuildContext context) => Padding(
+    padding: EdgeInsets.symmetric(horizontal: phone ? PiumaSpace.s20 : 0),
+    child: TransferRun(
+      source: source,
+      title: title,
+      export: true,
+      updates: updates,
+      onClose: () => Navigator.of(context).pop(),
+    ),
+  );
+  return phone
+      ? showPiumaSheet<void>(context, label: title, builder: panel)
+      : showPiumaDialog<void>(context, label: title, builder: panel);
+}
+
 class _ExportFolderPanel extends StatefulWidget {
   const _ExportFolderPanel({
     required this.source,

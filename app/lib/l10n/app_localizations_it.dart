@@ -8105,6 +8105,21 @@ class AppLocalizationsIt extends AppLocalizations {
   String get transferSelectionExport => 'Esporta come .mbox…';
 
   @override
+  String transferExportingMessages(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Esportazione di $countString messaggi',
+      one: 'Esportazione di 1 messaggio',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get lockSetting => 'Blocca Piuma';
 
   @override

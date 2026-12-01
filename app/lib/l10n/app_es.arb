@@ -1921,6 +1921,7 @@
   "fileTypeSettings": "Ajustes de Piuma",
   "fileTypeMailFiles": "Archivos de correo",
   "transferSelectionExport": "Exportar como .mbox…",
+  "transferExportingMessages": "{count, plural, =1{Exportando 1 mensaje} other{Exportando {count} mensajes}}",
   "lockSetting": "Bloquear Piuma",
   "lockSettingHint": "Pedir tu PIN, o el desbloqueo de este dispositivo, para abrir Piuma.",
   "lockAfter": "Bloquear tras",

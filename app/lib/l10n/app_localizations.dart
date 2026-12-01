@@ -11626,6 +11626,12 @@ abstract class AppLocalizations {
   /// **'Export as .mbox…'**
   String get transferSelectionExport;
 
+  /// No description provided for @transferExportingMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Exporting 1 message} other{Exporting {count} messages}}'**
+  String transferExportingMessages(int count);
+
   /// No description provided for @lockSetting.
   ///
   /// In en, this message translates to:

@@ -8033,6 +8033,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get transferSelectionExport => 'Export as .mbox…';
 
   @override
+  String transferExportingMessages(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Exporting $countString messages',
+      one: 'Exporting 1 message',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get lockSetting => 'Lock Piuma';
 
   @override

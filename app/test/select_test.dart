@@ -7,6 +7,7 @@ import 'package:piuma_mail/inbox/selection_panel.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
+import 'package:piuma_mail/settings/transfer_page.dart';
 
 final _now = DateTime(2026, 10, 15, 10, 30);
 
@@ -189,6 +190,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(await source.inboxUnread(), 2);
     expect(find.text('Mark as read'), findsOneWidget);
+  });
+
+  testWidgets('Export as .mbox writes every message of the picked ones', (
+    tester,
+  ) async {
+    final names = <String>[];
+    pickTransferSaveLocation = (name, label, extensions) async {
+      names.add(name);
+      return '/tmp/piuma-test/$name';
+    };
+    final source = await _pump(tester);
+    await _pickThree(tester);
+    final picked = [
+      for (final r in await source.page(0, 10))
+        if (const {
+          'Dinner on Friday?',
+          'Re: Print quote',
+          'Trip photos',
+        }.contains(r.subject))
+          r,
+    ];
+    var messages = 0;
+    for (final r in picked) {
+      messages += (await source.conversation(r)).length;
+    }
+    await tester.tap(find.text('Export as .mbox…'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(find.text('Exporting $messages messages'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(names.single, 'Piuma 2026-10-15.mbox');
+    expect(find.text('Exported $messages messages'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    // The picked ones stay picked.
+    expect(find.text('3 of 5 selected'), findsOneWidget);
+  });
+
+  testWidgets('one picked conversation is named after its subject', (
+    tester,
+  ) async {
+    final names = <String>[];
+    pickTransferSaveLocation = (name, label, extensions) async {
+      names.add(name);
+      return '/tmp/piuma-test/$name';
+    };
+    await _pump(tester);
+    await _cmdTap(tester, 'Dinner on Friday?');
+    await tester.tap(find.text('Export as .mbox…'));
+    await tester.pumpAndSettle();
+    expect(names.single, 'Dinner on Friday.mbox');
   });
 
   testWidgets('opening a message reads it', (tester) async {
