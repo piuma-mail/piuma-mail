@@ -47,6 +47,10 @@ pub struct MboxReader<R> {
     index: usize,
     started: bool,
     done: bool,
+    /// For tests: the most bytes a message held, and the longest line
+    /// read once a message was too large.
+    #[cfg(test)]
+    peak: (usize, usize),
 }
 
 impl<R: BufRead> MboxReader<R> {
@@ -59,6 +63,8 @@ impl<R: BufRead> MboxReader<R> {
             index: 0,
             started: false,
             done: false,
+            #[cfg(test)]
+            peak: (0, 0),
         }
     }
 
@@ -183,8 +189,13 @@ impl<R: BufRead> Iterator for MboxReader<R> {
         let mut line = Vec::new();
         loop {
             // Never shorter than a `From ` line: a message close to the
-            // limit must still see the next one start.
-            let cap = (self.max.saturating_sub(raw.len()) + 1).max(FROM_LINE_MAX + 1);
+            // limit must still see the next one start. Once it is too
+            // large, only a `From ` line is worth reading.
+            let cap = if too_large {
+                FROM_LINE_MAX + 1
+            } else {
+                (self.max.saturating_sub(raw.len()) + 1).max(FROM_LINE_MAX + 1)
+            };
             let cut = match self.line(&mut line, cap) {
                 Ok(Some(cut)) => cut,
                 Ok(None) => {
@@ -196,7 +207,16 @@ impl<R: BufRead> Iterator for MboxReader<R> {
                     return Some(Err(e));
                 }
             };
-            if blank && separator(&line) {
+            #[cfg(test)]
+            {
+                self.peak.0 = self.peak.0.max(raw.len());
+                if too_large {
+                    self.peak.1 = self.peak.1.max(line.len());
+                }
+            }
+            // A cut line is never a `From ` line, even if what is left of
+            // it reads as one.
+            if blank && !cut && separator(&line) {
                 self.next_from = Some(std::mem::take(&mut line));
                 break;
             }
@@ -208,12 +228,13 @@ impl<R: BufRead> Iterator for MboxReader<R> {
                 raw.extend_from_slice(b"\r\n");
             }
             blank = line.is_empty();
-            if blank {
-                continue;
+            if !blank {
+                let text = if quoted(&line) { &line[1..] } else { &line[..] };
+                raw.extend_from_slice(text);
+                raw.extend_from_slice(b"\r\n");
             }
-            let text = if quoted(&line) { &line[1..] } else { &line[..] };
-            raw.extend_from_slice(text);
-            raw.extend_from_slice(b"\r\n");
+            // Empty lines count too: a file of nothing but line ends
+            // never fills memory.
             if cut || raw.len() > self.max {
                 too_large = true;
                 raw = Vec::new();
@@ -607,6 +628,54 @@ mod tests {
         assert_eq!(back.len(), 2);
         assert_eq!(back[0], Err(MboxSkip::TooLarge { index: 1 }));
         assert_eq!(back[1].clone().unwrap().index, 2);
+    }
+
+    #[test]
+    fn empty_lines_never_grow_a_message_past_the_limit() {
+        let mut file = b"From a@b Thu Jan  1 00:00:00 1970\nSubject: blank\n\n".to_vec();
+        file.extend(std::iter::repeat_n(b'\n', 200_000));
+        file.extend_from_slice(b"From b@c Thu Jan  1 00:00:01 1970\nSubject: next\n\nok\n");
+        let mut reader = MboxReader::new(&file[..], 1000);
+        let back: Vec<_> = reader.by_ref().map(|r| r.unwrap()).collect();
+        assert_eq!(back.len(), 2, "{back:?}");
+        assert_eq!(back[0], Err(MboxSkip::TooLarge { index: 1 }));
+        assert_eq!(back[1].clone().unwrap().index, 2);
+        assert!(reader.peak.0 <= 1000 + 2, "{:?}", reader.peak);
+    }
+
+    #[test]
+    fn lines_of_a_message_too_large_are_read_short() {
+        // Once a message is too large, its lines are read only as far as
+        // a `From ` line could go, not up to the limit.
+        let max = 100_000;
+        let mut file = b"From a@b Thu Jan  1 00:00:00 1970\nSubject: big\n\n".to_vec();
+        for _ in 0..200 {
+            file.extend(std::iter::repeat_n(b'x', 999));
+            file.push(b'\n');
+        }
+        file.extend(std::iter::repeat_n(b'y', 1 << 20));
+        file.extend_from_slice(b"\n\nFrom b@c Thu Jan  1 00:00:01 1970\nSubject: next\n\nok\n");
+        let mut reader = MboxReader::new(&file[..], max);
+        let back: Vec<_> = reader.by_ref().map(|r| r.unwrap()).collect();
+        assert_eq!(back.len(), 2, "{back:?}");
+        assert_eq!(back[0], Err(MboxSkip::TooLarge { index: 1 }));
+        assert_eq!(back[1].clone().unwrap().index, 2);
+        assert!(reader.peak.1 <= FROM_LINE_MAX + 1, "{:?}", reader.peak);
+    }
+
+    #[test]
+    fn a_cut_line_is_never_a_from_line() {
+        // A long line whose first bytes, cut and stripped of a `\r`, read
+        // as a `From ` line stays in the message.
+        let mut tricky = b"From x@y Thu Jan  1 00:00:01 1970".to_vec();
+        tricky.resize(FROM_LINE_MAX, b' ');
+        tricky.push(b'\r');
+        tricky.extend(std::iter::repeat_n(b'z', 50));
+        let mut file = b"From a@b Thu Jan  1 00:00:00 1970\nSubject: one\n\nhi\n\n".to_vec();
+        file.extend_from_slice(&tricky);
+        file.push(b'\n');
+        let back = read_all(&file, 1000);
+        assert_eq!(back, vec![Err(MboxSkip::TooLarge { index: 1 })]);
     }
 
     #[test]
