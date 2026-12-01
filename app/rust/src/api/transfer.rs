@@ -16,7 +16,7 @@ use piuma_core::settings_file::{self, SettingsFileError};
 use piuma_core::transfer::{self, ExportFormat, ExportSource, Progress, SkipReason, Skipped};
 use piuma_core::AccountId;
 
-use super::engine::{engine, store, EngineError, ErrorKind, MessageRef};
+use super::engine::{engine, reader, store, EngineError, ErrorKind, MessageRef};
 use crate::frb_generated::StreamSink;
 
 /// A job is running.
@@ -123,8 +123,18 @@ fn skipped(list: Vec<Skipped>) -> Vec<SkippedItem> {
         .collect()
 }
 
+/// The one job slot, held while a job runs and given back when dropped,
+/// so a job that panics or is dropped never keeps it.
+struct JobSlot;
+
+impl Drop for JobSlot {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Takes the one job slot, or says another job is running.
-fn start_job() -> Result<(), EngineError> {
+fn start_job() -> Result<JobSlot, EngineError> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err(EngineError::new(
             ErrorKind::Other,
@@ -132,6 +142,23 @@ fn start_job() -> Result<(), EngineError> {
         ));
     }
     CANCEL.store(false, Ordering::SeqCst);
+    Ok(JobSlot)
+}
+
+/// Runs a job off the runtime's workers: its file reading and writing
+/// (an mbox, a ZIP) blocks, so it gets a thread of its own that drives
+/// the job's network calls through the runtime. The slot is given back
+/// when it ends, however it ends.
+fn run_job<F>(slot: JobSlot, job: F) -> Result<(), EngineError>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let runtime = engine()?.runtime.handle().clone();
+    let inner = runtime.clone();
+    runtime.spawn_blocking(move || {
+        let _slot = slot;
+        inner.block_on(job);
+    });
     Ok(())
 }
 
@@ -183,7 +210,7 @@ impl ExportSource for Servers {
     ) -> Result<transfer::Fetched, String> {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.open.entry(account.0) {
             let opened = async {
-                let a = store().ok()?.account(account).ok()??;
+                let a = reader().ok()?.account(account).ok()??;
                 let login = crate::login::load(account).ok()?;
                 Remote::open(&a, &login).await.ok()
             }
@@ -207,10 +234,9 @@ fn run_export(
     path: String,
     sink: StreamSink<TransferEvent>,
 ) -> Result<(), EngineError> {
-    let engine = engine()?;
-    start_job()?;
-    let shared = engine.store.clone();
-    engine.runtime.spawn(async move {
+    let shared = engine()?.store.clone();
+    let slot = start_job()?;
+    run_job(slot, async move {
         let format = match format {
             MailExportFormat::Mbox => ExportFormat::Mbox,
             MailExportFormat::EmlZip => ExportFormat::EmlZip,
@@ -251,9 +277,7 @@ fn run_export(
                 ..Default::default()
             },
         });
-        RUNNING.store(false, Ordering::SeqCst);
-    });
-    Ok(())
+    })
 }
 
 /// Exports one folder of an account into `path`: every message, oldest
@@ -266,7 +290,7 @@ pub fn export_folder(
     sink: StreamSink<TransferEvent>,
 ) -> Result<(), EngineError> {
     let id = AccountId(account_id);
-    let mut uids = store()?.uids(id, &mailbox)?;
+    let mut uids = reader()?.uids(id, &mailbox)?;
     uids.sort_unstable();
     let messages = uids.into_iter().map(|u| (id, mailbox.clone(), u)).collect();
     run_export(messages, format, path, sink)
@@ -289,7 +313,7 @@ pub fn export_messages(
 /// How many messages a folder export writes, for the question before it.
 #[frb(sync)]
 pub fn export_folder_size(account_id: i64, mailbox: String) -> Result<u32, EngineError> {
-    Ok(store()?.uids(AccountId(account_id), &mailbox)?.len() as u32)
+    Ok(n(reader()?.message_count(AccountId(account_id), &mailbox)?))
 }
 
 /// Imports `.eml` and `.mbox` files (and Apple Mail `.mbox` folders) into
@@ -300,14 +324,13 @@ pub fn import_mail(
     paths: Vec<String>,
     sink: StreamSink<TransferEvent>,
 ) -> Result<(), EngineError> {
-    let engine = engine()?;
     let id = AccountId(account_id);
-    let account = store()?
+    let account = reader()?
         .account(id)?
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown account"))?;
     let login = crate::login::load(id)?;
-    start_job()?;
-    engine.runtime.spawn(async move {
+    let slot = start_job()?;
+    run_job(slot, async move {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         let event = match Remote::open(&account, &login).await {
             Err(e) => TransferEvent {
@@ -337,9 +360,7 @@ pub fn import_mail(
             }
         };
         let _ = sink.add(event);
-        RUNNING.store(false, Ordering::SeqCst);
-    });
-    Ok(())
+    })
 }
 
 // ------------------------------------------------------------ settings
@@ -402,38 +423,69 @@ fn read_settings(path: &str) -> Result<settings_file::SettingsFile, EngineError>
     if meta.len() > settings_file::FILE_MAX {
         return Err(settings_error(SettingsFileError::TooLarge));
     }
-    let data =
-        std::fs::read(path).map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
+    // The size can change while it is read: never more than the cap (one
+    // byte over says it is too large).
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(settings_file::FILE_MAX + 1).read_to_end(&mut data))
+        .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
     settings_file::read(&data).map_err(settings_error)
 }
 
 /// Writes the settings file at `path`: accounts without passwords,
-/// signatures, appearance. Never through a link.
+/// signatures, appearance. Never through a link, and whole or not at all:
+/// it is written next to `path` and renamed into place once complete, so
+/// a file it replaces is never left half written.
 pub fn export_settings(path: String) -> Result<(), EngineError> {
     let text = {
-        let store = store()?;
+        let store = reader()?;
         settings_file::write(&settings_file::collect(&store)?)
     };
-    let path = Path::new(&path);
-    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file()) {
-        return Err(EngineError::new(ErrorKind::Other, "not a plain file"));
-    }
-    let _ = std::fs::remove_file(path);
+    write_whole(Path::new(&path), text.as_bytes())
+        .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))
+}
+
+/// Writes `data` at `path` through `.name.part` beside it, then renames
+/// it over `path`. `path` may be a file to replace, never a link or a
+/// folder.
+fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a plain file",
+        ));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
+    let mut part_name = std::ffi::OsString::from(".");
+    part_name.push(name);
+    part_name.push(".part");
+    let part = path.with_file_name(part_name);
+    // One left by a write that crashed (a link there is removed, not
+    // followed).
+    let _ = std::fs::remove_file(&part);
+    let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)
-        .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
-    file.write_all(text.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))
+        .open(&part)
+        .and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        })
+        .and_then(|_| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
 
 /// What the settings file at `path` holds, checked.
 pub fn read_settings_file(path: String) -> Result<SettingsFileInfo, EngineError> {
     let file = read_settings(&path)?;
-    let mine = store()?.accounts()?;
+    let mine = reader()?.accounts()?;
     Ok(SettingsFileInfo {
         accounts: file
             .accounts
@@ -481,4 +533,42 @@ pub fn apply_settings_file(path: String, appearance: bool) -> Result<AppliedSett
         signatures_added,
         signatures_waiting,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_job_slot_is_given_back_even_after_a_panic() {
+        let slot = start_job().unwrap();
+        assert!(transfer_running());
+        assert!(start_job().is_err());
+        let caught = std::panic::catch_unwind(move || {
+            let _slot = slot;
+            panic!("a job that fails");
+        });
+        assert!(caught.is_err());
+        assert!(!transfer_running());
+        drop(start_job().unwrap());
+        assert!(!transfer_running());
+    }
+
+    #[test]
+    fn settings_are_written_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("piuma-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Piuma settings.json");
+        std::fs::write(&path, b"old").unwrap();
+        write_whole(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!dir.join(".Piuma settings.json.part").exists());
+        // A folder where the file would go is never replaced.
+        let folder = dir.join("folder.json");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(write_whole(&folder, b"x").is_err());
+        assert!(folder.is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
