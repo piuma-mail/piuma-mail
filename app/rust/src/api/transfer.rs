@@ -147,19 +147,29 @@ fn start_job() -> Result<JobSlot, EngineError> {
 
 /// Runs a job off the runtime's workers: its file reading and writing
 /// (an mbox, a ZIP) blocks, so it gets a thread of its own that drives
-/// the job's network calls through the runtime. The slot is given back
-/// when it ends, however it ends.
-fn run_job<F>(slot: JobSlot, job: F) -> Result<(), EngineError>
+/// the job's network calls through the runtime. The job gives back how it
+/// ended; the slot is given back before that is sent, so whoever hears
+/// it can start the next job straight away. A job that panics gives the
+/// slot back as it unwinds.
+fn run_job<F>(slot: JobSlot, sink: StreamSink<TransferEvent>, job: F) -> Result<(), EngineError>
 where
-    F: std::future::Future<Output = ()> + Send + 'static,
+    F: std::future::Future<Output = TransferEvent> + Send + 'static,
 {
     let runtime = engine()?.runtime.handle().clone();
     let inner = runtime.clone();
     runtime.spawn_blocking(move || {
-        let _slot = slot;
-        inner.block_on(job);
+        let event = inner.block_on(job);
+        finish(slot, event, |event| {
+            let _ = sink.add(event);
+        });
     });
     Ok(())
+}
+
+/// Gives the slot back, then says how the job ended.
+fn finish<T>(slot: JobSlot, event: T, deliver: impl FnOnce(T)) {
+    drop(slot);
+    deliver(event);
 }
 
 /// Sends progress at most every [`PROGRESS_EVERY`], and the last.
@@ -236,7 +246,7 @@ fn run_export(
 ) -> Result<(), EngineError> {
     let shared = engine()?.store.clone();
     let slot = start_job()?;
-    run_job(slot, async move {
+    run_job(slot, sink.clone(), async move {
         let format = match format {
             MailExportFormat::Mbox => ExportFormat::Mbox,
             MailExportFormat::EmlZip => ExportFormat::EmlZip,
@@ -259,7 +269,7 @@ fn run_export(
                 r.close().await;
             }
         }
-        let _ = sink.add(match done {
+        match done {
             Ok(r) => TransferEvent {
                 exported: Some(ExportSummary {
                     exported: n(r.exported),
@@ -276,7 +286,7 @@ fn run_export(
                 failed: Some(e.to_string()),
                 ..Default::default()
             },
-        });
+        }
     })
 }
 
@@ -330,9 +340,9 @@ pub fn import_mail(
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown account"))?;
     let login = crate::login::load(id)?;
     let slot = start_job()?;
-    run_job(slot, async move {
+    run_job(slot, sink.clone(), async move {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        let event = match Remote::open(&account, &login).await {
+        match Remote::open(&account, &login).await {
             Err(e) => TransferEvent {
                 failed: Some(EngineError::from(e).detail),
                 ..Default::default()
@@ -358,8 +368,7 @@ pub fn import_mail(
                     ..Default::default()
                 }
             }
-        };
-        let _ = sink.add(event);
+        }
     })
 }
 
@@ -539,8 +548,28 @@ pub fn apply_settings_file(path: String, appearance: bool) -> Result<AppliedSett
 mod tests {
     use super::*;
 
+    /// The tests that take the one job slot run one at a time.
+    static SLOT_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn the_job_slot_is_given_back_before_the_end_is_sent() {
+        let _one = SLOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = start_job().unwrap();
+        let mut heard = None;
+        finish(slot, "exported", |event| {
+            // Whoever hears the end can start the next job.
+            assert!(!transfer_running());
+            let next = start_job().unwrap();
+            heard = Some(event);
+            drop(next);
+        });
+        assert_eq!(heard, Some("exported"));
+        assert!(!transfer_running());
+    }
+
     #[test]
     fn the_job_slot_is_given_back_even_after_a_panic() {
+        let _one = SLOT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let slot = start_job().unwrap();
         assert!(transfer_running());
         assert!(start_job().is_err());
