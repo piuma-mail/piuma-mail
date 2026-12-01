@@ -779,23 +779,26 @@ impl Remote {
     }
 
     /// Whole messages of one folder, for an export: each uid with its
-    /// bytes, or None when the server has none for it (or it is too
-    /// large). IMAP fetches them a batch at a time.
+    /// bytes, or why there are none. IMAP fetches them a batch at a time,
+    /// and only while the folder's UIDVALIDITY is the stored one.
     pub async fn raw_many(
         &mut self,
         store: &Mutex<Store>,
         account: AccountId,
         mailbox: &str,
         uids: &[u32],
-    ) -> Result<Vec<(u32, Option<Vec<u8>>)>> {
+    ) -> Result<Vec<(u32, imap::Whole)>> {
         match self {
-            Remote::Imap(c) => Ok(c.raw_many(mailbox, uids).await?),
+            Remote::Imap(c) => Ok(c.raw_many(store, account, mailbox, uids).await?),
             Remote::Jmap(c) => {
                 let mut out = Vec::with_capacity(uids.len());
                 for &uid in uids {
                     match c.raw(store, account, mailbox, uid).await {
-                        Ok(raw) => out.push((uid, Some(raw))),
-                        Err(JmapError::Gone) => out.push((uid, None)),
+                        Ok(raw) if raw.len() > crate::guard::MESSAGE_MAX => {
+                            out.push((uid, imap::Whole::TooLarge))
+                        }
+                        Ok(raw) => out.push((uid, imap::Whole::Raw(raw))),
+                        Err(JmapError::Gone) => out.push((uid, imap::Whole::Missing)),
                         Err(e) => return Err(e.into()),
                     }
                 }

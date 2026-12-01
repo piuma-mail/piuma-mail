@@ -155,6 +155,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + fmt::Debug> Io for T {}
 
 type Session = async_imap::Session<Box<dyn Io>>;
 
+/// A whole message asked for by an export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Whole {
+    Raw(Vec<u8>),
+    /// The server keeps no body for it (any more).
+    Missing,
+    /// Larger than [`crate::guard::MESSAGE_MAX`].
+    TooLarge,
+}
+
 /// A logged-in IMAP connection and what the server can do.
 pub struct Connection {
     /// Always Some, except while IDLE holds the session.
@@ -1906,20 +1916,18 @@ impl Connection {
     }
 
     /// The Message-IDs of a folder's messages, without angle brackets,
-    /// read in pages so a large folder never comes in one answer.
+    /// read by UID in pages so a large folder never comes in one answer
+    /// and a message expunged meanwhile shifts nothing.
     pub async fn message_ids(&mut self, folder: &str) -> Result<HashSet<String>> {
-        const PAGE: u32 = 2_000;
+        const PAGE: usize = 2_000;
         let session = self.session()?;
-        let mailbox = session.examine(folder).await?;
+        session.examine(folder).await?;
+        let mut uids: Vec<u32> = session.uid_search("ALL").await?.into_iter().collect();
+        uids.sort_unstable();
         let mut ids = HashSet::new();
-        let mut start = 1;
-        while start <= mailbox.exists {
-            let end = (start + PAGE - 1).min(mailbox.exists);
+        for page in uids.chunks(PAGE) {
             let fetches: Vec<Fetch> = session
-                .fetch(
-                    format!("{start}:{end}"),
-                    "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
-                )
+                .uid_fetch(uid_set(page), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
                 .await?
                 .try_collect()
                 .await?;
@@ -1932,23 +1940,37 @@ impl Connection {
                     }
                 }
             }
-            start = end + 1;
         }
         Ok(ids)
     }
 
     /// Whole messages of one folder, for an export: each uid with its
-    /// bytes, or None when the server has no body for it or it is larger
-    /// than [`crate::guard::MESSAGE_MAX`]. Fetched a few at a time.
+    /// bytes, [`Whole::TooLarge`] past [`crate::guard::MESSAGE_MAX`], or
+    /// [`Whole::Missing`] when the server has no body for it. Fetched a
+    /// few at a time. The uids are the ones stored here: when the folder's
+    /// UIDVALIDITY is no longer the stored one they name other messages,
+    /// and nothing is fetched ([`ImapError::Renumbered`]).
     pub async fn raw_many(
         &mut self,
+        store: &Mutex<Store>,
+        account: AccountId,
         folder: &str,
         uids: &[u32],
-    ) -> Result<Vec<(u32, Option<Vec<u8>>)>> {
+    ) -> Result<Vec<(u32, Whole)>> {
         /// What one fetch may bring back.
         const BATCH_BYTES: u64 = 32 * 1024 * 1024;
+        /// Most messages in one fetch.
+        const BATCH_COUNT: usize = 200;
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
         let session = self.session()?;
-        session.examine(folder).await?;
+        let selected = session.examine(folder).await?;
+        let now = selected.uid_validity.ok_or(ImapError::NoUidValidity)?;
+        let stored = lock(store).mailbox_state(account, folder)?;
+        if stored.is_none_or(|s| s.uid_validity != now) {
+            return Err(ImapError::Renumbered);
+        }
         let sizes: Vec<Fetch> = session
             .uid_fetch(uid_set(uids), "(UID RFC822.SIZE)")
             .await?
@@ -1958,23 +1980,25 @@ impl Connection {
             .iter()
             .filter_map(|f| Some((f.uid?, u64::from(f.size?))))
             .collect();
-        let mut out: HashMap<u32, Option<Vec<u8>>> = HashMap::new();
+        let max = crate::guard::MESSAGE_MAX as u64;
+        let mut out: HashMap<u32, Vec<u8>> = HashMap::new();
+        let wanted: Vec<(u32, u64)> = uids
+            .iter()
+            .filter_map(|u| size.get(u).filter(|&&n| n <= max).map(|&n| (*u, n)))
+            .collect();
         let mut batch: Vec<u32> = Vec::new();
         let mut bytes = 0u64;
-        let wanted: Vec<u32> = uids
-            .iter()
-            .copied()
-            .filter(|u| {
-                size.get(u)
-                    .is_some_and(|&n| n <= crate::guard::MESSAGE_MAX as u64)
-            })
-            .collect();
-        for (i, uid) in wanted.iter().enumerate() {
-            batch.push(*uid);
-            bytes += size[uid];
-            let last = i + 1 == wanted.len();
-            if bytes < BATCH_BYTES && batch.len() < 200 && !last {
-                continue;
+        let mut i = 0;
+        while i < wanted.len() || !batch.is_empty() {
+            // A message joins the batch only if the batch still has room
+            // for it; one alone always goes.
+            if let Some(&(uid, n)) = wanted.get(i) {
+                if batch.is_empty() || (bytes + n <= BATCH_BYTES && batch.len() < BATCH_COUNT) {
+                    batch.push(uid);
+                    bytes += n;
+                    i += 1;
+                    continue;
+                }
             }
             let fetches: Vec<Fetch> = self
                 .session()?
@@ -1984,13 +2008,25 @@ impl Connection {
                 .await?;
             for f in &fetches {
                 if let (Some(uid), Some(body)) = (f.uid, f.body()) {
-                    out.insert(uid, Some(body.to_vec()));
+                    if body.len() as u64 <= max {
+                        out.insert(uid, body.to_vec());
+                    }
                 }
             }
             batch.clear();
             bytes = 0;
         }
-        Ok(uids.iter().map(|u| (*u, out.remove(u).flatten())).collect())
+        Ok(uids
+            .iter()
+            .map(|u| {
+                let whole = match out.remove(u) {
+                    Some(raw) => Whole::Raw(raw),
+                    None if size.get(u).is_some_and(|&n| n > max) => Whole::TooLarge,
+                    None => Whole::Missing,
+                };
+                (*u, whole)
+            })
+            .collect())
     }
 
     /// Files a sent message, already marked as read. Returns the folder.
@@ -2867,10 +2903,6 @@ fn classify_login(e: async_imap::error::Error) -> ImapError {
     }
 }
 
-/// Deletes `uids` of the selected folder for good: `\Deleted`, then
-/// `UID EXPUNGE`. Without UIDPLUS only a plain EXPUNGE is there, which
-/// would also remove what another app marked `\Deleted` and meant to
-/// keep a while: those lose the mark for the moment and get it back.
 /// APPENDLIMIT=n among the capabilities (RFC 7889); None when the server
 /// names no limit.
 fn append_limit(caps: &async_imap::types::Capabilities) -> Option<u64> {
@@ -2892,6 +2924,10 @@ pub fn bare_message_id(id: &str) -> String {
         .to_owned()
 }
 
+/// Deletes `uids` of the selected folder for good: `\Deleted`, then
+/// `UID EXPUNGE`. Without UIDPLUS only a plain EXPUNGE is there, which
+/// would also remove what another app marked `\Deleted` and meant to
+/// keep a while: those lose the mark for the moment and get it back.
 async fn expunge_only(session: &mut Session, uids: &[u32], uidplus: bool) -> Result<()> {
     if uids.is_empty() {
         return Ok(());

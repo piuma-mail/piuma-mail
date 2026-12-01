@@ -127,13 +127,11 @@ impl<R: BufRead> MboxReader<R> {
 /// Longest `From ` line looked at.
 const FROM_LINE_MAX: usize = 1_000;
 
-/// Whether a line opens a message: `From `, a sender, and a time.
+/// Whether a line opens a message: `From `, a sender, and a time that
+/// reads as one (a month, a day, `hh:mm`, a year), so a body line such as
+/// "From 9:00 to 17:00" in an mboxo file never splits a message.
 fn separator(line: &[u8]) -> bool {
-    line.starts_with(b"From ")
-        && line.len() <= FROM_LINE_MAX
-        && line
-            .windows(3)
-            .any(|w| w[0].is_ascii_digit() && w[1] == b':' && w[2].is_ascii_digit())
+    line.starts_with(b"From ") && line.len() <= FROM_LINE_MAX && from_line_time(line).is_some()
 }
 
 /// `>From `, `>>From `…: a quoted line, one `>` comes off.
@@ -184,7 +182,9 @@ impl<R: BufRead> Iterator for MboxReader<R> {
         let mut blank = false;
         let mut line = Vec::new();
         loop {
-            let cap = self.max.saturating_sub(raw.len()) + 1;
+            // Never shorter than a `From ` line: a message close to the
+            // limit must still see the next one start.
+            let cap = (self.max.saturating_sub(raw.len()) + 1).max(FROM_LINE_MAX + 1);
             let cut = match self.line(&mut line, cap) {
                 Ok(Some(cut)) => cut,
                 Ok(None) => {
@@ -219,7 +219,7 @@ impl<R: BufRead> Iterator for MboxReader<R> {
                 raw = Vec::new();
             }
         }
-        if too_large {
+        if too_large || raw.len() > self.max {
             return Some(Ok(Err(MboxSkip::TooLarge { index })));
         }
         Some(Ok(Ok(MboxEntry {
@@ -372,9 +372,20 @@ fn from_line_time(line: &[u8]) -> Option<i64> {
     let mon = month_number(words[month])?;
     let day: i64 = words.get(month + 1)?.parse().ok()?;
     let time = words.get(month + 2)?;
-    let mut hms = time.split(':').map(|p| p.parse::<i64>().ok());
+    // Digits only: "-1" or "+5" is no time.
+    let mut hms = time.split(':').map(|p| {
+        (!p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse::<i64>().ok())
+            .flatten()
+    });
     let (h, m) = (hms.next()??, hms.next()??);
-    let s = hms.next().flatten().unwrap_or(0);
+    let s = match hms.next() {
+        None => 0,
+        Some(s) => s?,
+    };
+    if hms.next().is_some() {
+        return None;
+    }
     let mut year = None;
     let mut zone = 0i64;
     for w in &words[month + 3..] {
@@ -389,7 +400,11 @@ fn from_line_time(line: &[u8]) -> Option<i64> {
         }
     }
     let year = year?;
-    if !(1..=31).contains(&day) || h > 23 || m > 59 || s > 60 {
+    if !(1..=31).contains(&day)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=60).contains(&s)
+    {
         return None;
     }
     Some(days_from_civil(year, mon, day) * 86_400 + h * 3600 + m * 60 + s - zone)
@@ -445,8 +460,18 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// The last second of 9999-12-31, UTC.
+const LAST_SECOND: i64 = 253_402_300_799;
+
+/// A time from a file or a header, kept within the years 1970 to 9999 that
+/// every date format here can write (a four-digit year, never negative).
+pub fn clamp_time(at: i64) -> i64 {
+    at.clamp(0, LAST_SECOND)
+}
+
 /// `Thu Nov  3 10:00:00 2026`, in UTC: the time of a `From ` line.
 pub fn asctime(at: i64) -> String {
+    let at = clamp_time(at);
     let days = at.div_euclid(86_400);
     let secs = at.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
@@ -464,6 +489,7 @@ pub fn asctime(at: i64) -> String {
 
 /// `03-Nov-2026 10:00:00 +0000`: an IMAP date-time, for APPEND.
 pub fn imap_date_time(at: i64) -> String {
+    let at = clamp_time(at);
     let days = at.div_euclid(86_400);
     let secs = at.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
@@ -480,6 +506,7 @@ pub fn imap_date_time(at: i64) -> String {
 
 /// `2026-11-03T10:00:00Z`: a JMAP UTCDate, for Email/import.
 pub fn utc_date(at: i64) -> String {
+    let at = clamp_time(at);
     let days = at.div_euclid(86_400);
     let secs = at.rem_euclid(86_400);
     let (y, m, d) = civil_from_days(days);
@@ -580,6 +607,61 @@ mod tests {
         assert_eq!(back.len(), 2);
         assert_eq!(back[0], Err(MboxSkip::TooLarge { index: 1 }));
         assert_eq!(back[1].clone().unwrap().index, 2);
+    }
+
+    #[test]
+    fn a_message_close_to_the_limit_still_sees_the_next_one() {
+        // Message 1 fills the limit but for a few bytes: the next `From `
+        // line must still be read whole, not cut to what is left.
+        let head = b"Subject: full\r\n\r\n";
+        let max = 2_000;
+        for spare in 0..40 {
+            let body_len = max - head.len() - 2 - spare;
+            let mut file = b"From a@b Thu Jan  1 00:00:00 1970\n".to_vec();
+            file.extend_from_slice(b"Subject: full\n\n");
+            file.extend(std::iter::repeat_n(b'x', body_len));
+            file.extend_from_slice(b"\n\nFrom b@c Thu Jan  1 00:00:01 1970\nSubject: next\n\nok\n");
+            let back = read_all(&file, max);
+            assert_eq!(back.len(), 2, "spare {spare}: {back:?}");
+            let one = back[0].clone().unwrap();
+            assert_eq!(one.raw.len(), max - spare, "spare {spare}");
+            let two = back[1].clone().unwrap();
+            assert_eq!(two.index, 2);
+            assert_eq!(two.raw, b"Subject: next\r\n\r\nok\r\n".to_vec());
+            assert_eq!(two.delivered, Some(1));
+        }
+    }
+
+    #[test]
+    fn a_time_in_a_body_is_not_a_from_line() {
+        // mboxo: "From 9:00 to 17:00" after an empty line stays in the body.
+        let file = b"From a@b Thu Jan  1 00:00:00 1970\nSubject: hours\n\nOpening hours:\n\nFrom 9:00 to 17:00 every day\n\nFrom b@c Thu Jan  1 00:00:01 1970\nSubject: two\n\nhi\n";
+        let back = read_all(file, 1 << 20);
+        assert_eq!(back.len(), 2, "{back:?}");
+        let one = String::from_utf8(back[0].clone().unwrap().raw).unwrap();
+        assert!(
+            one.contains("\r\nFrom 9:00 to 17:00 every day\r\n"),
+            "{one}"
+        );
+        assert!(!separator(b"From 9:00 to 17:00 on Mon Jan 5 2026"));
+        assert!(!separator(b"From me at 10:30, Jan 5"));
+        assert!(separator(b"From a@b Thu Jan  1 00:00:00 1970"));
+    }
+
+    #[test]
+    fn times_out_of_range_are_refused_or_clamped() {
+        assert_eq!(from_line_time(b"From a@b Thu Jan  1 -1:00:00 1970"), None);
+        assert_eq!(from_line_time(b"From a@b Thu Jan  1 10:-5:00 1970"), None);
+        assert_eq!(from_line_time(b"From a@b Thu Jan  1 10:05:-1 1970"), None);
+        assert_eq!(from_line_time(b"From a@b Thu Jan  1 +1:00:00 1970"), None);
+        assert_eq!(from_line_time(b"From a@b Thu Jan  1 24:00:00 1970"), None);
+        assert_eq!(from_line_time(b"From a@b Thu Jan  1 00:00 1970"), Some(0));
+        // Before 1970 or after 9999: written as the nearest that fits.
+        assert_eq!(imap_date_time(-86_400 * 400), "01-Jan-1970 00:00:00 +0000");
+        assert_eq!(utc_date(i64::MIN), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_date(i64::MAX), "9999-12-31T23:59:59Z");
+        assert_eq!(imap_date_time(i64::MAX), "31-Dec-9999 23:59:59 +0000");
+        assert_eq!(asctime(i64::MAX), "Fri Dec 31 23:59:59 9999");
     }
 
     #[test]

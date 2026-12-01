@@ -1632,8 +1632,9 @@ impl Client {
         if self.mailboxes.is_empty() {
             self.refresh_mailboxes().await?;
         }
-        let blob = self.upload(raw).await?;
+        // The folder first: nothing is uploaded for a folder that isn't.
         let mailbox = self.remote(folder)?;
+        let blob = self.upload(raw).await?;
         let mut keywords = serde_json::Map::new();
         for (on, k) in [
             (flags.seen, "$seen"),

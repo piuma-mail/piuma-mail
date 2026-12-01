@@ -34,6 +34,7 @@ use base64::Engine as _;
 use mail_parser::MessageParser;
 use sha2::{Digest, Sha256};
 
+use crate::imap::Whole;
 use crate::mbox::{self, MboxReader, MboxSkip, MboxWriter};
 use crate::model::{AccountId, Flags};
 use crate::remote::Remote;
@@ -397,7 +398,13 @@ pub async fn import(
         match file {
             ImportFile::Eml(p) => {
                 let size = plain_file(&p).unwrap_or(0);
-                let raw = match crate::eml::load(&p) {
+                // Larger than the folder takes: never read in.
+                let loaded = if size > limit {
+                    Err(crate::eml::EmlError::TooLarge)
+                } else {
+                    crate::eml::load(&p)
+                };
+                let raw = match loaded {
                     Ok(raw) => raw,
                     Err(crate::eml::EmlError::TooLarge) => {
                         at.messages += 1;
@@ -504,14 +511,16 @@ pub enum ExportFormat {
     EmlZip,
 }
 
-/// Messages of one folder as fetched: each uid with its bytes, or None.
-pub type Fetched = Vec<(u32, Option<Vec<u8>>)>;
+/// Messages of one folder as fetched: each uid with its bytes, or why
+/// there are none.
+pub type Fetched = Vec<(u32, Whole)>;
 
 /// Where an export's messages come from: the server when it can be
 /// reached, the local copy when not.
 pub trait ExportSource {
     /// Whole messages of one folder of `account`, each uid with its
-    /// bytes or None. Err when its server can't be reached (any more).
+    /// bytes or why not. Err when its server can't be reached (any more)
+    /// or its uids no longer name the same messages.
     fn fetch(
         &mut self,
         account: AccountId,
@@ -602,6 +611,9 @@ fn mailbox(name: &str, email: &str) -> String {
         .chars()
         .filter(|c| !c.is_whitespace() && !c.is_control() && !"<>\"".contains(*c))
         .collect();
+    // No control character in either: a CR or LF would start a header
+    // of its own.
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
     let name = name.trim();
     if name.is_empty() {
         return email;
@@ -737,7 +749,8 @@ fn open_partial(dest: &Path) -> io::Result<(File, Partial)> {
 /// Exports `messages` (account, folder and uid, in order) into
 /// `dest`. Messages come from `source`, else from the local copy (see
 /// [`rebuild`]). The file appears at `dest` only once complete, marked as
-/// come from the internet; a cancelled or failed export leaves nothing.
+/// come from the internet; a cancelled or failed export, or one that
+/// wrote no message, leaves nothing and replaces nothing.
 #[allow(clippy::too_many_arguments)]
 pub async fn export(
     source: &mut impl ExportSource,
@@ -789,11 +802,11 @@ pub async fn export(
                     online = false;
                     offline.insert(account);
                     report.offline = true;
-                    uids.iter().map(|u| (*u, None)).collect()
+                    uids.iter().map(|u| (*u, Whole::Missing)).collect()
                 }
             }
         } else {
-            uids.iter().map(|u| (*u, None)).collect()
+            uids.iter().map(|u| (*u, Whole::Missing)).collect()
         };
         for (uid, raw) in fetched {
             if cancel.load(Ordering::Relaxed) {
@@ -805,19 +818,19 @@ pub async fn export(
                 .as_ref()
                 .map(|m| m.subject.clone())
                 .unwrap_or_default();
-            let (raw, rebuilt) = match raw {
-                Some(raw) => (Some(raw), false),
-                None if online => (None, false),
-                None => (rebuild(&lock(store), account, folder, uid), true),
+            let (raw, rebuilt, reason) = match raw {
+                Whole::Raw(raw) => (Some(raw), false, SkipReason::Gone),
+                Whole::TooLarge => (None, false, SkipReason::TooLarge),
+                Whole::Missing if online => (None, false, SkipReason::Gone),
+                Whole::Missing => (
+                    rebuild(&lock(store), account, folder, uid),
+                    true,
+                    SkipReason::NotDownloaded,
+                ),
             };
             at.messages += 1;
             at.done += 1;
             let Some(raw) = raw else {
-                let reason = if online {
-                    SkipReason::Gone
-                } else {
-                    SkipReason::NotDownloaded
-                };
                 note_skip(
                     &mut report.skipped,
                     &mut report.skipped_count,
@@ -848,6 +861,11 @@ pub async fn export(
             progress(at);
         }
         i = end;
+    }
+    if report.exported == 0 {
+        // Nothing written: a file the person chose to replace stays as it
+        // was, and the partial one goes.
+        return Ok(report);
     }
     let mut out = match sink {
         Sink::Mbox(w) => w.into_inner(),
@@ -1155,7 +1173,17 @@ mod tests {
             let Some(map) = &self.0 else {
                 return Err("offline".into());
             };
-            Ok(uids.iter().map(|u| (*u, map.get(u).cloned())).collect())
+            Ok(uids
+                .iter()
+                .map(|u| {
+                    let whole = match map.get(u) {
+                        Some(raw) if raw.as_slice() == b"too large" => Whole::TooLarge,
+                        Some(raw) => Whole::Raw(raw.clone()),
+                        None => Whole::Missing,
+                    };
+                    (*u, whole)
+                })
+                .collect())
         }
     }
 
@@ -1259,6 +1287,49 @@ mod tests {
         assert!(!dir.join(".stopped.mbox.part").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
+    #[test]
+    fn an_export_of_nothing_keeps_the_file_it_would_replace() {
+        let dir = temp("nothing");
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        let account = AccountId(1);
+        let dest = dir.join("Inbox.mbox");
+        fs::write(&dest, b"what was there").unwrap();
+        let mut map = std::collections::HashMap::new();
+        map.insert(1u32, b"too large".to_vec());
+        let messages = vec![
+            (account, "INBOX".to_owned(), 1),
+            (account, "INBOX".to_owned(), 2),
+        ];
+        let cancel = AtomicBool::new(false);
+        let report = run(export(
+            &mut Fake(Some(map)),
+            &store,
+            &messages,
+            ExportFormat::Mbox,
+            &dest,
+            &cancel,
+            |_| {},
+        ))
+        .unwrap();
+        assert_eq!(report.exported, 0);
+        assert_eq!(report.skipped[0].reason, SkipReason::TooLarge);
+        assert_eq!(report.skipped[1].reason, SkipReason::Gone);
+        assert_eq!(fs::read(&dest).unwrap(), b"what was there");
+        assert!(!dir.join(".Inbox.mbox.part").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rebuilt_names_never_start_a_header() {
+        let from = mailbox("Ada\r\nBcc: eve@example.com", "ada@example.com");
+        assert!(!from.contains(['\r', '\n']), "{from}");
+        assert_eq!(from, "\"AdaBcc: eve@example.com\" <ada@example.com>");
+        let from = mailbox("Caffè\r\nBcc: x", "a@b");
+        // Encoded words fold with "\r\n " only, never a bare line end.
+        assert!(from.starts_with("=?utf-8?b?"), "{from}");
+        assert!(!from.contains("\nBcc"), "{from}");
+    }
+
     #[test]
     fn offline_exports_rebuild_what_was_downloaded() {
         use crate::model::{Account, AccountKind, MessageSummary, Security, Server};

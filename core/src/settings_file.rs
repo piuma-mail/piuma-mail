@@ -137,15 +137,64 @@ const TRANSLATE_INTO: &str = "appearance.translate_into";
 const LANGUAGE: &str = "appearance.language";
 const OPEN_IN: &str = "appearance.open_in";
 
+/// A value cleaned for showing: no control characters and no marks that
+/// turn the direction of the text around it (embeddings, overrides,
+/// isolates, and the left-to-right, right-to-left and Arabic letter marks).
 fn text(s: &str) -> String {
     s.chars()
         .filter(|c| {
-            !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{061C}'
+                )
         })
         .take(TEXT_MAX)
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+/// A signature's website: a bare name (`studio.example`, linked as
+/// https) or an http(s) address with a host and no user name; anything
+/// else (`javascript:`, `file:`) is left out.
+fn website(s: &str) -> String {
+    let w = text(s);
+    if w.is_empty() || w.chars().any(char::is_whitespace) {
+        return String::new();
+    }
+    let full = if w.contains("://") {
+        w.clone()
+    } else {
+        format!("https://{w}")
+    };
+    let ok = url::Url::parse(&full).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && u.host_str().is_some_and(|h| !h.is_empty())
+            && u.username().is_empty()
+            && u.password().is_none()
+    });
+    if ok {
+        w
+    } else {
+        String::new()
+    }
+}
+
+/// A JMAP session address: https, with a host and no user name or
+/// password in it.
+fn jmap_url(s: &str) -> Option<String> {
+    let u = text(s);
+    let parsed = url::Url::parse(&u).ok()?;
+    (parsed.scheme() == "https"
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none())
+    .then_some(u)
 }
 
 /// A language code as the app keeps them: two or three letters.
@@ -261,6 +310,9 @@ pub fn read(data: &[u8]) -> Result<SettingsFile, SettingsFileError> {
     if file.format != FORMAT {
         return Err(SettingsFileError::NotSettings);
     }
+    if file.version == 0 {
+        return Err(SettingsFileError::NotSettings);
+    }
     if file.version > VERSION {
         return Err(SettingsFileError::Newer(file.version));
     }
@@ -313,10 +365,7 @@ pub fn read(data: &[u8]) -> Result<SettingsFile, SettingsFileError> {
                     ..base
                 }),
                 "jmap" => Some(AccountSettings {
-                    jmap_url: a
-                        .jmap_url
-                        .map(|u| text(&u))
-                        .filter(|u| u.starts_with("https://")),
+                    jmap_url: a.jmap_url.as_deref().and_then(jmap_url),
                     ..base
                 }),
                 _ => None,
@@ -335,7 +384,7 @@ pub fn read(data: &[u8]) -> Result<SettingsFile, SettingsFileError> {
             role: text(&s.role),
             company: text(&s.company),
             phone: text(&s.phone),
-            website: text(&s.website),
+            website: website(&s.website),
             accent: Accent::from_tag(&s.accent).tag().into(),
             logo: s.logo,
             for_new: s.for_new,
@@ -350,7 +399,9 @@ pub fn read(data: &[u8]) -> Result<SettingsFile, SettingsFileError> {
         preview_lines: a.preview_lines.filter(|n| matches!(n, 1 | 2)),
         translate_into: a.translate_into.as_deref().and_then(language),
         language: a.language.as_deref().and_then(language),
-        open_original: a.open_original,
+        // A file may turn the original view off, never on: opening
+        // layouts as sent is the person's choice on this device.
+        open_original: a.open_original.filter(|on| !on),
     });
     Ok(file)
 }
@@ -372,8 +423,9 @@ pub fn apply_appearance(store: &Store, a: &Appearance) -> Result<(), StoreError>
     if let Some(l) = &a.language {
         store.set_setting(LANGUAGE, l)?;
     }
-    if let Some(o) = a.open_original {
-        store.set_setting(OPEN_IN, if o { "original" } else { "clean" })?;
+    // Only ever lowered (see [`read`]).
+    if a.open_original == Some(false) {
+        store.set_setting(OPEN_IN, "clean")?;
     }
     Ok(())
 }
@@ -553,7 +605,77 @@ mod tests {
         assert!(f.accounts[1].jmap_url.is_none());
         let a = f.appearance.unwrap();
         assert!(a.theme.is_none() && a.preview_lines.is_none() && a.language.is_none());
+        assert!(matches!(
+            read(br#"{"format":"piuma-settings","version":0}"#),
+            Err(SettingsFileError::NotSettings)
+        ));
         let big = vec![b' '; FILE_MAX as usize + 1];
         assert!(matches!(read(&big), Err(SettingsFileError::TooLarge)));
+    }
+
+    #[test]
+    fn imported_values_are_checked() {
+        let file = br##"{"format":"piuma-settings","version":1,
+          "accounts":[
+            {"email":"a@b.c\u200f","name":"\u200eWork\u061c","kind":"jmap","jmap_url":"https://user:pw@api.example/jmap"},
+            {"email":"d@e.f","kind":"jmap","jmap_url":"https://"},
+            {"email":"g@h.i","kind":"jmap","jmap_url":"https://api.example/jmap/session"}],
+          "signatures":[
+            {"account":"a@b.c","website":"javascript:alert(1)"},
+            {"account":"a@b.c","website":"file:///etc/passwd"},
+            {"account":"a@b.c","website":"https://me@studio.example"},
+            {"account":"a@b.c","website":"studio.example"},
+            {"account":"a@b.c","website":"http://studio.example/about"}],
+          "appearance":{"open_original":true}}"##;
+        let f = read(file).unwrap();
+        assert_eq!(f.accounts[0].email, "a@b.c");
+        assert_eq!(f.accounts[0].name, "Work");
+        assert!(f.accounts[0].jmap_url.is_none());
+        assert!(f.accounts[1].jmap_url.is_none());
+        assert_eq!(
+            f.accounts[2].jmap_url.as_deref(),
+            Some("https://api.example/jmap/session")
+        );
+        let sites: Vec<&str> = f.signatures.iter().map(|s| s.website.as_str()).collect();
+        assert_eq!(
+            sites,
+            ["", "", "", "studio.example", "http://studio.example/about"]
+        );
+        // Never turned on by a file...
+        let a = f.appearance.unwrap();
+        assert_eq!(a.open_original, None);
+        let store = Store::open_in_memory().unwrap();
+        apply_appearance(
+            &store,
+            &Appearance {
+                open_original: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(store.setting(OPEN_IN).unwrap(), None);
+        // ...but turned off.
+        store.set_setting(OPEN_IN, "original").unwrap();
+        let off = read(
+            br#"{"format":"piuma-settings","version":1,"appearance":{"open_original":false}}"#,
+        )
+        .unwrap();
+        apply_appearance(&store, off.appearance.as_ref().unwrap()).unwrap();
+        assert_eq!(store.setting(OPEN_IN).unwrap().as_deref(), Some("clean"));
+    }
+
+    #[test]
+    fn imported_logos_are_decoded_and_checked() {
+        // A file that says PNG but is not one: no logo, even when small.
+        let mut store = store_with_accounts();
+        let bogus = base64::engine::general_purpose::STANDARD
+            .encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRjunk");
+        let file = format!(
+            r#"{{"format":"piuma-settings","version":1,
+              "signatures":[{{"account":"me@example.org","label":"L","logo":"{bogus}"}}]}}"#
+        );
+        let f = read(file.as_bytes()).unwrap();
+        assert_eq!(apply_signatures(&mut store, &f).unwrap(), (1, 0));
+        assert!(store.signatures().unwrap()[0].logo.is_none());
     }
 }

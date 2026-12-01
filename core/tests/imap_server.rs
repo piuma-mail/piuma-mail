@@ -2139,3 +2139,44 @@ async fn mail_files_are_appended_once_with_flags_and_dates_and_exported_back() {
     assert!(text.contains("@import.piuma.invalid>"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn an_export_never_fetches_by_uids_of_another_uidvalidity() {
+    use piuma_core::imap::Whole;
+    let Some(cfg) = config("export-validity") else {
+        return;
+    };
+    let mut outside = Outside::open(&cfg).await;
+    outside.deliver(PLAIN, "12-Oct-2026 09:41:00 +0200").await;
+    let (store, account) = store_with_account();
+    let mut conn = Connection::open(&cfg).await.unwrap();
+    conn.sync_mailbox(&store, account, "INBOX", |_, _| {})
+        .await
+        .unwrap();
+    // Nothing asked: nothing fetched, not even the folder.
+    assert!(conn
+        .raw_many(&store, account, "INBOX", &[])
+        .await
+        .unwrap()
+        .is_empty());
+    let got = conn
+        .raw_many(&store, account, "INBOX", &[1, 99])
+        .await
+        .unwrap();
+    assert!(matches!(&got[0], (1, Whole::Raw(raw)) if !raw.is_empty()));
+    assert_eq!(got[1], (99, Whole::Missing));
+    // PLAIN has no Message-ID: none is listed, and nothing breaks.
+    assert!(conn.message_ids("INBOX").await.unwrap().is_empty());
+    // The stored numbers are of another UIDVALIDITY: refused.
+    {
+        let s = store.lock().unwrap();
+        let mut state = s.mailbox_state(account, "INBOX").unwrap().unwrap();
+        state.uid_validity = state.uid_validity.wrapping_add(1);
+        s.set_mailbox_state(account, "INBOX", MailboxState { ..state })
+            .unwrap();
+    }
+    assert!(matches!(
+        conn.raw_many(&store, account, "INBOX", &[1]).await,
+        Err(ImapError::Renumbered)
+    ));
+}
