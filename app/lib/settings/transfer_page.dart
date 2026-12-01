@@ -15,6 +15,7 @@ import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../mail/phone_files.dart';
 import '../onboarding/add_account_screen.dart';
+import '../widgets/bidi.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/links.dart' show openLocalFile;
@@ -381,7 +382,7 @@ class TransferSummary extends StatelessWidget {
                         TextSpan(
                           children: [
                             TextSpan(
-                              text: s.item,
+                              text: bidiArg(context, s.item),
                               style: PiumaType.small.copyWith(color: c.fg),
                             ),
                             TextSpan(text: ' — ${reason(l, s)}'),
@@ -532,7 +533,7 @@ class _FolderChoice extends StatelessWidget {
     final folder = this.folder;
     final chosen = account != null && folder != null;
     final text = chosen
-        ? '${account.name} › ${folder.name}'
+        ? '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}'
         : l.transferChooseFolder;
     return Row(
       children: [
@@ -640,7 +641,7 @@ Future<(MailAccount, AccountFolder)?> pickTransferFolder(
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(
+                      child: BidiText(
                         a.name,
                         style: PiumaType.body.copyWith(color: c.fg),
                       ),
@@ -770,7 +771,9 @@ class _TransferPageState extends State<TransferPage> {
     );
     if (path == null || !mounted) return;
     _start(
-      l.transferExporting('${account.name} › ${folder.name}'),
+      l.transferExporting(
+        '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}',
+      ),
       true,
       widget.source.exportFolder(account.id, folder.mailbox, _format, path),
     );
@@ -784,7 +787,9 @@ class _TransferPageState extends State<TransferPage> {
     final paths = await pickMailFiles(l.fileTypeMailFiles);
     if (paths.isEmpty || !mounted) return;
     _start(
-      l.transferImporting('${account.name} › ${folder.name}'),
+      l.transferImporting(
+        '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}',
+      ),
       false,
       widget.source.importMail(account.id, folder.mailbox, paths),
     );
@@ -1061,7 +1066,7 @@ class _TransferPageState extends State<TransferPage> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
+                                BidiText(
                                   a.name.isEmpty ? a.email : a.name,
                                   style: PiumaType.body.copyWith(color: c.fg),
                                 ),
@@ -1151,7 +1156,7 @@ Future<void> showExportFolder(
   bool phone = false,
 }) {
   final l = AppLocalizations.of(context);
-  final title = l.transferExportFolderTitle(folder.name);
+  final title = l.transferExportFolderTitle(bidiArg(context, folder.name));
   Widget panel(BuildContext context) => Padding(
     padding: EdgeInsets.symmetric(horizontal: phone ? PiumaSpace.s20 : 0),
     child: _ExportFolderPanel(
@@ -1225,7 +1230,7 @@ class _ExportFolderPanelState extends State<_ExportFolderPanel> {
     if (updates != null) {
       return TransferRun(
         source: widget.source,
-        title: l.transferExporting(widget.folder.name),
+        title: l.transferExporting(bidiArg(context, widget.folder.name)),
         export: true,
         updates: updates,
         onClose: () => Navigator.of(context).pop(),
