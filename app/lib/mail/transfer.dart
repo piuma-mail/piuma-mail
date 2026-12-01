@@ -240,8 +240,10 @@ mixin TransferExtras {
 
   /// Follows [updates] here, whatever page started it, and gives the job
   /// to show. A finished export's file settles (see [settle]) before the
-  /// job ends; [onResult] hears the end. While another job runs the new
-  /// one is not kept as [currentTransfer] (it ends at once, busy).
+  /// job ends; [onResult] hears the end. While another job runs, or its
+  /// file still settles, the new one never starts: [updates] is not
+  /// listened to, and the job ends at once, busy, without becoming
+  /// [currentTransfer].
   TransferJob track(
     String title,
     bool export,
@@ -249,7 +251,13 @@ mixin TransferExtras {
     void Function(TransferResult result)? onResult,
   }) {
     final job = TransferJob._(title, export);
-    if (!(_job?.running ?? false)) _job = job;
+    if (_job?.running ?? false) {
+      final end = TransferResult(export: export, busy: true);
+      job._update(0, 0, end);
+      if (onResult != null) Future.microtask(() => onResult(end));
+      return job;
+    }
+    _job = job;
     () async {
       TransferResult? end;
       try {
@@ -297,9 +305,10 @@ mixin TransferExtras {
     );
   }
 
-  /// Asks [job] to stop between two messages.
+  /// Asks [job] to stop between two messages: only the one under way,
+  /// never another the engine may be running.
   void stopTransfer(TransferJob job) {
-    if (!job.running || job.stopping) return;
+    if (!identical(_job, job) || !job.running || job.stopping) return;
     job._stop();
     cancelTransfer();
   }

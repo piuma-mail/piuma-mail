@@ -63,15 +63,44 @@ Future<String?> Function(String label) pickSettingsFile = (label) async {
   return file?.path;
 };
 
-/// Where a phone writes a file before it moves into Downloads. Tests
-/// replace it.
+/// Where a phone writes a file before it moves into Downloads: a folder
+/// of its own for each export, so a new one never touches a file another
+/// still writes or moves. Tests replace it.
 Future<String> Function(String name) phoneStagingPath = (name) async {
-  final dir = Directory('${(await getTemporaryDirectory()).path}/export');
-  await dir.create(recursive: true);
-  final file = File('${dir.path}/$name');
-  if (await file.exists()) await file.delete();
-  return file.path;
+  final staging = Directory('${(await getTemporaryDirectory()).path}/export');
+  await staging.create(recursive: true);
+  await _clearStaging(staging);
+  final dir = await staging.createTemp('job');
+  return '${dir.path}/$name';
 };
+
+/// Takes away staging folders left behind: empty ones (their file moved
+/// into Downloads) and any untouched for a day (an export that crashed).
+Future<void> _clearStaging(Directory staging) async {
+  final old = DateTime.now().subtract(const Duration(days: 1));
+  try {
+    await for (final e in staging.list(followLinks: false)) {
+      if (e is! Directory) continue;
+      try {
+        final files = await e.list(followLinks: false).toList();
+        if (files.isEmpty) {
+          // Fails, harmlessly, if a file came in meanwhile.
+          await e.delete();
+          continue;
+        }
+        final stale = [
+          e,
+          ...files,
+        ].every((f) => f.statSync().modified.isBefore(old));
+        if (stale) await e.delete(recursive: true);
+      } on FileSystemException {
+        // In use or gone: left for next time.
+      }
+    }
+  } on FileSystemException {
+    // Nothing to clear.
+  }
+}
 
 /// Longest name before the extension, in characters and in UTF-8 bytes:
 /// well within what every file system takes (255 bytes), with room for
@@ -707,9 +736,12 @@ class _TransferPageState extends State<TransferPage> {
     job?.addListener(_changed);
   }
 
-  /// A job runs: here, or one the engine still has.
+  /// A job runs, or its file still settles: here, one started elsewhere,
+  /// or one the engine still has.
   bool get _running =>
-      (_job?.running ?? false) || widget.source.transferRunning;
+      (_job?.running ?? false) ||
+      (widget.source.currentTransfer?.running ?? false) ||
+      widget.source.transferRunning;
 
   AccountFolder? _named(AccountFolder? f, AppLocalizations l) =>
       f != null && f.mailbox == 'INBOX'
@@ -722,8 +754,10 @@ class _TransferPageState extends State<TransferPage> {
     Stream<TransferUpdate> updates, {
     void Function(TransferResult)? onResult,
   }) {
-    final job = widget.source.track(title, export, updates, onResult: onResult);
-    setState(() => _follow(job));
+    widget.source.track(title, export, updates, onResult: onResult);
+    // The job the source keeps: a new one, or the one already running
+    // when this one could not start.
+    setState(() => _follow(widget.source.currentTransfer));
   }
 
   Future<void> _export() async {
@@ -742,7 +776,8 @@ class _TransferPageState extends State<TransferPage> {
       [mbox ? 'mbox' : 'zip'],
       phone: widget.phone,
     );
-    if (path == null || !mounted) return;
+    // Another job may have started while the window was open.
+    if (path == null || !mounted || _running) return;
     _start(
       l.transferExporting(
         '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}',
@@ -758,7 +793,7 @@ class _TransferPageState extends State<TransferPage> {
     final folder = _named(_importFolder, l);
     if (account == null || folder == null || _running) return;
     final paths = await pickMailFiles(l.fileTypeMailFiles);
-    if (paths.isEmpty || !mounted) return;
+    if (paths.isEmpty || !mounted || _running) return;
     final source = widget.source;
     _start(
       l.transferImporting(

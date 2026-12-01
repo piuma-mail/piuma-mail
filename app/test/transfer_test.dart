@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert' show Utf8Encoder;
 
 import 'package:flutter/material.dart';
@@ -240,13 +241,10 @@ void main() {
   test('File names stay short and never name a Windows device', () {
     final long = transferFileName('a' * 500, 'mbox');
     expect(long, '${'a' * 80}.mbox');
-    // Two bytes a letter: the byte cap comes first.
-    final wide = transferFileName('è' * 120, 'zip');
-    expect(
-      utf8Length(wide.substring(0, wide.length - 4)),
-      lessThanOrEqualTo(180),
-    );
-    expect(wide, endsWith('.zip'));
+    // Three bytes a letter: 80 letters are still too many bytes.
+    final wide = transferFileName('日' * 100, 'zip');
+    expect(utf8Length(wide.substring(0, wide.length - 4)), 180);
+    expect(wide, '${'日' * 60}.zip');
     expect(transferFileName('CON', 'mbox'), 'CON_.mbox');
     expect(transferFileName('nul', 'zip'), 'nul_.zip');
     expect(transferFileName('Com1', 'mbox'), 'Com1_.mbox');
@@ -290,6 +288,76 @@ void main() {
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
     expect(source.currentTransfer, isNull);
+  });
+
+  test('No new job starts while an export still settles its file', () async {
+    final settling = Completer<String>();
+    final settle = TransferExtras.settle;
+    TransferExtras.settle = (path) => settling.future;
+    addTearDown(() => TransferExtras.settle = settle);
+    final source = _Recording(now: _now);
+    final first = source.track(
+      'Exporting',
+      true,
+      Stream.value(
+        const TransferUpdate(
+          fraction: 1,
+          result: TransferResult(export: true, done: 3, path: '/staged/a'),
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    // The engine is done, the file still moves into Downloads.
+    expect(first.running, isTrue);
+    var listened = false;
+    final second = StreamController<TransferUpdate>(
+      onListen: () => listened = true,
+    );
+    final heard = <TransferResult>[];
+    final next = source.track(
+      'Exporting again',
+      true,
+      second.stream,
+      onResult: heard.add,
+    );
+    await pumpEventQueue();
+    expect(listened, isFalse);
+    expect(next.result!.busy, isTrue);
+    expect(heard.single.busy, isTrue);
+    expect(source.currentTransfer, same(first));
+    // Stopping the one that never started stops nothing.
+    source.stopTransfer(next);
+    expect(source.cancels, 0);
+    settling.complete('content://downloads/1');
+    await pumpEventQueue();
+    expect(first.result!.path, 'content://downloads/1');
+    source.stopTransfer(first);
+    expect(source.cancels, 0);
+    // Never listened to: its close never completes.
+    unawaited(second.close());
+  });
+
+  testWidgets('Two quick taps on Export start one export', (tester) async {
+    final source = _Recording(now: _now);
+    await openTransfer(tester, using: source);
+    final windows = <Completer<String?>>[];
+    pickTransferSaveLocation = (name, label, extensions) {
+      final c = Completer<String?>();
+      windows.add(c);
+      return c.future;
+    };
+    await tester.tap(find.text('Export…').first);
+    await tester.pump();
+    await tester.tap(find.text('Export…').first);
+    await tester.pump();
+    expect(windows, hasLength(2));
+    windows[0].complete('/tmp/piuma-test/one.mbox');
+    await tester.pump();
+    windows[1].complete('/tmp/piuma-test/two.mbox');
+    await tester.pump();
+    expect(source.exports, ['/tmp/piuma-test/one.mbox']);
+    await tester.pumpAndSettle();
+    expect(find.text('Exported 1,238 messages'), findsOneWidget);
   });
 
   testWidgets('A finished import refreshes its folder', (tester) async {
@@ -358,6 +426,25 @@ class _Recording extends DemoMailSource {
   final bool partial;
   final bool applyFails;
   final refreshed = <(int, String)>[];
+  final exports = <String>[];
+  int cancels = 0;
+
+  @override
+  Stream<TransferUpdate> exportFolder(
+    int accountId,
+    String mailbox,
+    MailFileFormat format,
+    String path,
+  ) {
+    exports.add(path);
+    return super.exportFolder(accountId, mailbox, format, path);
+  }
+
+  @override
+  void cancelTransfer() {
+    cancels++;
+    super.cancelTransfer();
+  }
 
   @override
   Future<void> refreshFolder(int accountId, String mailbox) async {
