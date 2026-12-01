@@ -38,9 +38,46 @@ pub fn neutralize(text: &str) -> String {
         .collect()
 }
 
+/// Whether [c] is strong for the bidi algorithm: `Some(true)` for R or
+/// AL, `Some(false)` for L, None for everything else. From the table the
+/// app reads too (`tools/gen_bidi_table.py`).
+fn strength(c: char) -> Option<bool> {
+    let cp = c as u32;
+    if cp < 0x80 {
+        return c.is_ascii_alphabetic().then_some(false);
+    }
+    let run = crate::bidi_table::RUN_STARTS.partition_point(|&s| s <= cp) - 1;
+    match crate::bidi_table::KINDS[run] {
+        b'R' => Some(true),
+        b'L' => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether [text] reads right to left by its first strong character, as
+/// HTML's `dir="auto"` decides it: None when it has no strong character
+/// (digits, punctuation, emoji, empty), which `dir="auto"` reads as left
+/// to right. Unlike the app's `firstStrongDirection`, text inside an
+/// isolate still counts, because `dir="auto"` counts it.
+pub fn first_strong_rtl(text: &str) -> Option<bool> {
+    text.chars().find_map(strength)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_strong_decides() {
+        assert_eq!(first_strong_rtl("Hello שלום"), Some(false));
+        assert_eq!(first_strong_rtl("12, \"مرحبا\" world"), Some(true));
+        // Arabic-Indic digits and combining marks are not strong.
+        assert_eq!(first_strong_rtl("\u{660}\u{64B} hi"), Some(false));
+        assert_eq!(first_strong_rtl("\u{200F}abc"), Some(true));
+        assert_eq!(first_strong_rtl("Été"), Some(false));
+        assert_eq!(first_strong_rtl("> 42 :)"), None);
+        assert_eq!(first_strong_rtl(""), None);
+    }
 
     #[test]
     fn overrides_show_and_marks_vanish() {
