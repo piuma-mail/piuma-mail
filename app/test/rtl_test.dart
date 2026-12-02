@@ -178,6 +178,18 @@ Future<void> _drag(WidgetTester tester, Offset from, Offset to) async {
   await tester.pumpAndSettle();
 }
 
+/// A mouse double click at [at], as on a desktop.
+Future<void> _doubleClick(WidgetTester tester, Offset at) async {
+  final mouse = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+  await tester.pump();
+  await mouse.up();
+  await tester.pump(const Duration(milliseconds: 50));
+  await mouse.down(at);
+  await tester.pump();
+  await mouse.up();
+  await tester.pumpAndSettle();
+}
+
 /// Ctrl+C on the keyboard.
 Future<void> _ctrlC(WidgetTester tester) async {
   await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -1219,6 +1231,149 @@ void main() {
       await _ctrlC(tester);
       expect(copied, [plain]);
       expect(quoteSource(plain, readerSelection.value, trim: true), plain);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // The reader draws "•" where the plain text body writes "* " or "- ".
+    const list = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('Before you come:')]),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [BodySpan('Buy fresh milk')],
+        ),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [BodySpan('Call Anna')],
+        ),
+      ],
+    );
+    const listPlain = 'Before you come:\n\n* Buy fresh milk\n- Call Anna';
+
+    testWidgets('a double click on a list item copies just the word', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, list);
+      final milk = _richTextContaining('Buy fresh');
+      await _doubleClick(tester, _at(tester, milk, 1));
+      expect(readerSelection.value, 'Buy');
+      await _ctrlC(tester);
+      expect(copied, ['Buy']);
+      expect(quoteSource(listPlain, readerSelection.value, trim: true), 'Buy');
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a list item from its first word copies no marker', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, list);
+      final milk = _richTextContaining('Buy fresh');
+      final anna = _richTextContaining('Call Anna');
+      await _drag(tester, _at(tester, milk, 0), _end(tester, anna));
+      // The marker of an item the selection comes into is copied.
+      const picked = 'Buy fresh milk\n\n• Call Anna';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      expect(quoteSource(listPlain, readerSelection.value, trim: true), picked);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a list item from the line above copies its marker', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, list);
+      final above = _richTextContaining('Before');
+      final milk = _richTextContaining('Buy fresh');
+      await _drag(
+        tester,
+        _at(tester, above, 'Before you '.length),
+        _end(tester, milk),
+      );
+      const picked = 'come:\n\n• Buy fresh milk';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      // The body writes "* " for that marker: a reply still quotes just
+      // the selection.
+      expect(quoteSource(listPlain, readerSelection.value, trim: true), picked);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // An item that starts with a link starts with the isolate around it.
+    const linkFirst = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('Links:')]),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [
+            BodySpan('shop.example', link: 'https://shop.example/'),
+            BodySpan(' today'),
+          ],
+        ),
+      ],
+    );
+
+    testWidgets('a list item that starts with a link', (tester) async {
+      final copied = _clipboard(tester);
+      await _body(tester, linkFirst);
+      final above = _richTextContaining('Links');
+      final item = _richTextContaining('today');
+      // Into the item only as far as the isolate before the link: no
+      // marker, and nothing of the item.
+      await _drag(
+        tester,
+        _at(tester, above, 'Links:'.length),
+        _at(tester, item, 1),
+      );
+      expect(readerSelection.value ?? '', isNot(contains('•')));
+      expect(readerSelection.value ?? '', isEmpty);
+      // The whole item from the line above: the marker comes first,
+      // though its first character is the isolate.
+      await _drag(
+        tester,
+        _at(tester, above, 'Links'.length),
+        _end(tester, item),
+      );
+      const picked = ':\n\n• shop.example today';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      for (final c in ['\u2066', '\u2067', '\u2068', '\u2069']) {
+        expect(copied.single, isNot(contains(c)));
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a selection that starts with ">" quotes just itself', (
+      tester,
+    ) async {
+      // An HTML mail's text, where ">" is the sender's, not a quote.
+      const plain = 'Survey results:\n\n>50% of users said yes.';
+      await _body(
+        tester,
+        const Readable(
+          blocks: [
+            BodyBlock.text([BodySpan('Survey results:')]),
+            BodyBlock.text([BodySpan('>50% of users said yes.')]),
+          ],
+        ),
+      );
+      final line = _richTextContaining('users');
+      await _drag(
+        tester,
+        _at(tester, line, 0),
+        _at(tester, line, '>50% of users'.length),
+      );
+      expect(readerSelection.value, '>50% of users');
+      expect(
+        quoteSource(plain, readerSelection.value, trim: true),
+        '>50% of users',
+      );
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
   });
 }

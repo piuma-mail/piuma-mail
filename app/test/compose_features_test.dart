@@ -314,7 +314,25 @@ void main() {
       expect(quoteSource(thread, quoted, trim: true), quoted);
       expect(quoteLines(quoted), '> Quoted one\n> goes on.\n>\n> Older.');
       expect(quoteSource(thread, 'Fine. Quoted', trim: true), 'Fine. Quoted');
-      expect(quoteSource(thread, '> Quoted', trim: true), thread);
+      // A selection that starts with ">" itself matches the same way,
+      // and is still quoted as it is.
+      expect(quoteSource(thread, '> Quoted', trim: true), '> Quoted');
+      expect(quoteSource(thread, '> Missing', trim: true), thread);
+      const html = 'Survey results:\n>50% of users said yes.\n> foo()';
+      expect(quoteSource(html, '>50% of users', trim: true), '>50% of users');
+      expect(quoteSource(html, '> foo()', trim: true), '> foo()');
+      // A list's markers, as the reader draws them or as plain text
+      // writes them, don't keep a selection from matching.
+      const list = 'Bring:\n* Buy fresh milk\n- Call Anna\n2. Pay the rent';
+      expect(
+        quoteSource(list, '• Buy fresh milk', trim: true),
+        '• Buy fresh milk',
+      );
+      expect(
+        quoteSource(list, 'milk\n\n• Call Anna\n\n2. Pay', trim: true),
+        'milk\n\n• Call Anna\n\n2. Pay',
+      );
+      expect(quoteSource(list, '• Call Bob', trim: true), list);
       final above = replyBody(
         text: 'Hi',
         header: 'On Oct 1, Luca wrote:',

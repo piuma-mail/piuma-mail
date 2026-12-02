@@ -417,7 +417,8 @@ class _WithoutInserted extends StaticSelectionContainerDelegate {
   Set<int> inserted = const {};
 
   /// A list item's marker, copied before the words when the selection
-  /// starts at the first of them.
+  /// comes into the item from the text above it: one that starts within
+  /// the item, even at its first word, copies only what it covers.
   String marker = '';
 
   @override
@@ -430,9 +431,18 @@ class _WithoutInserted extends StaticSelectionContainerDelegate {
       text.length,
     );
     final out = StringBuffer();
-    if (marker.isNotEmpty && start == 0 && end > 0) out.write('$marker ');
     for (var i = start; i < end; i++) {
       if (!inserted.contains(i)) out.writeCharCode(text.codeUnitAt(i));
+    }
+    // The marker goes with words only (not with an isolate alone), and
+    // only from the start of the item: the isolates before its first word
+    // don't count.
+    final fromStart = Iterable.generate(start).every(inserted.contains);
+    if (marker.isNotEmpty &&
+        out.isNotEmpty &&
+        fromStart &&
+        _JoinedDelegate.enteredFromAbove) {
+      return SelectedContent(plainText: '$marker $out');
     }
     return SelectedContent(plainText: out.toString());
   }
@@ -493,12 +503,26 @@ class _JoinedDelegate extends StaticSelectionContainerDelegate {
 
   String separator;
 
+  /// While a [_JoinedDelegate] gathers what is selected: whether the
+  /// selection already covers something before the piece being asked,
+  /// so it comes into that piece from above.
+  static bool get enteredFromAbove => _enteredFromAbove;
+  static bool _enteredFromAbove = false;
+
   @override
   SelectedContent? getSelectedContent() {
-    final selected = [
-      for (final s in selectables)
-        if (s.getSelectedContent() case final SelectedContent c) c.plainText,
-    ];
+    final outer = _enteredFromAbove;
+    final selected = <String>[];
+    try {
+      for (final s in selectables) {
+        _enteredFromAbove = outer || selected.isNotEmpty;
+        if (s.getSelectedContent() case final SelectedContent c) {
+          selected.add(c.plainText);
+        }
+      }
+    } finally {
+      _enteredFromAbove = outer;
+    }
     if (selected.isEmpty) return null;
     // A piece with nothing in it (only the reader's isolates, say) gets
     // no separator of its own.
