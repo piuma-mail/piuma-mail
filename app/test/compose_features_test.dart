@@ -307,6 +307,14 @@ void main() {
       const across = 'line.\n\nSecond line';
       expect(quoteSource(body, across, trim: true), across);
       expect(quoteLines(across), '> line.\n>\n> Second line');
+      // Quoted lines match without their marks, at any depth, and the
+      // selection is quoted as it is.
+      const thread = 'Fine.\n\n> Quoted one\n> goes on.\n>\n>> > Older.';
+      const quoted = 'Quoted one\ngoes on.\n\nOlder.';
+      expect(quoteSource(thread, quoted, trim: true), quoted);
+      expect(quoteLines(quoted), '> Quoted one\n> goes on.\n>\n> Older.');
+      expect(quoteSource(thread, 'Fine. Quoted', trim: true), 'Fine. Quoted');
+      expect(quoteSource(thread, '> Quoted', trim: true), thread);
       final above = replyBody(
         text: 'Hi',
         header: 'On Oct 1, Luca wrote:',

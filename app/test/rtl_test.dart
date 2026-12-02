@@ -123,7 +123,11 @@ List<String> _clipboard(WidgetTester tester) {
 }
 
 /// [readable] in the reader, alone.
-Future<void> _body(WidgetTester tester, Readable readable) async {
+Future<void> _body(
+  WidgetTester tester,
+  Readable readable, {
+  Widget Function(FoundDate date)? dateChip,
+}) async {
   tester.view.physicalSize = _desktop;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -136,6 +140,7 @@ Future<void> _body(WidgetTester tester, Readable readable) async {
             readable: readable,
             images: RemoteImages(DemoMailSource(now: _now)),
             showRemote: false,
+            dateChip: dateChip,
           ),
         ),
       ),
@@ -1051,6 +1056,169 @@ void main() {
       expect(readerSelection.value, picked);
       await _ctrlC(tester);
       expect(copied, [picked]);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // Right to left the marker sits on the right, after the words on
+    // screen; a copy still starts with it, as the body's text does.
+    const arabicList = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('أحضر معك:')]),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [BodySpan('خبز طازج')],
+        ),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [
+            BodySpan('حليب من '),
+            BodySpan('shop.example', link: 'https://shop.example/'),
+            BodySpan(' اليوم'),
+          ],
+        ),
+      ],
+    );
+    const arabicListPlain =
+        'أحضر معك:\n'
+        '\n'
+        '• خبز طازج\n'
+        '• حليب من shop.example اليوم';
+
+    testWidgets('right to left, a list item copies marker first', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, arabicList);
+      final first = _richTextContaining('أحضر');
+      final last = _richTextContaining('حليب');
+      final length = tester
+          .renderObject<RenderParagraph>(last)
+          .text
+          .toPlainText()
+          .length;
+      // From the first letter to the last one, on the left. (Past the
+      // text, on its left, Flutter takes a point as before it.)
+      await _drag(
+        tester,
+        _at(tester, first, 0) - const Offset(1, 0),
+        _at(tester, last, length),
+      );
+      const picked = 'أحضر معك:\n\n• خبز طازج\n\n• حليب من shop.example اليوم';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      for (final c in ['\u2066', '\u2067', '\u2068', '\u2069']) {
+        expect(copied.single, isNot(contains(c)));
+      }
+      // A reply quotes just that, not the whole message.
+      expect(
+        quoteSource(arabicListPlain, readerSelection.value, trim: true),
+        picked,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('right to left, one list item from the line above', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, arabicList);
+      final first = _richTextContaining('أحضر');
+      final bread = _richTextContaining('خبز');
+      // From the end of the line above, on its left, to the end of the
+      // first item.
+      await _drag(
+        tester,
+        _at(tester, first, 'أحضر معك:'.length),
+        _at(tester, bread, 'خبز طازج'.length),
+      );
+      expect(readerSelection.value, '• خبز طازج');
+      await _ctrlC(tester);
+      expect(copied, ['• خبز طازج']);
+      expect(
+        quoteSource(arabicListPlain, readerSelection.value, trim: true),
+        '• خبز طازج',
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // A reply in a thread: the reader shows quoted lines without their
+    // "> ", the body keeps it.
+    const thread =
+        'Sounds good, see below.\n'
+        '\n'
+        '> Quoted one, which runs\n'
+        '> over two lines.\n'
+        '>\n'
+        '> Quoted two.\n'
+        '>> Older words.';
+
+    testWidgets('quoted paragraphs copy and quote without their marks', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, Readable.fromText(thread));
+      final one = _richTextContaining('Quoted one');
+      final older = _richTextContaining('Older');
+      await _drag(tester, _at(tester, one, 0), _end(tester, older));
+      const picked =
+          'Quoted one, which runs\nover two lines.\n\nQuoted two.\n\n'
+          'Older words.';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      expect(quoteSource(thread, readerSelection.value, trim: true), picked);
+      // Words that are not in the message still quote all of it.
+      expect(
+        quoteSource(thread, 'Quoted one.\n\nQuoted two.', trim: true),
+        thread,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a quoted paragraph over several lines', (tester) async {
+      final copied = _clipboard(tester);
+      await _body(tester, Readable.fromText(thread));
+      final one = _richTextContaining('Quoted one');
+      // From "runs" to "two" (before " lines.").
+      await _drag(tester, _at(tester, one, 18), _at(tester, one, 31));
+      const picked = 'runs\nover two';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      expect(quoteSource(thread, readerSelection.value, trim: true), picked);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a date chip stays out of the selection', (tester) async {
+      final copied = _clipboard(tester);
+      const plain = 'Can we talk Friday at 10?\n\nThanks, Luca';
+      await _body(
+        tester,
+        Readable(
+          blocks: const [
+            BodyBlock.text([BodySpan('Can we talk Friday at 10?')]),
+            BodyBlock.text([BodySpan('Thanks, Luca')]),
+          ],
+          dates: [
+            FoundDate(
+              block: 0,
+              start: 12,
+              end: 24,
+              at: DateTime(2026, 10, 16, 10),
+              uid: 'friday',
+            ),
+          ],
+        ),
+        dateChip: (_) => const Text('Add Friday 10:00 to calendar'),
+      );
+      expect(find.text('Add Friday 10:00 to calendar'), findsOneWidget);
+      final first = _richTextContaining('Can we');
+      final last = _richTextContaining('Thanks');
+      await _drag(tester, _at(tester, first, 0), _end(tester, last));
+      expect(readerSelection.value, plain);
+      await _ctrlC(tester);
+      expect(copied, [plain]);
+      expect(quoteSource(plain, readerSelection.value, trim: true), plain);
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
   });
 }

@@ -181,21 +181,28 @@ class MessageBody extends StatelessWidget {
           start: 18.0 * (b.level - 1).clamp(0, 6),
         ),
         // Its marker and its words are one paragraph to a selection:
-        // copied, they come out as "• words".
-        child: _Joined(
-          separator: ' ',
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 24,
+        // copied, they come out as "• words", whichever way it reads. The
+        // marker is drawn on its own, so its words keep their indent, and
+        // its words' paragraph puts it first in a copy: side by side,
+        // Flutter would order the two left to right on screen.
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 24,
+              child: SelectionContainer.disabled(
                 child: Text(b.marker, style: base.copyWith(color: c.muted)),
               ),
-              Expanded(
-                child: _Spans(spans: b.spans, style: base, marks: marks),
+            ),
+            Expanded(
+              child: _Spans(
+                spans: b.spans,
+                style: base,
+                marks: marks,
+                marker: b.marker,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
       BlockKind.paragraph => _Spans(spans: b.spans, style: base, marks: marks),
@@ -243,10 +250,15 @@ class _Spans extends StatefulWidget {
     required this.spans,
     required this.style,
     this.marks = const [],
+    this.marker = '',
   });
 
   final List<BodySpan> spans;
   final TextStyle style;
+
+  /// A list item's marker, drawn beside the paragraph: a selection from
+  /// its first word copies it too, as "• words".
+  final String marker;
 
   /// Ranges of the text, in UTF-16 units, drawn with a dashed underline.
   final List<(int, int)> marks;
@@ -381,7 +393,8 @@ class _SpansState extends State<_Spans> {
     }
     _selection
       ..text = shown.toString()
-      ..inserted = inserted;
+      ..inserted = inserted
+      ..marker = widget.marker;
     return SelectionContainer(
       delegate: _selection,
       child: Text.rich(TextSpan(style: widget.style, children: children)),
@@ -390,7 +403,8 @@ class _SpansState extends State<_Spans> {
 }
 
 /// The selection of one paragraph of the reader, which copies (and
-/// quotes) its text without the isolates [_SpansState] put around links:
+/// quotes) its text, after a list item's marker, without the isolates
+/// [_SpansState] put around links:
 /// they are layout, not the email's text. They are left out by where
 /// they are, not by what they are, so the same characters written by the
 /// sender come out as they were written.
@@ -402,6 +416,10 @@ class _WithoutInserted extends StaticSelectionContainerDelegate {
   /// added.
   Set<int> inserted = const {};
 
+  /// A list item's marker, copied before the words when the selection
+  /// starts at the first of them.
+  String marker = '';
+
   @override
   SelectedContent? getSelectedContent() {
     final range = getSelection();
@@ -412,6 +430,7 @@ class _WithoutInserted extends StaticSelectionContainerDelegate {
       text.length,
     );
     final out = StringBuffer();
+    if (marker.isNotEmpty && start == 0 && end > 0) out.write('$marker ');
     for (var i = start; i < end; i++) {
       if (!inserted.contains(i)) out.writeCharCode(text.codeUnitAt(i));
     }

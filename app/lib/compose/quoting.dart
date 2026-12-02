@@ -6,15 +6,21 @@ final readerSelection = ValueNotifier<String?>(null);
 
 final _space = RegExp(r'\s+');
 
+/// The `>` marks that open a quoted line, as the reader leaves them out
+/// (`Readable.fromText`): "> ", ">> " and "> > " alike.
+final _quoteMarks = RegExp(r'^[ \t]*(?:>[ \t]?)+', multiLine: true);
+
 /// What a reply to [body] quotes: the [selection] when [trim] is on and
 /// the words are part of [body] (so a selection left in another message
-/// never counts), else the whole of it.
+/// never counts), else the whole of it. The reader shows quoted text
+/// without its `>` marks, so the body is matched without them too.
 String quoteSource(String body, String? selection, {required bool trim}) {
   final whole = withoutPlaceholders(body);
   final picked = withoutPlaceholders(selection ?? '').trim();
   if (!trim || picked.isEmpty) return whole;
   String flat(String t) => t.replaceAll(_space, ' ').trim();
-  return flat(whole).contains(flat(picked)) ? picked : whole;
+  final unquoted = whole.replaceAll('\r\n', '\n').replaceAll(_quoteMarks, '');
+  return flat(unquoted).contains(flat(picked)) ? picked : whole;
 }
 
 /// [text] without the object replacement character, which compose keeps
