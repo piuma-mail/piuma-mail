@@ -41,6 +41,10 @@ gh attestation verify PiumaMail-android-arm64.apk --repo piuma-mail/piuma-mail \
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
+Until the project has an Apple Developer ID, the macOS app (`PiumaMail-macos-universal-unsigned.zip`)
+has only an ad-hoc signature, which proves nothing about who made it: check its attestation before
+opening it past Gatekeeper.
+
 How the project defends itself, and what it does when something goes wrong:
 [docs/threat-model.md](docs/threat-model.md) and [docs/incident-runbook.md](docs/incident-runbook.md).
 

@@ -68,7 +68,8 @@ Beta builds are published as GitHub prereleases, tagged `v0.1.0-beta.N`, on the 
 | Windows (x64) | `PiumaMail-win-Setup.exe` | Installer for Intel and AMD PCs. The installed app checks the GitHub prereleases and updates itself. The build is not code-signed, so Windows SmartScreen shows a warning on first run. |
 | Windows on ARM | `PiumaMail-win-arm64-Setup.exe` | Native ARM64 installer for Snapdragon PCs such as the Surface Laptop 7; it updates itself from its own ARM64 packages. The x64 installer also runs on these PCs, under Windows 11's emulation, more slowly. |
 | Android | `PiumaMail-android-arm64.apk` | 64-bit ARM phones. Signed with the project's beta key, so each beta installs over the previous one. |
-| macOS, Linux, iOS | — | No builds yet: [build from source](#build-from-source). |
+| macOS | `PiumaMail-macos-universal-unsigned.zip` | Universal app for Apple silicon and Intel Macs. Not signed with an Apple Developer ID yet: on first launch macOS says it could not verify the app; open it from System Settings › Privacy & Security › **Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/Piuma Mail.app"`. After each update macOS asks again for Keychain access to your saved passwords. |
+| Linux, iOS | — | No builds yet: [build from source](#build-from-source). |
 
 To keep the Android app up to date, add this repository to [Obtainium](https://github.com/ImranR98/Obtainium) and turn on **Include prereleases**; otherwise download each new APK by hand.
 
@@ -149,7 +150,7 @@ This describes implementations in this repository, not a tested-provider list. M
 | Everyday mail | Unified inbox, reading, composing, drafts, attachments, search, archive and Undo | Core flows remain in development; test with a disposable mailbox before relying on them |
 | Organization | Newsletters, Vault, labels, snooze and attachment views | Coverage varies by feature and provider |
 | Certified mail (PEC) | Provider presets and receipt handling | Implementation exists; no claim of comprehensive provider validation |
-| Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows and Android only; the others are build-from-source, and iPhone/iPad readiness is not claimed |
+| Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows, Android and macOS (not yet signed with a Developer ID); the others are build-from-source, and iPhone/iPad readiness is not claimed |
 | Updates | The Windows app updates itself from GitHub prereleases | Android updates come from a new APK (by hand or through Obtainium) |
 | Wear OS | A small watch app ([`wear/`](wear/)) that shows the inbox sent by the phone app | No watch build is published |
 | Microsoft 365 / Proton | Dedicated Graph and Bridge flows deferred | Not advertised as available integrations |

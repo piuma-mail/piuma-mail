@@ -98,7 +98,8 @@ From a commit on `main` to code running on users' devices:
    signing secret.
 4. **Signing**: separate jobs that compile nothing sign the packages: Velopack with Authenticode on
    Windows, `apksigner` with the project key on Android, `codesign` and notarisation on macOS. The
-   keys never reach a build step.
+   keys never reach a build step. Without a Developer ID the macOS app gets an ad-hoc signature, in a
+   job with no key that also compiles nothing; its attestation is then the only proof of origin.
 5. **Provenance**: each signing or packaging job reports the SHA-256 of its files as a job output;
    the attest job downloads only those jobs' artifacts, by exact name, and refuses any file they did
    not report, so an artifact uploaded by a compromised build job is never shipped. Every file, and

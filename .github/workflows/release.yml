@@ -3,8 +3,9 @@ name: Release
 # Manual release of one commit of main: v0.1.0-beta.N, a GitHub prerelease
 # with the Windows installer and update packages (Velopack; installed apps
 # update from them, x64 and ARM64), the Android phone and Wear OS APKs
-# (Obtainium or a manual install), a Linux AppImage and, once Apple
-# credentials exist, a signed and notarised macOS app. "canary" makes an
+# (Obtainium or a manual install), a Linux AppImage and a macOS app:
+# signed and notarised once Apple credentials exist, until then an
+# unsigned (ad-hoc signed) one users open by hand. "canary" makes an
 # early release instead (canary-v0.1.0-beta.N), which installed apps
 # follow only when the user turns on Settings > Help & feedback > Updates > Early releases.
 #
@@ -16,7 +17,9 @@ name: Release
 #   (apksigner re-signs APKs built with a throwaway key) and macOS. Those
 #   jobs, and only they, run in the "signing" environment, which holds the
 #   signing secrets and deploys from main only: a pushed branch with a
-#   changed workflow cannot read them.
+#   changed workflow cannot read them. Without a Developer ID, macOS gets
+#   an ad-hoc signature instead (macos-adhoc), which needs no key and runs
+#   outside that environment, in a job that also compiles nothing.
 # - Each signing or packaging job reports the SHA-256 of its files as a
 #   job output. The attest job downloads only those jobs' artifacts, by
 #   exact name, and refuses any file they did not report: an artifact a
@@ -55,7 +58,9 @@ name: Release
 #     environments exist GitHub creates empty ones on the first run: the
 #     jobs then run without waiting and find no signing secrets.
 #   repository variables:
-#     PIUMA_MACOS_SIGNING      "true" to build, sign and notarise for macOS
+#     PIUMA_MACOS_SIGNING      "true" to sign and notarise for macOS; else
+#                              the release ships an ad-hoc signed app
+#                              (PiumaMail-macos-universal-unsigned.zip)
 #     PIUMA_UPDATE_URL         the feed apps check (this repository when unset)
 #     PIUMA_REPORT_RELAY       a fork's report relay (the project's when unset)
 #     PIUMA_KEY_ALIAS          the Android key's alias ("piuma" when unset)
@@ -170,8 +175,9 @@ jobs:
           retention-days: 7
 
       # The Apple secrets live in the "signing" environment, out of this
-      # job's reach: a variable says whether to build for macOS.
-      - name: macOS wanted
+      # job's reach: a variable says whether to sign for macOS with
+      # Developer ID (macos-sign) or ad hoc (macos-adhoc).
+      - name: macOS signing wanted
         id: secrets
         env:
           MACOS: ${{ vars.PIUMA_MACOS_SIGNING }}
@@ -179,7 +185,7 @@ jobs:
           if [ "$MACOS" = true ]; then
             echo "apple=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::PIUMA_MACOS_SIGNING is not true: this release has no macOS app (see CONTRIBUTING.md)."
+            echo "::warning::PIUMA_MACOS_SIGNING is not true: this release ships an unsigned (ad-hoc signed) macOS app (see CONTRIBUTING.md)."
             echo "apple=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -591,12 +597,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # A Developer ID-signed, notarised app; only when the Apple credentials
-  # exist (macOS minutes cost ten times as much). See CONTRIBUTING.md.
+  # The macOS app, on every release (macOS minutes cost ten times as much,
+  # so it is built once): macos-sign signs it with Developer ID and
+  # notarises it when the Apple credentials exist, macos-adhoc otherwise.
+  # See CONTRIBUTING.md.
   macos:
     name: macOS app
     needs: gate
-    if: needs.gate.outputs.apple == 'true'
     runs-on: macos-latest
     permissions:
       contents: read
@@ -647,7 +654,8 @@ jobs:
 
   macos-sign:
     name: macOS signing and notarisation
-    needs: macos
+    needs: [gate, macos]
+    if: needs.gate.outputs.apple == 'true'
     environment: signing
     runs-on: macos-latest
     permissions: {}
@@ -713,6 +721,61 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Without a Developer ID: an ad-hoc signature (no key, no certificate)
+  # so the app runs on Apple silicon, with the same entitlements (the app
+  # sandbox) as the signed app. Gatekeeper still blocks the first launch:
+  # the release notes say how to open it. Like macos-sign it compiles
+  # nothing and reports the SHA-256 of the one file it ships; it needs no
+  # secret, so it runs outside the "signing" environment.
+  macos-adhoc:
+    name: macOS ad-hoc signing
+    needs: [gate, macos]
+    if: needs.gate.outputs.apple != 'true'
+    runs-on: macos-latest
+    permissions: {}
+    outputs:
+      sums: ${{ steps.sign.outputs.sums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: app/macos/Runner/Release.entitlements
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-unsigned
+          path: unsigned
+      - name: Sign ad hoc
+        id: sign
+        run: |
+          set -eu
+          ditto -x -k unsigned/macos-unsigned.zip .
+          test -x "Piuma Mail.app/Contents/MacOS/piuma_mail"
+          app="Piuma Mail.app"
+          ent=app/macos/Runner/Release.entitlements
+          # Every nested framework and dylib, then the app alone again with
+          # its entitlements: --deep with --entitlements would give the
+          # sandbox entitlements to the frameworks too.
+          codesign --force --deep --sign - "$app"
+          codesign --force --sign - --entitlements "$ent" "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          # The sandbox must hold: the app carries Release.entitlements.
+          codesign -d --entitlements - --xml "$app" > "$RUNNER_TEMP/ent.plist"
+          for key in com.apple.security.app-sandbox com.apple.security.network.client; do
+            if [ "$(/usr/libexec/PlistBuddy -c "Print :$key" "$RUNNER_TEMP/ent.plist")" != true ]; then
+              echo "::error::The ad-hoc signed app lacks $key."; exit 1
+            fi
+          done
+          mkdir -p out
+          ditto -c -k --keepParent "$app" out/PiumaMail-macos-universal-unsigned.zip
+          { echo "sums<<SUMS_EOF"; (cd out && shasum -a 256 -- *); echo "SUMS_EOF"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-unsigned
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
+
   # Build provenance for every file the release will carry, and for their
   # checksums (SHA256SUMS, uploaded with them):
   #   gh attestation verify <file> --repo <owner>/<repo> \
@@ -724,7 +787,7 @@ jobs:
   # SHA-256 those jobs reported. Anything else stops the release.
   attest:
     name: Attest
-    needs: [gate, windows-pack, windows-smoke, android-sign, linux, macos-sign]
+    needs: [gate, windows-pack, windows-smoke, android-sign, linux, macos-sign, macos-adhoc]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
@@ -757,6 +820,11 @@ jobs:
         with:
           name: release-macos
           path: all/macos
+      - if: needs.macos-adhoc.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos-unsigned
+          path: all/macos-unsigned
       - name: The files to ship, and their checksums
         id: files
         env:
@@ -767,6 +835,8 @@ jobs:
           LINUX: ${{ needs.linux.outputs.sums }}
           ANDROID: ${{ needs.android-sign.result == 'success' && needs.android-sign.outputs.sums || '' }}
           MACOS: ${{ needs.macos-sign.result == 'success' && needs.macos-sign.outputs.sums || '' }}
+          MACOS_UNSIGNED: ${{ needs.macos-adhoc.result == 'success' && needs.macos-adhoc.outputs.sums || '' }}
+          APPLE: ${{ needs.gate.outputs.apple }}
         run: |
           set -eu
           if ! printf '%s' "$VERSION" | grep -Eqx '0\.1\.0-beta\.[0-9]+'; then
@@ -812,13 +882,24 @@ jobs:
           check windows-arm64 "$WIN_ARM64" "$(win_names "win-arm64$suffix")"
           check linux "$LINUX" 'PiumaMail-linux-x86_64\.AppImage'
           [ -z "$ANDROID" ] || check android "$ANDROID" 'PiumaMail-android-arm64\.apk|PiumaMail-wear\.apk'
+          # Exactly one macOS app: Developer ID-signed when the gate asked
+          # for it, ad-hoc signed otherwise.
+          if [ "$APPLE" = true ]; then
+            [ -n "$MACOS" ] || { echo "::error::No checksums from the macOS signing job."; exit 1; }
+            [ -z "$MACOS_UNSIGNED" ] || { echo "::error::An unsigned macOS app in a Developer ID release."; exit 1; }
+          else
+            [ -n "$MACOS_UNSIGNED" ] || { echo "::error::No checksums from the macOS ad-hoc signing job."; exit 1; }
+            [ -z "$MACOS" ] || { echo "::error::A Developer ID macOS app in a release without PIUMA_MACOS_SIGNING."; exit 1; }
+          fi
           [ -z "$MACOS" ] || check macos "$MACOS" 'PiumaMail-macos-universal\.zip'
+          [ -z "$MACOS_UNSIGNED" ] || check macos-unsigned "$MACOS_UNSIGNED" 'PiumaMail-macos-universal-unsigned\.zip'
           # Nothing else came in: no folder whose job is not shipping.
           for d in all/*; do
             case "${d#all/}" in
               windows-x64|windows-arm64|linux) ;;
               android) [ -n "$ANDROID" ] || { echo "::error::An Android artifact without its checksums."; exit 1; } ;;
               macos) [ -n "$MACOS" ] || { echo "::error::A macOS artifact without its checksums."; exit 1; } ;;
+              macos-unsigned) [ -n "$MACOS_UNSIGNED" ] || { echo "::error::An unsigned macOS artifact without its checksums."; exit 1; } ;;
               *) echo "::error::Unexpected folder $d."; exit 1 ;;
             esac
           done
@@ -878,6 +959,7 @@ jobs:
           VERSION: ${{ needs.gate.outputs.version }}
           CHANNEL: ${{ inputs.channel }}
           SUMS: ${{ needs.attest.outputs.sums }}
+          APPLE: ${{ needs.gate.outputs.apple }}
         run: |
           set -eu
           cd dist
@@ -890,6 +972,20 @@ jobs:
           cd ..
           title="Piuma Mail $VERSION"
           [ "$CHANNEL" = canary ] && title="$title (early release)"
+          # Only the GitHub release gets this note: notes.md is also the
+          # Windows update notes, shown in the app.
+          cp notes/notes.md "$RUNNER_TEMP/body.md"
+          if [ "$APPLE" != true ]; then
+            cat >> "$RUNNER_TEMP/body.md" <<'NOTE_EOF'
+
+          ### Opening the macOS app
+
+          `PiumaMail-macos-universal-unsigned.zip` is not signed with an Apple Developer ID yet. Unzip it and move Piuma Mail to Applications.
+
+          - On first launch macOS says that Apple could not verify "Piuma Mail" is free of malware. Open System Settings › Privacy & Security and choose **Open Anyway**, or run in Terminal: `xattr -dr com.apple.quarantine "/Applications/Piuma Mail.app"`
+          - After each update macOS asks again for access to the passwords Piuma Mail saved in the Keychain: allow it.
+          NOTE_EOF
+          fi
           if draft=$(gh release view "$TAG" --repo "$REPO" --json isDraft --jq .isDraft 2>/dev/null); then
             if [ "$draft" != true ]; then
               echo "::error::$TAG is already published; a new release needs a new commit."
@@ -898,7 +994,7 @@ jobs:
             echo "Reusing the draft of $TAG."
           else
             gh release create "$TAG" --repo "$REPO" --draft --prerelease --latest=false \
-              --target "$SHA" --title "$title" --notes-file notes/notes.md
+              --target "$SHA" --title "$title" --notes-file "$RUNNER_TEMP/body.md"
           fi
           gh release upload "$TAG" --repo "$REPO" --clobber dist/*
           # A draft left by an earlier run may hold files this run does not
@@ -918,7 +1014,7 @@ jobs:
   # "release" environment: time to try the draft's files first.
   finalize:
     name: Publish
-    needs: [gate, attest, publish, windows-smoke, android-sign, linux, macos-sign]
+    needs: [gate, attest, publish, windows-smoke, android-sign, linux, macos-sign, macos-adhoc]
     if: ${{ !failure() && !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release
@@ -934,7 +1030,7 @@ jobs:
           TAG: ${{ needs.gate.outputs.tag }}
           CHANNEL: ${{ inputs.channel }}
           ANDROID: ${{ needs.android-sign.result == 'success' && needs.android-sign.outputs.sums != '' }}
-          MACOS: ${{ needs.macos-sign.result }}
+          APPLE: ${{ needs.gate.outputs.apple }}
           SUMS: ${{ needs.attest.outputs.sums }}
         run: |
           set -eu
@@ -979,7 +1075,16 @@ jobs:
             need '^PiumaMail-android-arm64\.apk$' "phone APK"
             need '^PiumaMail-wear\.apk$' "Wear OS APK"
           fi
-          if [ "$MACOS" = success ]; then need '^PiumaMail-macos-universal\.zip$' "macOS app"; fi
+          # Exactly one macOS app, the one the gate chose.
+          signed='^PiumaMail-macos-universal\.zip$'; unsigned='^PiumaMail-macos-universal-unsigned\.zip$'
+          if [ "$APPLE" = true ]; then
+            need "$signed" "signed macOS app"; other=$unsigned
+          else
+            need "$unsigned" "unsigned macOS app"; other=$signed
+          fi
+          if printf '%s\n' "$names" | grep -Eq "$other"; then
+            echo "::error::The draft has both macOS apps."; exit 1
+          fi
           for f in before/*; do
             gh attestation verify "$f" --repo "$REPO" \
               --signer-workflow "$REPO/.github/workflows/release.yml" \
