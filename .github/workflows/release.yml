@@ -709,7 +709,7 @@ jobs:
           # Inside out: frameworks and helpers first, then the app, with the
           # hardened runtime notarisation requires.
           find "$app/Contents/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 |
-            xargs -0 -I{} codesign --force --timestamp --options runtime --keychain "$kc" --sign "$identity" {}
+            xargs -0 -n 1 codesign --force --timestamp --options runtime --keychain "$kc" --sign "$identity"
           codesign --force --timestamp --options runtime --keychain "$kc" \
             --entitlements "$ent" --sign "$identity" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -771,7 +771,7 @@ jobs:
           # signing): frameworks and dylibs first, then the app alone with
           # its entitlements, which the frameworks must not get.
           find "$app/Contents/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 |
-            xargs -0 -I{} codesign --force --sign - {}
+            xargs -0 -n 1 codesign --force --sign -
           codesign --force --sign - --entitlements "$ent" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           # The sandbox must hold: the app carries Release.entitlements.
