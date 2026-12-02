@@ -658,7 +658,8 @@ jobs:
     if: needs.gate.outputs.apple == 'true'
     environment: signing
     runs-on: macos-latest
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       sums: ${{ steps.sign.outputs.sums }}
     steps:
@@ -682,8 +683,16 @@ jobs:
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -eu
-          ditto -x -k unsigned/macos-unsigned.zip .
-          test -x "Piuma Mail.app/Contents/MacOS/piuma_mail"
+          ent="$GITHUB_WORKSPACE/app/macos/Runner/Release.entitlements"
+          # The build is untrusted: unzipped away from the checkout, so it
+          # cannot replace the entitlements or plant files in the output.
+          work="$RUNNER_TEMP/work"
+          out="$RUNNER_TEMP/out"
+          rm -rf "$work" "$out"
+          mkdir "$work" "$out"
+          ditto -x -k unsigned/macos-unsigned.zip "$work"
+          app="$work/Piuma Mail.app"
+          test -x "$app/Contents/MacOS/piuma_mail"
           kc="$RUNNER_TEMP/sign.keychain-db"
           kcpass=$(openssl rand -hex 24)
           echo "::add-mask::$kcpass"
@@ -697,27 +706,25 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" >/dev/null
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           identity="Developer ID Application"
-          app="Piuma Mail.app"
           # Inside out: frameworks and helpers first, then the app, with the
           # hardened runtime notarisation requires.
           find "$app/Contents/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 |
             xargs -0 -I{} codesign --force --timestamp --options runtime --keychain "$kc" --sign "$identity" {}
           codesign --force --timestamp --options runtime --keychain "$kc" \
-            --entitlements app/macos/Runner/Release.entitlements --sign "$identity" "$app"
+            --entitlements "$ent" --sign "$identity" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           printf '%s' "$API_KEY_P8_B64" | base64 -d > "$key"
-          ditto -c -k --keepParent "$app" notarise.zip
-          xcrun notarytool submit notarise.zip --key "$key" --key-id "$API_KEY_ID" \
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarise.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarise.zip" --key "$key" --key-id "$API_KEY_ID" \
             --issuer "$API_ISSUER_ID" --team-id "$TEAM_ID" --wait
           xcrun stapler staple "$app"
           spctl --assess --type execute --verbose "$app"
-          mkdir -p out
-          ditto -c -k --keepParent "$app" out/PiumaMail-macos-universal.zip
-          { echo "sums<<SUMS_EOF"; (cd out && shasum -a 256 -- *); echo "SUMS_EOF"; } >> "$GITHUB_OUTPUT"
+          ditto -c -k --keepParent "$app" "$out/PiumaMail-macos-universal.zip"
+          { echo "sums<<SUMS_EOF"; (cd "$out" && shasum -a 256 -- PiumaMail-macos-universal.zip); echo "SUMS_EOF"; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos
-          path: out/
+          path: ${{ runner.temp }}/out/PiumaMail-macos-universal.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -732,7 +739,8 @@ jobs:
     needs: [gate, macos]
     if: needs.gate.outputs.apple != 'true'
     runs-on: macos-latest
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       sums: ${{ steps.sign.outputs.sums }}
     steps:
@@ -749,14 +757,21 @@ jobs:
         id: sign
         run: |
           set -eu
-          ditto -x -k unsigned/macos-unsigned.zip .
-          test -x "Piuma Mail.app/Contents/MacOS/piuma_mail"
-          app="Piuma Mail.app"
-          ent=app/macos/Runner/Release.entitlements
-          # Every nested framework and dylib, then the app alone again with
-          # its entitlements: --deep with --entitlements would give the
-          # sandbox entitlements to the frameworks too.
-          codesign --force --deep --sign - "$app"
+          ent="$GITHUB_WORKSPACE/app/macos/Runner/Release.entitlements"
+          # The build is untrusted: unzipped away from the checkout, so it
+          # cannot replace the entitlements or plant files in the output.
+          work="$RUNNER_TEMP/work"
+          out="$RUNNER_TEMP/out"
+          rm -rf "$work" "$out"
+          mkdir "$work" "$out"
+          ditto -x -k unsigned/macos-unsigned.zip "$work"
+          app="$work/Piuma Mail.app"
+          test -x "$app/Contents/MacOS/piuma_mail"
+          # Inside out, as macos-sign does (Apple deprecates --deep for
+          # signing): frameworks and dylibs first, then the app alone with
+          # its entitlements, which the frameworks must not get.
+          find "$app/Contents/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 |
+            xargs -0 -I{} codesign --force --sign - {}
           codesign --force --sign - --entitlements "$ent" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           # The sandbox must hold: the app carries Release.entitlements.
@@ -766,13 +781,12 @@ jobs:
               echo "::error::The ad-hoc signed app lacks $key."; exit 1
             fi
           done
-          mkdir -p out
-          ditto -c -k --keepParent "$app" out/PiumaMail-macos-universal-unsigned.zip
-          { echo "sums<<SUMS_EOF"; (cd out && shasum -a 256 -- *); echo "SUMS_EOF"; } >> "$GITHUB_OUTPUT"
+          ditto -c -k --keepParent "$app" "$out/PiumaMail-macos-universal-unsigned.zip"
+          { echo "sums<<SUMS_EOF"; (cd "$out" && shasum -a 256 -- PiumaMail-macos-universal-unsigned.zip); echo "SUMS_EOF"; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos-unsigned
-          path: out/
+          path: ${{ runner.temp }}/out/PiumaMail-macos-universal-unsigned.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -992,6 +1006,8 @@ jobs:
               exit 1
             fi
             echo "Reusing the draft of $TAG."
+            # This run's notes, not the draft's: the macOS mode may differ.
+            gh release edit "$TAG" --repo "$REPO" --title "$title" --notes-file "$RUNNER_TEMP/body.md"
           else
             gh release create "$TAG" --repo "$REPO" --draft --prerelease --latest=false \
               --target "$SHA" --title "$title" --notes-file "$RUNNER_TEMP/body.md"

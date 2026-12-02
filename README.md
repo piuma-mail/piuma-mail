@@ -16,7 +16,7 @@
   <a href="https://github.com/piuma-mail/piuma-mail/releases"><img src="https://img.shields.io/github/v/release/piuma-mail/piuma-mail?include_prereleases&style=flat-square&label=beta&color=3451D1" alt="Latest beta release"></a>
   <a href="https://github.com/piuma-mail/piuma-mail/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/piuma-mail/piuma-mail/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status on main"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-3451D1?style=flat-square" alt="License: GPL-3.0-or-later"></a>
-  <a href="#download"><img src="https://img.shields.io/badge/builds-Windows%20%C2%B7%20Android-62656C?style=flat-square" alt="Beta builds for Windows and Android"></a>
+  <a href="#download"><img src="https://img.shields.io/badge/builds-Windows%20%C2%B7%20Android%20%C2%B7%20macOS%20%C2%B7%20Linux-62656C?style=flat-square" alt="Beta builds for Windows, Android, macOS and Linux"></a>
 </p>
 
 <p align="center">
@@ -58,6 +58,8 @@
 <p align="center">
   <a href="https://github.com/piuma-mail/piuma-mail/releases"><img src="https://img.shields.io/badge/Windows-installer-3451D1?style=flat-square" alt="Windows installer"></a>
   <a href="https://github.com/piuma-mail/piuma-mail/releases"><img src="https://img.shields.io/badge/Android-APK-3451D1?style=flat-square" alt="Android APK"></a>
+  <a href="https://github.com/piuma-mail/piuma-mail/releases"><img src="https://img.shields.io/badge/macOS-unsigned_app-3451D1?style=flat-square" alt="macOS app, not signed with a Developer ID"></a>
+  <a href="https://github.com/piuma-mail/piuma-mail/releases"><img src="https://img.shields.io/badge/Linux-AppImage-3451D1?style=flat-square" alt="Linux AppImage"></a>
   <a href="#download"><img src="https://img.shields.io/badge/Obtainium-include_prereleases-62656C?style=flat-square" alt="Obtainium: include prereleases"></a>
 </p>
 
@@ -69,7 +71,8 @@ Beta builds are published as GitHub prereleases, tagged `v0.1.0-beta.N`, on the 
 | Windows on ARM | `PiumaMail-win-arm64-Setup.exe` | Native ARM64 installer for Snapdragon PCs such as the Surface Laptop 7; it updates itself from its own ARM64 packages. The x64 installer also runs on these PCs, under Windows 11's emulation, more slowly. |
 | Android | `PiumaMail-android-arm64.apk` | 64-bit ARM phones. Signed with the project's beta key, so each beta installs over the previous one. |
 | macOS | `PiumaMail-macos-universal-unsigned.zip` | Universal app for Apple silicon and Intel Macs. Not signed with an Apple Developer ID yet: on first launch macOS says it could not verify the app; open it from System Settings › Privacy & Security › **Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/Piuma Mail.app"`. After each update macOS asks again for Keychain access to your saved passwords. |
-| Linux, iOS | — | No builds yet: [build from source](#build-from-source). |
+| Linux (x86_64) | `PiumaMail-linux-x86_64.AppImage` | 64-bit Intel and AMD PCs. Make the file executable (`chmod +x`) and run it. |
+| iOS | — | No builds yet: [build from source](#build-from-source). |
 
 To keep the Android app up to date, add this repository to [Obtainium](https://github.com/ImranR98/Obtainium) and turn on **Include prereleases**; otherwise download each new APK by hand.
 
@@ -136,7 +139,7 @@ Golden screenshots from the app's test suite, using **fictional demo mail**. The
 
 ## Current status
 
-Beta builds for Windows and Android; provider and platform coverage still need validation.
+Beta builds for Windows, Android, Linux (AppImage) and macOS (unsigned); provider and platform coverage still need validation.
 
 <details>
 <summary><b>Area by area</b> · source review, November 1, 2026</summary>
@@ -150,7 +153,7 @@ This describes implementations in this repository, not a tested-provider list. M
 | Everyday mail | Unified inbox, reading, composing, drafts, attachments, search, archive and Undo | Core flows remain in development; test with a disposable mailbox before relying on them |
 | Organization | Newsletters, Vault, labels, snooze and attachment views | Coverage varies by feature and provider |
 | Certified mail (PEC) | Provider presets and receipt handling | Implementation exists; no claim of comprehensive provider validation |
-| Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows, Android and macOS (not yet signed with a Developer ID); the others are build-from-source, and iPhone/iPad readiness is not claimed |
+| Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows, Android, Linux (AppImage) and macOS (not yet signed with a Developer ID); iOS is build-from-source, and iPhone/iPad readiness is not claimed |
 | Updates | The Windows app updates itself from GitHub prereleases | Android updates come from a new APK (by hand or through Obtainium) |
 | Wear OS | A small watch app ([`wear/`](wear/)) that shows the inbox sent by the phone app | No watch build is published |
 | Microsoft 365 / Proton | Dedicated Graph and Bridge flows deferred | Not advertised as available integrations |
