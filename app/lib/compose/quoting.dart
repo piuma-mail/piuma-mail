@@ -10,10 +10,12 @@ final _space = RegExp(r'\s+');
 /// (`Readable.fromText`): "> ", ">> " and "> > " alike.
 final _quoteMarks = RegExp(r'^[ \t]*(?:>[ \t]?)+', multiLine: true);
 
-/// A list item's marker at the start of a line: the reader's "•" or
-/// "1.", or the "* " and "- " a plain text body writes instead.
+/// A list item's marker: the reader's "•" or "1.", or the "* " and "- "
+/// a plain text body writes instead. Taken out wherever it stands alone
+/// between spaces, not only at a line's start, so a body wrapped before
+/// "2026." or "- " still matches a selection where it sits mid-line.
 final _listMarks = RegExp(
-  r'^[ \t]*(?:[\u2022\u25E6\u25AA\u2023*+\-]|\d{1,9}[.)])[ \t]+',
+  r'(^|\s)(?:[\u2022\u25E6\u25AA\u2023*+\-]|\d{1,9}[.)])(?=\s|$)',
   multiLine: true,
 );
 
@@ -29,7 +31,7 @@ String quoteSource(String body, String? selection, {required bool trim}) {
   String flat(String t) => t
       .replaceAll('\r\n', '\n')
       .replaceAll(_quoteMarks, '')
-      .replaceAll(_listMarks, '')
+      .replaceAllMapped(_listMarks, (m) => m[1]!)
       .replaceAll(_space, ' ')
       .trim();
   return flat(whole).contains(flat(picked)) ? picked : whole;

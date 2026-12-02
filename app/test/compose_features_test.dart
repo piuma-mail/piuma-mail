@@ -333,6 +333,18 @@ void main() {
         'milk\n\n• Call Anna\n\n2. Pay',
       );
       expect(quoteSource(list, '• Call Bob', trim: true), list);
+      // A body wrapped just before a number or a dash still matches the
+      // selection where they sit mid-line.
+      const wrapped = 'We met there in the year\n2026. Then we left.';
+      expect(
+        quoteSource(wrapped, 'year 2026. Then', trim: true),
+        'year 2026. Then',
+      );
+      const dashed = 'I think we should go\n- if the weather holds.';
+      expect(
+        quoteSource(dashed, 'go - if the weather', trim: true),
+        'go - if the weather',
+      );
       final above = replyBody(
         text: 'Hi',
         header: 'On Oct 1, Luca wrote:',
