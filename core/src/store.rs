@@ -4288,6 +4288,16 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// How many messages of a folder are kept here.
+    pub fn message_count(&self, account: AccountId, mailbox: &str) -> Result<u64> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM message WHERE account = ?1 AND mailbox = ?2",
+            params![account.0, mailbox],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
     /// Forgets the given messages (they were deleted on the server).
     pub fn remove_messages(
         &mut self,
