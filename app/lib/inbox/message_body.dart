@@ -108,7 +108,9 @@ class MessageBody extends StatelessWidget {
             padding: EdgeInsetsDirectional.only(
               start: 14.0 * b.quote.clamp(0, 4),
             ),
-            child: dateChip!(d),
+            // The chip is the app's, not the email's: a selection over it
+            // neither copies nor quotes its words.
+            child: SelectionContainer.disabled(child: dateChip!(d)),
           ),
         );
       }
@@ -178,17 +180,22 @@ class MessageBody extends StatelessWidget {
         padding: EdgeInsetsDirectional.only(
           start: 18.0 * (b.level - 1).clamp(0, 6),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 24,
-              child: Text(b.marker, style: base.copyWith(color: c.muted)),
-            ),
-            Expanded(
-              child: _Spans(spans: b.spans, style: base, marks: marks),
-            ),
-          ],
+        // Its marker and its words are one paragraph to a selection:
+        // copied, they come out as "• words".
+        child: _Joined(
+          separator: ' ',
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                width: 24,
+                child: Text(b.marker, style: base.copyWith(color: c.muted)),
+              ),
+              Expanded(
+                child: _Spans(spans: b.spans, style: base, marks: marks),
+              ),
+            ],
+          ),
         ),
       ),
       BlockKind.paragraph => _Spans(spans: b.spans, style: base, marks: marks),
@@ -413,8 +420,9 @@ class _WithoutInserted extends StaticSelectionContainerDelegate {
 }
 
 /// The reader's [SelectionArea]. What is selected can be quoted in a
-/// reply; copied or quoted, it comes out without the isolates the reader
-/// put around links ([_WithoutInserted]).
+/// reply; copied or quoted, its paragraphs come out a blank line apart
+/// ([_Joined]) and without the isolates the reader put around links
+/// ([_WithoutInserted]).
 class _ReaderSelection extends StatelessWidget {
   const _ReaderSelection({required this.child});
 
@@ -424,8 +432,60 @@ class _ReaderSelection extends StatelessWidget {
   Widget build(BuildContext context) => SelectionArea(
     // A reply can quote only the words selected (Settings › Writing).
     onSelectionChanged: (picked) => readerSelection.value = picked?.plainText,
-    child: child,
+    child: _Joined(separator: '\n\n', child: child),
   );
+}
+
+/// A part of the reader whose selected pieces, copied or quoted, come
+/// out with [separator] between them. Flutter's own selection puts
+/// nothing there, so paragraphs would run into each other.
+class _Joined extends StatefulWidget {
+  const _Joined({required this.separator, required this.child});
+
+  final String separator;
+  final Widget child;
+
+  @override
+  State<_Joined> createState() => _JoinedState();
+}
+
+class _JoinedState extends State<_Joined> {
+  late final _delegate = _JoinedDelegate(widget.separator);
+
+  @override
+  void didUpdateWidget(_Joined old) {
+    super.didUpdateWidget(old);
+    _delegate.separator = widget.separator;
+  }
+
+  @override
+  void dispose() {
+    _delegate.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      SelectionContainer(delegate: _delegate, child: widget.child);
+}
+
+class _JoinedDelegate extends StaticSelectionContainerDelegate {
+  _JoinedDelegate(this.separator);
+
+  String separator;
+
+  @override
+  SelectedContent? getSelectedContent() {
+    final selected = [
+      for (final s in selectables)
+        if (s.getSelectedContent() case final SelectedContent c) c.plainText,
+    ];
+    if (selected.isEmpty) return null;
+    // A piece with nothing in it (only the reader's isolates, say) gets
+    // no separator of its own.
+    final pieces = selected.where((t) => t.isNotEmpty);
+    return SelectedContent(plainText: pieces.join(separator));
+  }
 }
 
 /// Opens a link from a message. A link whose text shows another address

@@ -302,6 +302,11 @@ void main() {
       expect(quoteSource(body, 'Second line', trim: false), body);
       // A selection from another message counts for nothing.
       expect(quoteSource(body, 'elsewhere', trim: true), body);
+      // Paragraphs the reader copies a blank line apart match the body
+      // however it breaks its lines, and are quoted as they are.
+      const across = 'line.\n\nSecond line';
+      expect(quoteSource(body, across, trim: true), across);
+      expect(quoteLines(across), '> line.\n>\n> Second line');
       final above = replyBody(
         text: 'Hi',
         header: 'On Oct 1, Luca wrote:',
