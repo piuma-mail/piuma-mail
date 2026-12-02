@@ -406,6 +406,11 @@ void main() {
     expect(File(second).existsSync(), isTrue);
     releaseStaging(first, kept: 'content://downloads/1');
     expect(firstDir.existsSync(), isFalse);
+    // Cancelled or empty: the summary still names the staged path, but
+    // nothing was written there, so the folder goes at once.
+    final third = await phoneStagingPath('three.mbox');
+    releaseStaging(third, kept: third);
+    expect(File(third).parent.existsSync(), isFalse);
     // Not a staging folder: never touched.
     final elsewhere = Directory('${root.parent.path}/mine')..createSync();
     releaseStaging('${elsewhere.path}/x.mbox');

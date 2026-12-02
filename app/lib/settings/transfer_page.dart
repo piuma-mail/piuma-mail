@@ -100,7 +100,13 @@ Future<String> Function(String name) phoneStagingPath = (name) async {
 void releaseStaging(String path, {String? kept}) {
   final dir = File(path).parent;
   if (!_staged.remove(dir.path)) return;
-  if (kept != null && File(kept).parent.path == dir.path) return;
+  // A file still waiting in the folder keeps it; a cancelled or empty
+  // export left nothing there, so the folder goes now.
+  if (kept != null &&
+      File(kept).parent.path == dir.path &&
+      File(kept).existsSync()) {
+    return;
+  }
   try {
     dir.deleteSync(recursive: true);
   } on FileSystemException {
