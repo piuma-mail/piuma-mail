@@ -8,7 +8,8 @@ import 'package:flutter/services.dart'
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/compose/compose_pane.dart';
-import 'package:piuma_mail/compose/quoting.dart' show readerSelection;
+import 'package:piuma_mail/compose/quoting.dart'
+    show quoteSource, readerSelection;
 import 'package:piuma_mail/inbox/attach_preview.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/inbox/mail_pager.dart';
@@ -434,12 +435,13 @@ void main() {
         tester.widget<RichText>(second).text.toPlainText(),
         '$own\u2068bank.example\u2069 today',
       );
-      // …a drag over both paragraphs picks the sender's words…
+      // …a drag over both paragraphs picks the sender's words, a blank
+      // line between them…
       final first = _richTextContaining('Hi');
       await _drag(tester, _at(tester, first, 0), _end(tester, second));
       expect(
         readerSelection.value,
-        'Hi \u2068\u2060you\u2060\u2069!${own}bank.example today',
+        'Hi \u2068\u2060you\u2060\u2069!\n\n${own}bank.example today',
       );
       // …and Ctrl+C copies them, once.
       await _ctrlC(tester);
@@ -514,7 +516,7 @@ void main() {
       expect(readerSelection.value, 'Pay');
       await tester.tap(find.text('Select all'));
       await tester.pumpAndSettle();
-      const all = 'Hi \u2068\u2060you\u2060\u2069!${own}bank.example today';
+      const all = 'Hi \u2068\u2060you\u2060\u2069!\n\n${own}bank.example today';
       expect(readerSelection.value, all);
       await tester.tap(find.text('Copy'));
       await tester.pumpAndSettle();
@@ -895,4 +897,160 @@ void main() {
       matchesGoldenFile('goldens/rtl_phone_compose_light.png'),
     );
   }, tags: ['golden']);
+
+  group('a selection over paragraphs', () {
+    // Plain text as a server sends it, and the blocks the reader draws.
+    const plain =
+        'First line of the note.\n'
+        '\n'
+        'The middle paragraph, whole.\n'
+        '\n'
+        'Last words here.';
+    const three = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('First line of the note.')]),
+        BodyBlock.text([BodySpan('The middle paragraph, whole.')]),
+        BodyBlock.text([BodySpan('Last words here.')]),
+      ],
+    );
+
+    testWidgets('is copied and quoted with blank lines between them', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, three);
+      final first = _richTextContaining('First');
+      final last = _richTextContaining('Last');
+      // From "line" to "Last words" (before " here").
+      await _drag(tester, _at(tester, first, 6), _at(tester, last, 10));
+      const picked =
+          'line of the note.\n\nThe middle paragraph, whole.\n\nLast words';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      // A reply quotes just that, not the whole message.
+      expect(quoteSource(plain, readerSelection.value, trim: true), picked);
+      // Words that are not in the message still quote all of it.
+      expect(
+        quoteSource(plain, 'line of the note.\n\nLast words', trim: true),
+        plain,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('within one paragraph, nothing is added', (tester) async {
+      final copied = _clipboard(tester);
+      await _body(tester, three);
+      final middle = _richTextContaining('middle');
+      await _drag(tester, _at(tester, middle, 4), _at(tester, middle, 20));
+      expect(readerSelection.value, 'middle paragraph');
+      await _ctrlC(tester);
+      expect(copied, ['middle paragraph']);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // Right to left, with a link in each paragraph: isolated on screen,
+    // never in a copy or a quote.
+    const arabicPlain =
+        'مرحبا يا صديقي العزيز\n'
+        '\n'
+        'زر bank.example اليوم\n'
+        '\n'
+        'شكرا example.org جزيلا';
+    const arabic = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('مرحبا يا صديقي العزيز')]),
+        BodyBlock.text([
+          BodySpan('زر '),
+          BodySpan('bank.example', link: 'https://bank.example/'),
+          BodySpan(' اليوم'),
+        ]),
+        BodyBlock.text([
+          BodySpan('شكرا '),
+          BodySpan('example.org', link: 'https://example.org/'),
+          BodySpan(' جزيلا'),
+        ]),
+      ],
+    );
+
+    testWidgets('right to left, through links, without isolates', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, arabic);
+      final first = _richTextContaining('مرحبا');
+      final last = _richTextContaining('شكرا');
+      expect(
+        tester.widget<RichText>(last).text.toPlainText(),
+        'شكرا \u2068example.org\u2069 جزيلا',
+      );
+      // From "صديقي" to the middle of the last link ("exam", after the
+      // reader's FSI).
+      await _drag(tester, _at(tester, first, 9), _at(tester, last, 10));
+      const picked = 'صديقي العزيز\n\nزر bank.example اليوم\n\nشكرا exam';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      for (final c in ['\u2066', '\u2067', '\u2068', '\u2069']) {
+        expect(copied.single, isNot(contains(c)));
+      }
+      expect(
+        quoteSource(arabicPlain, readerSelection.value, trim: true),
+        picked,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('on a phone, Select all copies every paragraph', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, arabic);
+      await tester.longPressAt(_at(tester, _richTextContaining('مرحبا'), 1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Select all'));
+      await tester.pumpAndSettle();
+      expect(readerSelection.value, arabicPlain);
+      await tester.tap(find.text('Copy'));
+      await tester.pumpAndSettle();
+      expect(copied, [arabicPlain]);
+      expect(
+        quoteSource(arabicPlain, readerSelection.value, trim: true),
+        arabicPlain,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+    testWidgets('a list item copies as its marker and its words', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(
+        tester,
+        const Readable(
+          blocks: [
+            BodyBlock.text([BodySpan('Bring:')]),
+            BodyBlock(
+              kind: BlockKind.listItem,
+              level: 1,
+              marker: '•',
+              spans: [BodySpan('bread')],
+            ),
+            BodyBlock(
+              kind: BlockKind.listItem,
+              level: 1,
+              marker: '•',
+              spans: [BodySpan('wine')],
+            ),
+          ],
+        ),
+      );
+      final wine = _richTextContaining('wine');
+      await _drag(
+        tester,
+        _at(tester, _richTextContaining('Bring'), 0),
+        _end(tester, wine),
+      );
+      const picked = 'Bring:\n\n• bread\n\n• wine';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+  });
 }
