@@ -39,6 +39,18 @@ ignore = [
     { id = "RUSTSEC-2026-0546", reason = "zip 8.6 through velopack, which never calls zip's extract" },
     { id = "RUSTSEC-2026-0547", reason = "zip 8.6 through velopack, built without legacy-zip" },
     { id = "RUSTSEC-2026-0548", reason = "zip 8.6 through velopack, which never uses ZipStreamReader" },
+    # curve25519-dalek's AVX-512 backend can compute a wrong scalar
+    # multiplication on an attacker-chosen point. The fix is only in 5.1.0,
+    # and our direct 5.x copy (ed25519-dalek, x25519-dalek) is on it. The
+    # remaining 4.1.3 comes from spake2 0.4.0 (device linking in
+    # core/src/space.rs); the only newer spake2 is the 0.5.0-pre.0
+    # prerelease, and no 4.x release has the fix. In 4.0.0-4.1.3 the AVX-512
+    # backend is compiled only on a nightly toolchain: every build of ours
+    # (CI, release.yml, cargokit, which has no cargokit.yaml asking for
+    # nightly) uses stable, so 4.1.3 runs the serial or AVX2 backend, which
+    # the advisory lists as unaffected. Checked on 2026-12-01. Remove this
+    # entry when a stable spake2 moves to curve25519-dalek 5.1 or later.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 through spake2 0.4, built on stable (no AVX-512 backend)" },
 ]
 
 [sources]

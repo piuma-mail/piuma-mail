@@ -3,12 +3,14 @@
 //! All the hard work lives here: protocols (IMAP, SMTP, JMAP), offline-first
 //! sync, local database and search. The Flutter app only draws.
 
+pub mod app_lock;
 pub mod auth;
 pub mod autoconfig;
 pub mod automation;
 pub mod away;
 pub mod backoff;
 pub mod bidi;
+mod bidi_table;
 pub mod brief;
 pub mod calendar;
 pub mod cert;
@@ -32,6 +34,7 @@ pub mod invite;
 pub mod jmap;
 pub mod label;
 pub mod language;
+pub mod mbox;
 pub mod mdn;
 pub mod model;
 pub mod network;
@@ -53,6 +56,7 @@ pub mod rich;
 pub mod rules;
 pub mod search;
 pub mod sender_auth;
+pub mod settings_file;
 pub mod sieve;
 pub mod signature;
 pub mod smime;
@@ -65,6 +69,7 @@ pub mod space_trust;
 pub mod store;
 pub mod tls;
 mod tokens_g;
+pub mod transfer;
 pub mod translate;
 pub mod vault;
 mod watchdog;

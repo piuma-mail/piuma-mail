@@ -477,6 +477,26 @@ void main() {
     ]);
   });
 
+  testWidgets('a right-to-left message goes as it reads in compose', (
+    tester,
+  ) async {
+    final source = await _pump(tester);
+    await _write(tester);
+    // Digits and an isolated Latin name don't decide: the first strong
+    // letter is Hebrew, so the body reads right to left, and the engine
+    // (`core/src/bidi.rs`, same rule and table) sends it so.
+    const body = '10:30 \u2068Anna\u2069 שלום,\nZoom מחר';
+    await tester.enterText(_field(2), body);
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(_field(2)).textDirection,
+      TextDirection.rtl,
+    );
+    final d = await _sendNow(tester, source);
+    // The app sends the text as typed: the engine marks its direction.
+    expect(d.body, body);
+  });
+
   testWidgets('the message leaves after the Undo window', (tester) async {
     final source = await _pump(tester);
     await _write(tester);

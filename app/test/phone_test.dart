@@ -11,6 +11,7 @@ import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/search/search_panel.dart';
 import 'package:piuma_mail/search/search_start.dart';
 import 'package:piuma_mail/inbox/reader.dart';
+import 'package:piuma_mail/settings/transfer_page.dart';
 
 final _now = DateTime(2026, 10, 15, 10, 30);
 
@@ -427,6 +428,23 @@ void main() {
     expect(find.byType(PhoneSelectHeader), findsNothing);
   });
 
+  testWidgets('More on the picked rows exports them as .mbox', (tester) async {
+    final names = <String>[];
+    phoneStagingPath = (name) async {
+      names.add(name);
+      return '/tmp/piuma-test/$name';
+    };
+    await _pump(tester);
+    await tester.longPress(_row('Dinner on Friday?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('More actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export as .mbox…'));
+    await tester.pumpAndSettle();
+    expect(names.single, 'Dinner on Friday.mbox');
+    expect(find.textContaining('Exported'), findsOneWidget);
+  });
+
   testWidgets('filter tokens never push the search field over', (tester) async {
     await _pump(tester);
     await tester.tap(find.text('Search 3 accounts'));
@@ -650,7 +668,7 @@ void main() {
     await _pump(tester);
     await _openSettings(tester);
     await settle(tester);
-    await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -800));
     await settle(tester);
     await tester.tap(find.text('Open source · GPL-3.0'));
     await tester.pumpAndSettle();
@@ -668,10 +686,10 @@ void main() {
     expect(find.bySemanticsLabel('Writing, 3 signatures'), findsOneWidget);
     expect(find.bySemanticsLabel('Notifications, People only'), findsOneWidget);
     expect(find.bySemanticsLabel('Appearance, Light'), findsOneWidget);
-    await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -800));
     await settle(tester);
     expect(find.text('Mail, made light.'), findsOneWidget);
-    await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+    await tester.drag(find.byType(ListView).first, const Offset(0, 800));
     await settle(tester);
 
     await tester.tap(find.bySemanticsLabel('Notifications, People only'));
