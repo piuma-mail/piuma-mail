@@ -307,6 +307,44 @@ void main() {
       const across = 'line.\n\nSecond line';
       expect(quoteSource(body, across, trim: true), across);
       expect(quoteLines(across), '> line.\n>\n> Second line');
+      // Quoted lines match without their marks, at any depth, and the
+      // selection is quoted as it is.
+      const thread = 'Fine.\n\n> Quoted one\n> goes on.\n>\n>> > Older.';
+      const quoted = 'Quoted one\ngoes on.\n\nOlder.';
+      expect(quoteSource(thread, quoted, trim: true), quoted);
+      expect(quoteLines(quoted), '> Quoted one\n> goes on.\n>\n> Older.');
+      expect(quoteSource(thread, 'Fine. Quoted', trim: true), 'Fine. Quoted');
+      // A selection that starts with ">" itself matches the same way,
+      // and is still quoted as it is.
+      expect(quoteSource(thread, '> Quoted', trim: true), '> Quoted');
+      expect(quoteSource(thread, '> Missing', trim: true), thread);
+      const html = 'Survey results:\n>50% of users said yes.\n> foo()';
+      expect(quoteSource(html, '>50% of users', trim: true), '>50% of users');
+      expect(quoteSource(html, '> foo()', trim: true), '> foo()');
+      // A list's markers, as the reader draws them or as plain text
+      // writes them, don't keep a selection from matching.
+      const list = 'Bring:\n* Buy fresh milk\n- Call Anna\n2. Pay the rent';
+      expect(
+        quoteSource(list, '• Buy fresh milk', trim: true),
+        '• Buy fresh milk',
+      );
+      expect(
+        quoteSource(list, 'milk\n\n• Call Anna\n\n2. Pay', trim: true),
+        'milk\n\n• Call Anna\n\n2. Pay',
+      );
+      expect(quoteSource(list, '• Call Bob', trim: true), list);
+      // A body wrapped just before a number or a dash still matches the
+      // selection where they sit mid-line.
+      const wrapped = 'We met there in the year\n2026. Then we left.';
+      expect(
+        quoteSource(wrapped, 'year 2026. Then', trim: true),
+        'year 2026. Then',
+      );
+      const dashed = 'I think we should go\n- if the weather holds.';
+      expect(
+        quoteSource(dashed, 'go - if the weather', trim: true),
+        'go - if the weather',
+      );
       final above = replyBody(
         text: 'Hi',
         header: 'On Oct 1, Luca wrote:',

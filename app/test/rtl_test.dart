@@ -123,7 +123,11 @@ List<String> _clipboard(WidgetTester tester) {
 }
 
 /// [readable] in the reader, alone.
-Future<void> _body(WidgetTester tester, Readable readable) async {
+Future<void> _body(
+  WidgetTester tester,
+  Readable readable, {
+  Widget Function(FoundDate date)? dateChip,
+}) async {
   tester.view.physicalSize = _desktop;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -136,6 +140,7 @@ Future<void> _body(WidgetTester tester, Readable readable) async {
             readable: readable,
             images: RemoteImages(DemoMailSource(now: _now)),
             showRemote: false,
+            dateChip: dateChip,
           ),
         ),
       ),
@@ -168,6 +173,18 @@ Future<void> _drag(WidgetTester tester, Offset from, Offset to) async {
   await mouse.moveTo(Offset.lerp(from, to, 0.5)!);
   await tester.pump();
   await mouse.moveTo(to);
+  await tester.pump();
+  await mouse.up();
+  await tester.pumpAndSettle();
+}
+
+/// A mouse double click at [at], as on a desktop.
+Future<void> _doubleClick(WidgetTester tester, Offset at) async {
+  final mouse = await tester.startGesture(at, kind: PointerDeviceKind.mouse);
+  await tester.pump();
+  await mouse.up();
+  await tester.pump(const Duration(milliseconds: 50));
+  await mouse.down(at);
   await tester.pump();
   await mouse.up();
   await tester.pumpAndSettle();
@@ -1051,6 +1068,312 @@ void main() {
       expect(readerSelection.value, picked);
       await _ctrlC(tester);
       expect(copied, [picked]);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // Right to left the marker sits on the right, after the words on
+    // screen; a copy still starts with it, as the body's text does.
+    const arabicList = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('أحضر معك:')]),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [BodySpan('خبز طازج')],
+        ),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [
+            BodySpan('حليب من '),
+            BodySpan('shop.example', link: 'https://shop.example/'),
+            BodySpan(' اليوم'),
+          ],
+        ),
+      ],
+    );
+    const arabicListPlain =
+        'أحضر معك:\n'
+        '\n'
+        '• خبز طازج\n'
+        '• حليب من shop.example اليوم';
+
+    testWidgets('right to left, a list item copies marker first', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, arabicList);
+      final first = _richTextContaining('أحضر');
+      final last = _richTextContaining('حليب');
+      final length = tester
+          .renderObject<RenderParagraph>(last)
+          .text
+          .toPlainText()
+          .length;
+      // From the first letter to the last one, on the left. (Past the
+      // text, on its left, Flutter takes a point as before it.)
+      await _drag(
+        tester,
+        _at(tester, first, 0) - const Offset(1, 0),
+        _at(tester, last, length),
+      );
+      const picked = 'أحضر معك:\n\n• خبز طازج\n\n• حليب من shop.example اليوم';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      for (final c in ['\u2066', '\u2067', '\u2068', '\u2069']) {
+        expect(copied.single, isNot(contains(c)));
+      }
+      // A reply quotes just that, not the whole message.
+      expect(
+        quoteSource(arabicListPlain, readerSelection.value, trim: true),
+        picked,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('right to left, one list item from the line above', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, arabicList);
+      final first = _richTextContaining('أحضر');
+      final bread = _richTextContaining('خبز');
+      // From the end of the line above, on its left, to the end of the
+      // first item.
+      await _drag(
+        tester,
+        _at(tester, first, 'أحضر معك:'.length),
+        _at(tester, bread, 'خبز طازج'.length),
+      );
+      expect(readerSelection.value, '• خبز طازج');
+      await _ctrlC(tester);
+      expect(copied, ['• خبز طازج']);
+      expect(
+        quoteSource(arabicListPlain, readerSelection.value, trim: true),
+        '• خبز طازج',
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // A reply in a thread: the reader shows quoted lines without their
+    // "> ", the body keeps it.
+    const thread =
+        'Sounds good, see below.\n'
+        '\n'
+        '> Quoted one, which runs\n'
+        '> over two lines.\n'
+        '>\n'
+        '> Quoted two.\n'
+        '>> Older words.';
+
+    testWidgets('quoted paragraphs copy and quote without their marks', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, Readable.fromText(thread));
+      final one = _richTextContaining('Quoted one');
+      final older = _richTextContaining('Older');
+      await _drag(tester, _at(tester, one, 0), _end(tester, older));
+      const picked =
+          'Quoted one, which runs\nover two lines.\n\nQuoted two.\n\n'
+          'Older words.';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      expect(quoteSource(thread, readerSelection.value, trim: true), picked);
+      // Words that are not in the message still quote all of it.
+      expect(
+        quoteSource(thread, 'Quoted one.\n\nQuoted two.', trim: true),
+        thread,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a quoted paragraph over several lines', (tester) async {
+      final copied = _clipboard(tester);
+      await _body(tester, Readable.fromText(thread));
+      final one = _richTextContaining('Quoted one');
+      // From "runs" to "two" (before " lines.").
+      await _drag(tester, _at(tester, one, 18), _at(tester, one, 31));
+      const picked = 'runs\nover two';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      expect(quoteSource(thread, readerSelection.value, trim: true), picked);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a date chip stays out of the selection', (tester) async {
+      final copied = _clipboard(tester);
+      const plain = 'Can we talk Friday at 10?\n\nThanks, Luca';
+      await _body(
+        tester,
+        Readable(
+          blocks: const [
+            BodyBlock.text([BodySpan('Can we talk Friday at 10?')]),
+            BodyBlock.text([BodySpan('Thanks, Luca')]),
+          ],
+          dates: [
+            FoundDate(
+              block: 0,
+              start: 12,
+              end: 24,
+              at: DateTime(2026, 10, 16, 10),
+              uid: 'friday',
+            ),
+          ],
+        ),
+        dateChip: (_) => const Text('Add Friday 10:00 to calendar'),
+      );
+      expect(find.text('Add Friday 10:00 to calendar'), findsOneWidget);
+      final first = _richTextContaining('Can we');
+      final last = _richTextContaining('Thanks');
+      await _drag(tester, _at(tester, first, 0), _end(tester, last));
+      expect(readerSelection.value, plain);
+      await _ctrlC(tester);
+      expect(copied, [plain]);
+      expect(quoteSource(plain, readerSelection.value, trim: true), plain);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // The reader draws "•" where the plain text body writes "* " or "- ".
+    const list = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('Before you come:')]),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [BodySpan('Buy fresh milk')],
+        ),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [BodySpan('Call Anna')],
+        ),
+      ],
+    );
+    const listPlain = 'Before you come:\n\n* Buy fresh milk\n- Call Anna';
+
+    testWidgets('a double click on a list item copies just the word', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, list);
+      final milk = _richTextContaining('Buy fresh');
+      await _doubleClick(tester, _at(tester, milk, 1));
+      expect(readerSelection.value, 'Buy');
+      await _ctrlC(tester);
+      expect(copied, ['Buy']);
+      expect(quoteSource(listPlain, readerSelection.value, trim: true), 'Buy');
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a list item from its first word copies no marker', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, list);
+      final milk = _richTextContaining('Buy fresh');
+      final anna = _richTextContaining('Call Anna');
+      await _drag(tester, _at(tester, milk, 0), _end(tester, anna));
+      // The marker of an item the selection comes into is copied.
+      const picked = 'Buy fresh milk\n\n• Call Anna';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      expect(quoteSource(listPlain, readerSelection.value, trim: true), picked);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a list item from the line above copies its marker', (
+      tester,
+    ) async {
+      final copied = _clipboard(tester);
+      await _body(tester, list);
+      final above = _richTextContaining('Before');
+      final milk = _richTextContaining('Buy fresh');
+      await _drag(
+        tester,
+        _at(tester, above, 'Before you '.length),
+        _end(tester, milk),
+      );
+      const picked = 'come:\n\n• Buy fresh milk';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      // The body writes "* " for that marker: a reply still quotes just
+      // the selection.
+      expect(quoteSource(listPlain, readerSelection.value, trim: true), picked);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    // An item that starts with a link starts with the isolate around it.
+    const linkFirst = Readable(
+      blocks: [
+        BodyBlock.text([BodySpan('Links:')]),
+        BodyBlock(
+          kind: BlockKind.listItem,
+          level: 1,
+          marker: '•',
+          spans: [
+            BodySpan('shop.example', link: 'https://shop.example/'),
+            BodySpan(' today'),
+          ],
+        ),
+      ],
+    );
+
+    testWidgets('a list item that starts with a link', (tester) async {
+      final copied = _clipboard(tester);
+      await _body(tester, linkFirst);
+      final above = _richTextContaining('Links');
+      final item = _richTextContaining('today');
+      // Into the item only as far as the isolate before the link: no
+      // marker, and nothing of the item.
+      await _drag(
+        tester,
+        _at(tester, above, 'Links:'.length),
+        _at(tester, item, 1),
+      );
+      expect(readerSelection.value ?? '', isNot(contains('•')));
+      expect(readerSelection.value ?? '', isEmpty);
+      // The whole item from the line above: the marker comes first,
+      // though its first character is the isolate.
+      await _drag(
+        tester,
+        _at(tester, above, 'Links'.length),
+        _end(tester, item),
+      );
+      const picked = ':\n\n• shop.example today';
+      expect(readerSelection.value, picked);
+      await _ctrlC(tester);
+      expect(copied, [picked]);
+      for (final c in ['\u2066', '\u2067', '\u2068', '\u2069']) {
+        expect(copied.single, isNot(contains(c)));
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('a selection that starts with ">" quotes just itself', (
+      tester,
+    ) async {
+      // An HTML mail's text, where ">" is the sender's, not a quote.
+      const plain = 'Survey results:\n\n>50% of users said yes.';
+      await _body(
+        tester,
+        const Readable(
+          blocks: [
+            BodyBlock.text([BodySpan('Survey results:')]),
+            BodyBlock.text([BodySpan('>50% of users said yes.')]),
+          ],
+        ),
+      );
+      final line = _richTextContaining('users');
+      await _drag(
+        tester,
+        _at(tester, line, 0),
+        _at(tester, line, '>50% of users'.length),
+      );
+      expect(readerSelection.value, '>50% of users');
+      expect(
+        quoteSource(plain, readerSelection.value, trim: true),
+        '>50% of users',
+      );
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
   });
 }
