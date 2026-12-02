@@ -154,6 +154,38 @@ async fn lists_quotes_and_pictures_go_as_html_with_a_faithful_text() {
 }
 
 #[tokio::test]
+async fn right_to_left_mail_carries_its_direction() {
+    let mut d = draft();
+    d.body = format!(
+        "שלום לוקה,\n• Zoom מחר\n• 10:30\n│ כמו שאמרת\n{PLACEHOLDER}\n\nOn Oct 12, Luca wrote:\n> Dinner?"
+    );
+    d.images = vec![photo()];
+    let raw = through_smtp(&d).await;
+    let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+    let html = parsed.body_html(0).unwrap();
+    assert!(html.starts_with("<div dir=\"rtl\""), "{html}");
+    assert!(html.contains("<li>Zoom מחר</li><li>10:30</li>"), "{html}");
+    assert!(
+        html.contains("<div dir=\"auto\" style=\"margin-top:18px\">"),
+        "the quote reads by its own text: {html}"
+    );
+    // Plain text has no dir: the lines that would start left to right get
+    // a RIGHT-TO-LEFT MARK; quotes, the picture's name and the quoted
+    // message stay as they are.
+    let plain = parsed.body_text(0).unwrap().replace("\r\n", "\n");
+    assert_eq!(
+        plain,
+        "שלום לוקה,\n\u{200F}• Zoom מחר\n\u{200F}• 10:30\n> כמו שאמרת\n\u{200F}[image: terrace.png]\n\nOn Oct 12, Luca wrote:\n> Dinner?"
+    );
+
+    // Written as plain text only, the flowed lines are marked the same.
+    d.plain_text = true;
+    let raw = through_smtp(&d).await;
+    let body = parse_body(&raw);
+    assert!(body.text.contains("\u{200F}• Zoom מחר"), "{:?}", body.text);
+}
+
+#[tokio::test]
 async fn plain_text_goes_flowed_without_html() {
     let mut d = draft();
     let long = "This sentence is long enough that a plain-text message has to cut it somewhere along the way.";

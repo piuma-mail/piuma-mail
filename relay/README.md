@@ -229,3 +229,8 @@ updated. Then add a WAF rate-limiting rule on the zone, for example: requests wh
 stands in for `cloudflare:workers`, the Durable Object's SQL runs on Node's built-in SQLite, and R2
 and GitHub are kept in memory. Wrangler is pinned in `package.json` / `package-lock.json`;
 `npm ci --ignore-scripts` installs it for `npx wrangler deploy --dry-run`.
+
+The `overrides` entry in `package.json` lifts `ws`, which miniflare (through Wrangler) pins to
+8.21.0, to 8.23.1 for GHSA-37g9-w4hg-h9qr (memory exhaustion from unbounded pong replies). Wrangler
+4.170.0, the latest on 2026-12-01, still pins 8.21.0. Remove the override once a Wrangler release
+brings `ws` 8.23.0 or later by itself.

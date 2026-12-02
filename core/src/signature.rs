@@ -291,27 +291,38 @@ pub enum LogoError {
 /// Makes a logo small enough to travel in every email: at most 480×144
 /// pixels (twice what is shown) and 40 KB, as PNG, or JPEG if that is the
 /// only way to fit.
+///
+/// The file is untrusted (picked, or read from a settings file), so it is
+/// always decoded within [`crate::images::limits`] and written anew, even
+/// when it is already small: what goes out is the picture and nothing
+/// else the file carried, and a file that only says it is an image is
+/// refused. A panic in the decoder refuses it too.
 pub fn shrink_logo(data: &[u8]) -> Result<Logo, LogoError> {
     use image::ImageFormat;
     let format = image::guess_format(data).map_err(|_| LogoError::NotAnImage)?;
     if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
         return Err(LogoError::NotAnImage);
     }
-    let mime = if format == ImageFormat::Png {
-        "image/png"
-    } else {
-        "image/jpeg"
-    };
-    if data.len() <= LOGO_MAX_BYTES {
-        return Ok(Logo {
-            mime: mime.into(),
-            data: data.to_vec(),
-        });
+    if data.len() > crate::images::MAX_BYTES || !crate::images::fits(data) {
+        return Err(LogoError::NotAnImage);
     }
+    crate::guard::shielded("logo", || Err(LogoError::NotAnImage), || redraw_logo(data))
+}
+
+fn redraw_logo(data: &[u8]) -> Result<Logo, LogoError> {
+    use image::ImageFormat;
     let img = crate::images::decode(data).ok_or(LogoError::NotAnImage)?;
+    if img.width() == 0 || img.height() == 0 {
+        return Err(LogoError::NotAnImage);
+    }
     let mut size = (480u32, 144u32);
     for _ in 0..5 {
-        let small = img.resize(size.0, size.1, image::imageops::FilterType::Lanczos3);
+        // Made smaller to fit, never larger.
+        let small = if img.width() <= size.0 && img.height() <= size.1 {
+            img.clone()
+        } else {
+            img.resize(size.0, size.1, image::imageops::FilterType::Lanczos3)
+        };
         let mut png = Vec::new();
         small
             .write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
@@ -449,5 +460,36 @@ mod tests {
         assert!(small.width() <= 480 && small.height() <= 144);
 
         assert_eq!(shrink_logo(b"<svg/>"), Err(LogoError::NotAnImage));
+    }
+
+    #[test]
+    fn small_logos_are_still_decoded_and_redrawn() {
+        // Small and valid: kept as a picture, written anew, never enlarged.
+        let img = image::RgbaImage::from_pixel(40, 20, image::Rgba([10, 20, 30, 255]));
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        // Bytes after the image's end, as a file made to carry more.
+        png.extend_from_slice(b"<script>hidden</script>");
+        let logo = shrink_logo(&png).unwrap();
+        assert!(!logo.data.ends_with(b"</script>"));
+        let back = image::load_from_memory(&logo.data).unwrap();
+        assert_eq!((back.width(), back.height()), (40, 20));
+        // Small, but only the start of a PNG: refused, not kept.
+        let header_only = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x10";
+        assert_eq!(shrink_logo(header_only), Err(LogoError::NotAnImage));
+        // Small, declaring a picture far too large to draw.
+        let mut huge = Vec::new();
+        image::RgbImage::new(1, 1)
+            .write_to(
+                &mut std::io::Cursor::new(&mut huge),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        // IHDR width and height at bytes 16..24: 20,000 × 20,000.
+        huge[16..20].copy_from_slice(&20_000u32.to_be_bytes());
+        huge[20..24].copy_from_slice(&20_000u32.to_be_bytes());
+        assert!(huge.len() < LOGO_MAX_BYTES);
+        assert_eq!(shrink_logo(&huge), Err(LogoError::NotAnImage));
     }
 }

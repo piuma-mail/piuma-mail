@@ -25,7 +25,11 @@ class SelectionPanel extends StatelessWidget {
     required this.onSeen,
     this.onStar,
     this.onCopy,
+    this.onExport,
   });
+
+  /// "Export as .mbox…"; null where there is nothing to export.
+  final VoidCallback? onExport;
 
   /// Stars them all, or takes the stars off when all are starred.
   final ValueChanged<bool>? onStar;
@@ -176,6 +180,12 @@ class SelectionPanel extends StatelessWidget {
                             snooze(box.localToGlobal(Offset.zero) & box.size);
                           },
                         ),
+                      ),
+                    if (onExport case final export?)
+                      _ActionButton(
+                        icon: PiumaIcon.download,
+                        label: l.transferSelectionExport,
+                        onTap: export,
                       ),
                     _ActionButton(
                       icon: PiumaIcon.trash,

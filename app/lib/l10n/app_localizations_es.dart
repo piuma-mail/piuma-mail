@@ -7731,4 +7731,497 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get fileTypeEmail => 'Mensaje de correo';
+
+  @override
+  String get transferTitle => 'Importar y exportar';
+
+  @override
+  String get transferSubtitle =>
+      'Mueve correo y ajustes desde y hacia otras apps de correo.';
+
+  @override
+  String get transferMail => 'Correo';
+
+  @override
+  String get transferExportTitle => 'Exportar correo';
+
+  @override
+  String get transferExportHint =>
+      'Una carpeta como un archivo .mbox, que abren Thunderbird, Apple Mail y otras, o como un ZIP de archivos .eml.';
+
+  @override
+  String get transferFrom => 'Desde';
+
+  @override
+  String get transferInto => 'En';
+
+  @override
+  String get transferChooseFolder => 'Elige una carpeta';
+
+  @override
+  String get transferChooseAccount => 'Elige una cuenta';
+
+  @override
+  String get transferFormat => 'Formato';
+
+  @override
+  String get transferFormatMbox => 'Archivo .mbox';
+
+  @override
+  String get transferFormatZip => 'ZIP de .eml';
+
+  @override
+  String get transferExportButton => 'Exportar…';
+
+  @override
+  String get transferImportTitle => 'Importar correo';
+
+  @override
+  String get transferImportHint =>
+      'Archivos .eml y .mbox de Thunderbird, Apple Mail o un Takeout de Gmail. Los mensajes que la carpeta ya tiene se omiten.';
+
+  @override
+  String get transferImportButton => 'Elegir archivos…';
+
+  @override
+  String get transferSettings => 'Ajustes';
+
+  @override
+  String get transferSettingsExport => 'Exportar ajustes';
+
+  @override
+  String get transferSettingsExportHint =>
+      'Cuentas, firmas y apariencia en un archivo. Las contraseñas nunca se incluyen.';
+
+  @override
+  String get transferSettingsImport => 'Importar ajustes';
+
+  @override
+  String get transferSettingsImportHint =>
+      'Rellena las cuentas desde un archivo de ajustes; inicias sesión en cada una tú mismo.';
+
+  @override
+  String get transferSettingsImportButton => 'Importar…';
+
+  @override
+  String transferExporting(String folder) {
+    return 'Exportando $folder';
+  }
+
+  @override
+  String transferImporting(String folder) {
+    return 'Importando en $folder';
+  }
+
+  @override
+  String transferMessagesSoFar(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString mensajes',
+      one: '1 mensaje',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferExported(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString mensajes exportados',
+      one: '1 mensaje exportado',
+      zero: 'No se exportó nada',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferImported(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString mensajes importados',
+      one: '1 mensaje importado',
+      zero: 'Nada nuevo que importar',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get transferExportStopped =>
+      'Exportación detenida. No se escribió ningún archivo.';
+
+  @override
+  String get transferImportStopped =>
+      'Importación detenida. Lo importado se queda; vuelve a importar para continuar.';
+
+  @override
+  String transferDuplicates(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString ya estaban en la carpeta.',
+      one: '1 ya estaba en la carpeta.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferSkippedCount(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString omitidos:',
+      one: '1 omitido:',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferSkippedMore(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    return 'y $countString más';
+  }
+
+  @override
+  String get transferOffline =>
+      'No se pudo conectar con el servidor, así que solo se exportó el correo descargado en este dispositivo.';
+
+  @override
+  String transferRebuilt(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString mensajes vienen de la copia de este dispositivo, sin adjuntos.',
+      one: '1 mensaje viene de la copia de este dispositivo, sin adjuntos.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get transferExportFailed =>
+      'No se pudo escribir el archivo. Comprueba que haya espacio y prueba otra carpeta.';
+
+  @override
+  String get transferImportFailed =>
+      'El servidor dejó de responder. Vuelve a importar para continuar: nada se importa dos veces.';
+
+  @override
+  String get transferBusy => 'Ya hay otra importación o exportación en curso.';
+
+  @override
+  String get transferSkipNotMail => 'no es un correo';
+
+  @override
+  String get transferSkipTooLarge => 'demasiado grande para el servidor';
+
+  @override
+  String get transferSkipNotDownloaded =>
+      'nunca descargado en este dispositivo';
+
+  @override
+  String get transferSkipGone => 'ya no está en el servidor';
+
+  @override
+  String get transferSkipNotAFile => 'no es un archivo';
+
+  @override
+  String get transferSkipUnreadable => 'no se pudo leer';
+
+  @override
+  String get transferSkipRefused => 'rechazado por el servidor';
+
+  @override
+  String get transferDone => 'Hecho';
+
+  @override
+  String get transferShowFile => 'Abrir';
+
+  @override
+  String get transferFolderExport => 'Exportar carpeta…';
+
+  @override
+  String transferExportFolderTitle(String name) {
+    return 'Exportar «$name»';
+  }
+
+  @override
+  String transferExportFolderNote(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString correos, descargados enteros del servidor.',
+      one: '1 correo, descargado entero del servidor.',
+      zero: 'Este dispositivo aún no conoce correos en ella.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get transferInFile => 'En este archivo';
+
+  @override
+  String get transferAdd => 'Añadir';
+
+  @override
+  String get transferAdded => 'Añadida';
+
+  @override
+  String get transferSettingsApply => 'Aplicar firmas y apariencia';
+
+  @override
+  String transferSettingsSignatures(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString firmas',
+      one: '1 firma',
+      zero: 'Sin firmas',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferSettingsApplied(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString firmas añadidas.',
+      one: '1 firma añadida.',
+      zero: 'Ninguna firma nueva.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferSignaturesWaiting(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString firmas esperan a sus cuentas: aplica de nuevo cuando las añadas.',
+      one: '1 firma espera a su cuenta: aplica de nuevo cuando la añadas.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get transferSettingsNotFile =>
+      'Este no es un archivo de ajustes de Piuma.';
+
+  @override
+  String get transferSettingsNewer =>
+      'Este archivo viene de una versión más reciente de Piuma. Actualiza la app para leerlo.';
+
+  @override
+  String transferSettingsSaved(String name) {
+    return 'Ajustes guardados como $name';
+  }
+
+  @override
+  String get transferSettingsNotSaved => 'No se pudieron guardar los ajustes.';
+
+  @override
+  String get transferSettingsNotApplied =>
+      'No se pudieron aplicar los ajustes.';
+
+  @override
+  String get fileTypeMbox => 'Archivo de buzón';
+
+  @override
+  String get fileTypeZip => 'Archivo ZIP';
+
+  @override
+  String get fileTypeSettings => 'Ajustes de Piuma';
+
+  @override
+  String get fileTypeMailFiles => 'Archivos de correo';
+
+  @override
+  String get transferSelectionExport => 'Exportar como .mbox…';
+
+  @override
+  String transferExportingMessages(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Exportando $countString mensajes',
+      one: 'Exportando 1 mensaje',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get lockSetting => 'Bloquear Piuma';
+
+  @override
+  String get lockSettingHint =>
+      'Pedir tu PIN, o el desbloqueo de este dispositivo, para abrir Piuma.';
+
+  @override
+  String get lockAfter => 'Bloquear tras';
+
+  @override
+  String get lockAfterNow => 'Al momento';
+
+  @override
+  String lockAfterMinutes(int count) {
+    return '$count min';
+  }
+
+  @override
+  String get lockDeviceSetting => 'Desbloquear con este dispositivo';
+
+  @override
+  String get lockDeviceHint =>
+      'Huella, cara o bloqueo de pantalla. El PIN también funciona siempre.';
+
+  @override
+  String get lockDeviceHintWindows =>
+      'Windows Hello: cara, huella o su PIN. El PIN de Piuma también funciona siempre.';
+
+  @override
+  String get lockDeviceHintApple =>
+      'Touch ID, Face ID o la contraseña del dispositivo. El PIN también funciona siempre.';
+
+  @override
+  String get lockPinLabel => 'PIN';
+
+  @override
+  String get lockPinHint =>
+      'Se guarda solo como hash lento en el llavero del sistema.';
+
+  @override
+  String get lockChangePin => 'Cambiar PIN';
+
+  @override
+  String get lockChoosePin => 'Elige un PIN';
+
+  @override
+  String get lockPinWarning =>
+      'De 4 a 12 cifras. Si lo olvidas, solo el desbloqueo de este dispositivo abre Piuma, o borrar los datos de Piuma del dispositivo. No hay otra forma de volver a entrar.';
+
+  @override
+  String get lockNewPin => 'PIN nuevo';
+
+  @override
+  String get lockPinAgain => 'Escríbelo otra vez';
+
+  @override
+  String get lockSavePin => 'Guardar PIN';
+
+  @override
+  String get lockPinRule => 'Un PIN tiene de 4 a 12 cifras.';
+
+  @override
+  String get lockPinMismatch => 'Los dos PIN no coinciden.';
+
+  @override
+  String get lockNoKeychain =>
+      'El llavero del sistema no pudo guardar el PIN, así que el bloqueo está desactivado. En Linux, Piuma necesita GNOME Keyring, KWallet u otro Secret Service.';
+
+  @override
+  String get lockSettingNote =>
+      'Con el bloqueo activado, las notificaciones y un reloj vinculado nunca muestran tu correo, ni siquiera con Piuma desbloqueado: las notificaciones dicen solo «Mensajes nuevos», sin remitente, asunto ni botones, y el reloj no muestra correo. Piuma también se oculta en las apps recientes. El bloqueo deja a los demás fuera de la app; no cifra el correo guardado en este dispositivo.';
+
+  @override
+  String get noticeLocked => 'Mensajes nuevos';
+
+  @override
+  String get lockTitle => 'Piuma está bloqueado';
+
+  @override
+  String get lockDevicePrompt => 'Desbloquea para ver tu correo.';
+
+  @override
+  String get lockPinPrompt => 'Escribe tu PIN para ver tu correo.';
+
+  @override
+  String get lockReason => 'Desbloquear Piuma Mail';
+
+  @override
+  String get lockUnlock => 'Desbloquear';
+
+  @override
+  String get lockUsePin => 'Usar el PIN';
+
+  @override
+  String get lockUseDevice => 'Usar el desbloqueo del dispositivo';
+
+  @override
+  String get lockWrongPin => 'PIN incorrecto.';
+
+  @override
+  String lockWait(String time) {
+    return 'Demasiados intentos fallidos. Vuelve a probar en $time.';
+  }
+
+  @override
+  String get lockForgot =>
+      '¿Olvidaste el PIN? Solo borrar los datos de Piuma de este dispositivo lo vuelve a abrir; luego se añaden de nuevo las cuentas.';
+
+  @override
+  String get lockForgotDevice =>
+      '¿Olvidaste el PIN? Desbloquea con este dispositivo. Si no, solo borrar los datos de Piuma del dispositivo lo vuelve a abrir.';
+
+  @override
+  String get lockPinUnreadable =>
+      'El llavero del sistema no devolvió el PIN a Piuma. Desbloquea con este dispositivo, o vuelve a probar cuando el llavero esté abierto.';
+
+  @override
+  String get lockPinMissing =>
+      'El bloqueo de Piuma está activado, pero el llavero del sistema no tiene su PIN. Desbloquea con este dispositivo; sin él, solo borrar los datos de Piuma del dispositivo lo vuelve a abrir.';
+
+  @override
+  String get lockTriesNotKept =>
+      'Piuma no pudo anotar este intento en el llavero del sistema, así que ahora no puede comprobar el PIN. Vuelve a probar en un momento.';
 }

@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart' show NumberFormat;
+import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 
 import '../compose/quoting.dart';
 import '../compose/compose_pane.dart';
@@ -36,6 +36,7 @@ import '../search/saved_searches.dart';
 import '../search/search_panel.dart';
 import '../settings/pair_ask.dart';
 import '../settings/settings_screen.dart';
+import '../settings/transfer_page.dart' show showExportMessages;
 import '../updates/updates.dart';
 import '../updates/whats_new.dart';
 import '../widgets/button.dart';
@@ -473,7 +474,8 @@ class _InboxScreenState extends State<InboxScreen> {
 
   /// New mail worth it becomes a system notification, one per sender;
   /// the quiet hours take its sound, or hold it back for "While you were
-  /// away".
+  /// away". While the app lock is on, locked or not, all of it is one
+  /// "New messages" ([lockedNotice]).
   void _notify(List<MailNotice> notices) {
     // Android's background service shows them itself.
     if (!mounted || widget.source.nativeNotices) return;
@@ -494,6 +496,7 @@ class _InboxScreenState extends State<InboxScreen> {
       // Shown as they are.
     }
     final quietNow = widget.source.quietAt(now);
+    final out = <SystemNotice>[];
     for (final n in [
       for (final n in notices)
         if (reminder(n)) n,
@@ -502,7 +505,7 @@ class _InboxScreenState extends State<InboxScreen> {
       final vault = n.vault;
       final away = n.away;
       if (n.noReply case final r?) {
-        notifier.show(
+        out.add(
           SystemNotice(
             id:
                 Object.hash('no-reply', n.accountId, n.mailbox, n.uid) &
@@ -517,7 +520,7 @@ class _InboxScreenState extends State<InboxScreen> {
         );
         continue;
       }
-      notifier.show(
+      out.add(
         SystemNotice(
           id: away != null
               ? Object.hash('away', 0) & 0x7fffffff
@@ -548,6 +551,12 @@ class _InboxScreenState extends State<InboxScreen> {
         ),
       );
     }
+    if (out.isEmpty) return;
+    if (lockedNoticeTitle case final title?) {
+      notifier.show(lockedNotice(title, silent: out.every((n) => n.silent)));
+      return;
+    }
+    out.forEach(notifier.show);
   }
 
   /// A clicked notification opens its message in the inbox. A message
@@ -3556,6 +3565,9 @@ class _InboxScreenState extends State<InboxScreen> {
       onCopy: _oneAccount(_picked.values) && _folder != MailFolder.drafts
           ? (at) => _copy(_picked.values.toList(), anchor: at)
           : null,
+      onExport: _folder == MailFolder.drafts
+          ? null
+          : () => _export(_picked.values.toList()),
     ),
     null => Reader(
       source: widget.source,
@@ -3812,8 +3824,8 @@ class _InboxScreenState extends State<InboxScreen> {
   // Managing the mailbox: stars, deleting for good, emptying Trash and
   // spam, copying, rows dropped on folders, and the swipes as set.
 
-  /// The phone's More while rows are picked: Star (or Remove star) and
-  /// Copy to…, as the desktop's selection panel has them.
+  /// The phone's More while rows are picked: Star (or Remove star), Copy
+  /// to… and Export as .mbox…, as the desktop's selection panel has them.
   Future<void> _phoneSelectMore(List<MailRow> picked) async {
     final l = AppLocalizations.of(context);
     final allStarred = picked.every((r) => r.starred);
@@ -3825,6 +3837,7 @@ class _InboxScreenState extends State<InboxScreen> {
         items: [
           (PiumaIcon.star, allStarred ? l.unstar : l.star),
           if (copy) (PiumaIcon.copy, l.copyTo),
+          (PiumaIcon.download, l.transferSelectionExport),
         ],
         onPick: (i) => Navigator.of(sheet).pop(i),
       ),
@@ -3832,9 +3845,39 @@ class _InboxScreenState extends State<InboxScreen> {
     if (!mounted || choice == null) return;
     if (choice == 0) {
       await _star(picked, !allStarred);
-    } else {
+    } else if (copy && choice == 1) {
       await _copy(picked, phone: true);
+    } else {
+      await _export(picked, phone: true);
     }
+  }
+
+  /// "Export as .mbox…": every message of the picked conversations, one
+  /// server copy each, into one file.
+  Future<void> _export(List<MailRow> picked, {bool phone = false}) async {
+    if (picked.isEmpty) return;
+    final messages = <MailCopy>[];
+    final known = <MailCopy>{};
+    for (final row in picked) {
+      final rows = row.messages > 1
+          ? await widget.source.conversation(row)
+          : [row];
+      for (final m in rows) {
+        final copy = m.actionCopies.first;
+        if (known.add(copy)) messages.add(copy);
+      }
+    }
+    if (!mounted) return;
+    final lead = picked.first.subject.trim();
+    await showExportMessages(
+      context,
+      source: widget.source,
+      messages: messages,
+      name: picked.length == 1 && lead.isNotEmpty
+          ? lead
+          : 'Piuma ${DateFormat('yyyy-MM-dd').format(widget.now())}',
+      phone: phone,
+    );
   }
 
   /// The unread count on the app's icon, the taskbar or the title.

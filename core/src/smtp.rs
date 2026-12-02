@@ -22,6 +22,7 @@ use tokio::net::TcpStream;
 use crate::auth::{sasl_abort, sasl_initial_base64, sasl_name, Credential, Login};
 use crate::oauth::{Mechanism, TokenError};
 
+use crate::bidi;
 use crate::compose_image::{self, InlineImage};
 use crate::mdn::{DispositionNotificationTo, Importance, XPriority};
 use crate::rich::{self, Mark};
@@ -418,7 +419,11 @@ fn assemble(draft: &Draft, unsent: bool) -> Result<Message> {
     let content = match (sig, &draft.calendar) {
         (_, Some(ics)) => Content::Rich(
             MultiPart::alternative()
-                .singlepart(SinglePart::plain(body))
+                .singlepart(SinglePart::plain(if unsent {
+                    body
+                } else {
+                    directed_plain(&body)
+                }))
                 .singlepart(
                     SinglePart::builder()
                         .header(
@@ -442,7 +447,9 @@ fn assemble(draft: &Draft, unsent: bool) -> Result<Message> {
                 Content::Flowed(crate::flowed::encode(&text))
             }
         }
-        (None, None) if !formatted => Content::Plain(body),
+        (None, None) if !formatted => {
+            Content::Plain(if unsent { body } else { directed_plain(&body) })
+        }
         (sig, None) => Content::Rich(rich_body(&body, sig, &draft.marks, &images, unsent)),
     };
     let flowed = || {
@@ -555,11 +562,38 @@ fn plain_text(body: &str, sig: Option<&Signature>, images: &[InlineImage], unsen
     let own_text = if unsent {
         own.to_owned()
     } else {
-        compose_image::plain(&rich::plain(own), images)
+        let text = compose_image::plain(&rich::plain(own), images);
+        if bidi::first_strong_rtl(own) == Some(true) {
+            bidi::mark_rtl_lines(&text)
+        } else {
+            text
+        }
     };
     match sig {
         Some(sig) => format!("{own_text}\n\n{}{gap}{quote}", sig.text()),
         None => format!("{own_text}{gap}{quote}"),
+    }
+}
+
+/// [body] for a plain-text part: when the person's own text reads right
+/// to left, its lines are marked so (`bidi::mark_rtl_lines`); the quote
+/// below it stays as it came.
+fn directed_plain(body: &str) -> String {
+    let (own, quote) = signature::split_quote(body);
+    if bidi::first_strong_rtl(own) == Some(true) {
+        format!("{}{quote}", bidi::mark_rtl_lines(own))
+    } else {
+        body.to_owned()
+    }
+}
+
+/// The `dir` of what the person wrote: theirs by its first strong
+/// letter, as the composer showed it, else `auto`.
+fn html_dir(text: &str) -> &'static str {
+    match bidi::first_strong_rtl(text) {
+        Some(true) => "rtl",
+        Some(false) => "ltr",
+        None => "auto",
     }
 }
 
@@ -581,15 +615,19 @@ fn rich_body(
     } else {
         signature::text_to_html(own)
     };
+    // The person's text reads the way it was written; the signature and
+    // the quote each by their own text, as a plain-text reader shows them.
     let html = format!(
-        "<div style=\"font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55\">{}{}{}</div>",
+        "<div dir=\"{}\" style=\"font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55\">{}{}{}</div>",
+        html_dir(own),
         compose_image::html(&own_html, images),
-        sig.map(Signature::html).unwrap_or_default(),
+        sig.map(|s| format!("<div dir=\"auto\">{}</div>", s.html()))
+            .unwrap_or_default(),
         if quote.is_empty() {
             String::new()
         } else {
             format!(
-                "<div style=\"margin-top:18px\">{}</div>",
+                "<div dir=\"auto\" style=\"margin-top:18px\">{}</div>",
                 signature::text_to_html(quote.trim())
             )
         },
@@ -1501,6 +1539,125 @@ mod tests {
             "Friday works\n│ as you said"
         );
         assert_eq!(back.marks, d.marks);
+    }
+
+    fn sent_text(d: &Draft) -> (String, Option<String>) {
+        let raw = build(d).unwrap().formatted();
+        let parsed = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let plain = parsed.body_text(0).unwrap().replace("\r\n", "\n");
+        let html = String::from_utf8_lossy(&raw)
+            .contains("text/html")
+            .then(|| parsed.body_html(0).unwrap().into_owned());
+        (plain, html)
+    }
+
+    #[test]
+    fn right_to_left_plain_text_keeps_every_line_so() {
+        let mut d = draft();
+        d.body = "שלום לוקה,\n10:00 מתאים?\n10:30\nZoom מחר\n\nמתי כתב:\n> Monday works".into();
+        let (plain, html) = sent_text(&d);
+        assert_eq!(html, None);
+        assert_eq!(
+            plain,
+            "שלום לוקה,\n10:00 מתאים?\n\u{200F}10:30\n\u{200F}Zoom מחר\n\nמתי כתב:\n> Monday works"
+        );
+    }
+
+    #[test]
+    fn left_to_right_mail_goes_as_written() {
+        let mut d = draft();
+        d.body = "Hi Luca,\nשלום at 10:00\n\n42".into();
+        let (plain, _) = sent_text(&d);
+        assert_eq!(plain, "Hi Luca,\nשלום at 10:00\n\n42");
+        d.marks = vec![Mark {
+            kind: rich::MarkKind::Bold,
+            start: 0,
+            end: 2,
+        }];
+        let (_, html) = sent_text(&d);
+        assert!(html.unwrap().starts_with("<div dir=\"ltr\""));
+    }
+
+    #[test]
+    fn right_to_left_html_says_so() {
+        let mut d = draft();
+        d.body = "مرحبا Luca,\n3 ملفات\nPDF ملف\n\nOn Oct 12, Luca wrote:\n> Here they are".into();
+        d.marks = vec![Mark {
+            kind: rich::MarkKind::Bold,
+            start: 0,
+            end: 5,
+        }];
+        d.signature = Some(Signature {
+            name: "Matteo Neri".into(),
+            ..Default::default()
+        });
+        let (plain, html) = sent_text(&d);
+        let html = html.unwrap();
+        assert!(html.starts_with("<div dir=\"rtl\""), "{html}");
+        assert!(html.contains("<b>مرحبا</b>"), "{html}");
+        // The signature and the quote read by their own text.
+        let sig = html
+            .find("<div dir=\"auto\"><div class=\"piuma-signature\"")
+            .unwrap();
+        let quote = html
+            .find("<div dir=\"auto\" style=\"margin-top:18px\">")
+            .unwrap();
+        assert!(sig < quote && html[quote..].contains("Here they are"));
+        assert!(
+            plain.starts_with(
+                "مرحبا Luca,\n3 ملفات\n\u{200F}PDF ملف\n\n-- \nMatteo Neri\n\nOn Oct 12"
+            ),
+            "{plain:?}"
+        );
+        assert!(plain.ends_with("\n> Here they are"), "{plain:?}");
+    }
+
+    #[test]
+    fn no_letter_lets_the_reader_decide() {
+        let mut d = draft();
+        d.body = "👍 12:30".into();
+        d.signature = Some(Signature {
+            name: "Matteo".into(),
+            ..Default::default()
+        });
+        let (plain, html) = sent_text(&d);
+        assert!(html.unwrap().starts_with("<div dir=\"auto\""));
+        assert!(!plain.contains('\u{200F}'));
+    }
+
+    #[test]
+    fn right_to_left_flowed_text_is_marked_too() {
+        let mut d = draft();
+        d.plain_text = true;
+        d.body = "שלום\n2\nPDF קובץ".into();
+        let raw = String::from_utf8(build(&d).unwrap().formatted()).unwrap();
+        assert!(raw.contains("format=flowed"));
+        let (plain, _) = sent_text(&d);
+        assert_eq!(plain, "שלום\n\u{200F}2\n\u{200F}PDF קובץ");
+    }
+
+    #[test]
+    fn a_typed_signature_separator_survives_flowed_text() {
+        let mut d = draft();
+        d.plain_text = true;
+        d.body = "שלום\n\n-- \nMatteo".into();
+        let raw = String::from_utf8(build(&d).unwrap().formatted()).unwrap();
+        assert!(raw.contains("format=flowed"));
+        let (plain, _) = sent_text(&d);
+        assert_eq!(plain, "שלום\n\n-- \nMatteo");
+    }
+
+    #[test]
+    fn a_kept_draft_gains_no_marks() {
+        let mut d = draft();
+        d.body = "שלום\nPDF קובץ".into();
+        let raw = build_unsent(&d).unwrap().formatted();
+        let back = crate::imap::parse_draft(&raw);
+        assert_eq!(back.body.replace("\r\n", "\n"), "שלום\nPDF קובץ");
+        d.plain_text = true;
+        let raw = build_unsent(&d).unwrap().formatted();
+        let back = crate::imap::parse_draft(&raw);
+        assert_eq!(back.body.replace("\r\n", "\n"), "שלום\nPDF קובץ");
     }
 
     #[test]
