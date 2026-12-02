@@ -63,36 +63,65 @@ Future<String?> Function(String label) pickSettingsFile = (label) async {
   return file?.path;
 };
 
+/// The folder a phone stages its exports in. Tests replace it.
+Future<Directory> Function() phoneStagingRoot = () async =>
+    Directory('${(await getTemporaryDirectory()).path}/export');
+
+/// How long a staging folder nobody holds is left before a sweep takes
+/// it: one an export that crashed left behind.
+@visibleForTesting
+Duration stagingGrace = const Duration(days: 1);
+
+/// Staging folders made by this run and not released yet: a sweep never
+/// touches them, however old or empty.
+final _staged = <String>{};
+
 /// Where a phone writes a file before it moves into Downloads: a folder
 /// of its own for each export, so a new one never touches a file another
-/// still writes or moves. Tests replace it.
+/// still writes or moves. [releaseStaging] takes it away once the export
+/// is over. Tests replace it.
 Future<String> Function(String name) phoneStagingPath = (name) async {
-  final staging = Directory('${(await getTemporaryDirectory()).path}/export');
-  await staging.create(recursive: true);
-  await _clearStaging(staging);
-  final dir = await staging.createTemp('job');
-  return '${dir.path}/$name';
+  final staging = await phoneStagingRoot();
+  // Synchronous: a few small folders, and no other job can slip in
+  // between the sweep and the new folder being held.
+  staging.createSync(recursive: true);
+  _sweepStaging(staging);
+  final dir = staging.createTempSync('job');
+  _staged.add(dir.path);
+  return '${dir.path}${Platform.pathSeparator}$name';
 };
 
-/// Takes away staging folders left behind: empty ones (their file moved
-/// into Downloads) and any untouched for a day (an export that crashed).
-Future<void> _clearStaging(Directory staging) async {
-  final old = DateTime.now().subtract(const Duration(days: 1));
+/// Takes away the staging folder that [path] was given in, once its job
+/// is over: done, failed, cancelled or never started. When the file is
+/// still there ([kept], where it ended, inside the folder: it could not
+/// move into Downloads), the folder stays and the sweep takes it later.
+/// Anything not made by [phoneStagingPath], such as a file a computer's
+/// save window chose, is left alone.
+void releaseStaging(String path, {String? kept}) {
+  final dir = File(path).parent;
+  if (!_staged.remove(dir.path)) return;
+  if (kept != null && File(kept).parent.path == dir.path) return;
   try {
-    await for (final e in staging.list(followLinks: false)) {
-      if (e is! Directory) continue;
+    dir.deleteSync(recursive: true);
+  } on FileSystemException {
+    // Gone already, or in use: the sweep takes it later.
+  }
+}
+
+/// Takes away staging folders left behind by a run that ended without
+/// releasing them: any folder not held by this run, whose files (or, when
+/// empty, the folder itself) are older than [stagingGrace].
+void _sweepStaging(Directory staging) {
+  final old = DateTime.now().subtract(stagingGrace);
+  try {
+    for (final e in staging.listSync(followLinks: false)) {
+      if (e is! Directory || _staged.contains(e.path)) continue;
       try {
-        final files = await e.list(followLinks: false).toList();
-        if (files.isEmpty) {
-          // Fails, harmlessly, if a file came in meanwhile.
-          await e.delete();
-          continue;
-        }
-        final stale = [
-          e,
-          ...files,
-        ].every((f) => f.statSync().modified.isBefore(old));
-        if (stale) await e.delete(recursive: true);
+        final files = e.listSync(recursive: true, followLinks: false);
+        final stale = (files.isEmpty ? [e] : files).every(
+          (f) => f.statSync().modified.isBefore(old),
+        );
+        if (stale) e.deleteSync(recursive: true);
       } on FileSystemException {
         // In use or gone: left for next time.
       }
@@ -706,6 +735,9 @@ class _TransferPageState extends State<TransferPage> {
   SettingsApplied? _applied;
   String? _settingsNote;
 
+  /// The settings file is being chosen or written: a second tap waits.
+  bool _savingSettings = false;
+
   @override
   void initState() {
     super.initState();
@@ -776,14 +808,19 @@ class _TransferPageState extends State<TransferPage> {
       [mbox ? 'mbox' : 'zip'],
       phone: widget.phone,
     );
+    if (path == null) return;
     // Another job may have started while the window was open.
-    if (path == null || !mounted || _running) return;
+    if (!mounted || _running) {
+      releaseStaging(path);
+      return;
+    }
     _start(
       l.transferExporting(
         '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}',
       ),
       true,
       widget.source.exportFolder(account.id, folder.mailbox, _format, path),
+      onResult: (r) => releaseStaging(path, kept: r.path),
     );
   }
 
@@ -833,30 +870,40 @@ class _TransferPageState extends State<TransferPage> {
   }
 
   Future<void> _exportSettings() async {
+    if (_savingSettings) return;
     final l = AppLocalizations.of(context);
     final stamp = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final path = await chooseSavePath(
-      'Piuma settings $stamp.json',
-      l.fileTypeSettings,
-      const ['json'],
-      phone: widget.phone,
-    );
-    if (path == null || !mounted) return;
-    String? name;
+    setState(() => _savingSettings = true);
+    String? path;
+    String? kept;
     try {
-      await widget.source.exportSettings(path);
-      await TransferExtras.settle(path);
-      // The name as written: on a phone the place it moves to is a
-      // content:// address, whose end is a number.
-      name = path.split(RegExp(r'[\\/]')).last;
-    } catch (_) {
-      name = null;
+      path = await chooseSavePath(
+        'Piuma settings $stamp.json',
+        l.fileTypeSettings,
+        const ['json'],
+        phone: widget.phone,
+      );
+      if (path == null || !mounted) return;
+      String? name;
+      try {
+        await widget.source.exportSettings(path);
+        kept = await TransferExtras.settle(path);
+        // The name as written: on a phone the place it moves to is a
+        // content:// address, whose end is a number.
+        name = path.split(RegExp(r'[\\/]')).last;
+      } catch (_) {
+        name = null;
+      }
+      if (!mounted) return;
+      final note = name == null
+          ? l.transferSettingsNotSaved
+          : l.transferSettingsSaved(bidiArg(context, name));
+      setState(() => _settingsNote = note);
+    } finally {
+      // Its own staging folder only: a mail export's is never touched.
+      if (path != null) releaseStaging(path, kept: kept);
+      if (mounted) setState(() => _savingSettings = false);
     }
-    if (!mounted) return;
-    final note = name == null
-        ? l.transferSettingsNotSaved
-        : l.transferSettingsSaved(bidiArg(context, name));
-    setState(() => _settingsNote = note);
   }
 
   Future<void> _importSettings() async {
@@ -1071,7 +1118,9 @@ class _TransferPageState extends State<TransferPage> {
                 label: l.transferExportButton,
                 kind: PiumaButtonKind.secondary,
                 size: buttonSize,
-                onPressed: noAccounts ? null : _exportSettings,
+                onPressed: noAccounts || _savingSettings
+                    ? null
+                    : _exportSettings,
               ),
             ),
             _Titled(
@@ -1229,12 +1278,17 @@ Future<void> showExportMessages(
     const ['mbox'],
     phone: phone,
   );
-  if (path == null || !context.mounted) return;
+  if (path == null) return;
+  if (!context.mounted) {
+    releaseStaging(path);
+    return;
+  }
   final title = l.transferExportingMessages(messages.length);
   final job = source.track(
     title,
     true,
     source.exportMessages(messages, MailFileFormat.mbox, path),
+    onResult: (r) => releaseStaging(path, kept: r.path),
   );
   Widget panel(BuildContext context) => Padding(
     padding: EdgeInsets.symmetric(horizontal: phone ? PiumaSpace.s20 : 0),
@@ -1279,19 +1333,36 @@ class _ExportFolderPanelState extends State<_ExportFolderPanel> {
     widget.folder.mailbox,
   );
 
+  /// The save window is open: Export waits for it.
+  bool _picking = false;
+
   Future<void> _go() async {
+    if (_picking || _job != null) return;
     final l = AppLocalizations.of(context);
     final mbox = _format == MailFileFormat.mbox;
-    final path = await chooseSavePath(
-      transferFileName(
-        '${widget.account.name} ${widget.folder.name}',
-        mbox ? 'mbox' : 'zip',
-      ),
-      mbox ? l.fileTypeMbox : l.fileTypeZip,
-      [mbox ? 'mbox' : 'zip'],
-      phone: widget.phone,
-    );
-    if (path == null || !mounted) return;
+    setState(() => _picking = true);
+    final String? picked;
+    try {
+      picked = await chooseSavePath(
+        transferFileName(
+          '${widget.account.name} ${widget.folder.name}',
+          mbox ? 'mbox' : 'zip',
+        ),
+        mbox ? l.fileTypeMbox : l.fileTypeZip,
+        [mbox ? 'mbox' : 'zip'],
+        phone: widget.phone,
+      );
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+    final path = picked;
+    if (path == null) return;
+    // Closed, or an export started here meanwhile: it is never swapped
+    // for another (a busy one) that could not start.
+    if (!mounted || _job != null) {
+      releaseStaging(path);
+      return;
+    }
     final job = widget.source.track(
       l.transferExporting(bidiArg(context, widget.folder.name)),
       true,
@@ -1301,6 +1372,7 @@ class _ExportFolderPanelState extends State<_ExportFolderPanel> {
         _format,
         path,
       ),
+      onResult: (r) => releaseStaging(path, kept: r.path),
     );
     setState(() => _job = job);
   }
@@ -1365,7 +1437,7 @@ class _ExportFolderPanelState extends State<_ExportFolderPanel> {
               ),
               PiumaButton(
                 label: l.transferExportButton,
-                onPressed: _count == 0 ? null : _go,
+                onPressed: _count == 0 || _picking ? null : _go,
               ),
             ],
           ),

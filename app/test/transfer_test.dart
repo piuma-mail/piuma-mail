@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show Utf8Encoder;
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,6 +63,23 @@ Future<DemoMailSource> openTransfer(
 }
 
 void main() {
+  // The real ones, before a test replaces them.
+  final realStagingPath = phoneStagingPath;
+  final realStagingRoot = phoneStagingRoot;
+
+  /// A staging root of the test's own, taken away when it ends.
+  Directory stagingRoot() {
+    final tmp = Directory.systemTemp.createTempSync('piuma-staging-');
+    final root = Directory('${tmp.path}/export');
+    phoneStagingRoot = () async => root;
+    phoneStagingPath = realStagingPath;
+    addTearDown(() {
+      phoneStagingRoot = realStagingRoot;
+      tmp.deleteSync(recursive: true);
+    });
+    return root;
+  }
+
   testWidgets('Exporting a folder shows its progress, then a summary', (
     tester,
   ) async {
@@ -360,6 +378,120 @@ void main() {
     expect(find.text('Exported 1,238 messages'), findsOneWidget);
   });
 
+  test('A new staging folder never takes one another export holds', () async {
+    final root = stagingRoot();
+    final grace = stagingGrace;
+    addTearDown(() => stagingGrace = grace);
+    // Left by a run that crashed: an old file, and a fresh empty folder
+    // (maybe another export just starting).
+    root.createSync(recursive: true);
+    final crashed = Directory('${root.path}/jobold')..createSync();
+    File('${crashed.path}/a.mbox.part')
+      ..writeAsStringSync('x')
+      ..setLastModifiedSync(DateTime.now().subtract(const Duration(days: 2)));
+    final fresh = Directory('${root.path}/jobnew')..createSync();
+    final first = await phoneStagingPath('one.mbox');
+    final firstDir = File(first).parent;
+    expect(crashed.existsSync(), isFalse);
+    expect(fresh.existsSync(), isTrue);
+    // Empty, as before the engine makes its file: a second export keeps
+    // it, even with no grace at all.
+    stagingGrace = Duration.zero;
+    final second = await phoneStagingPath('two.json');
+    expect(firstDir.existsSync(), isTrue);
+    expect(File(second).parent.path, isNot(firstDir.path));
+    // Released once over; a file that could not move stays.
+    File(second).writeAsStringSync('{}');
+    releaseStaging(second, kept: second);
+    expect(File(second).existsSync(), isTrue);
+    releaseStaging(first, kept: 'content://downloads/1');
+    expect(firstDir.existsSync(), isFalse);
+    // Not a staging folder: never touched.
+    final elsewhere = Directory('${root.parent.path}/mine')..createSync();
+    releaseStaging('${elsewhere.path}/x.mbox');
+    expect(elsewhere.existsSync(), isTrue);
+  });
+
+  testWidgets('A settings export beside a mail export keeps its folder', (
+    tester,
+  ) async {
+    final settle = TransferExtras.settle;
+    var moved = 0;
+    TransferExtras.settle = (path) async => 'content://downloads/${++moved}';
+    addTearDown(() => TransferExtras.settle = settle);
+    final source = _Recording(now: _now);
+    await openTransfer(tester, phone: true, using: source);
+    final root = stagingRoot();
+    final exports = find.widgetWithText(PiumaButton, 'Export…');
+    await tester.ensureVisible(exports.first);
+    await tester.tap(exports.first);
+    await tester.pump();
+    final mail = File(source.exports.single).parent;
+    expect(mail.existsSync(), isTrue);
+    // The mail export runs; its folder is still empty (the engine has
+    // not made its file yet) when the settings file is saved.
+    await tester.ensureVisible(exports.last);
+    await tester.tap(exports.last);
+    await tester.pump();
+    await tester.pump();
+    expect(source.settings, hasLength(1));
+    expect(source.mailFolderThere, [isTrue]);
+    expect(mail.existsSync(), isTrue);
+    expect(find.textContaining('Settings saved as'), findsOneWidget);
+    // The settings folder went once its file moved; the mail one once
+    // its export ended.
+    expect(File(source.settings.single).parent.existsSync(), isFalse);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(source.currentTransfer!.result!.done, 1238);
+    expect(mail.existsSync(), isFalse);
+    expect(root.listSync(), isEmpty);
+  });
+
+  testWidgets('Two quick taps on a folder’s Export start one export', (
+    tester,
+  ) async {
+    final source = _Recording(now: _now);
+    final windows = <Completer<String?>>[];
+    pickTransferSaveLocation = (name, label, extensions) {
+      final c = Completer<String?>();
+      windows.add(c);
+      return c.future;
+    };
+    await tester.pumpWidget(
+      PiumaApp(
+        home: (_, _) => Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showExportFolder(
+                context,
+                source: source,
+                account: source.accounts.first,
+                folder: const AccountFolderForTest(),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Export…'));
+    await tester.pump();
+    await tester.tap(find.text('Export…'), warnIfMissed: false);
+    await tester.pump();
+    expect(windows, hasLength(1));
+    windows.single.complete('/tmp/piuma-test/one.mbox');
+    await tester.pump();
+    expect(source.exports, ['/tmp/piuma-test/one.mbox']);
+    // Its progress, not a busy summary.
+    expect(find.text('Cancel'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Exported 1,238 messages'), findsOneWidget);
+  });
+
   testWidgets('A finished import refreshes its folder', (tester) async {
     final source = _Recording(now: _now);
     await openTransfer(tester, using: source);
@@ -427,7 +559,21 @@ class _Recording extends DemoMailSource {
   final bool applyFails;
   final refreshed = <(int, String)>[];
   final exports = <String>[];
+  final settings = <String>[];
+
+  /// For each settings file saved: whether the mail export's staging
+  /// folder was still there.
+  final mailFolderThere = <bool>[];
   int cancels = 0;
+
+  @override
+  Future<void> exportSettings(String path) async {
+    settings.add(path);
+    if (exports.isNotEmpty) {
+      mailFolderThere.add(File(exports.last).parent.existsSync());
+    }
+    File(path).writeAsStringSync('{}');
+  }
 
   @override
   Stream<TransferUpdate> exportFolder(
