@@ -116,11 +116,13 @@ impl<R: BufRead> MboxReader<R> {
     fn start(&mut self) -> io::Result<bool> {
         self.started = true;
         let mut line = Vec::new();
-        while self.line(&mut line, FROM_LINE_MAX)?.is_some() {
+        // One byte past the longest `From ` line, as in `next`: a longer
+        // line is cut, and a cut line is never a `From ` line.
+        while let Some(cut) = self.line(&mut line, FROM_LINE_MAX + 1)? {
             if line.is_empty() {
                 continue;
             }
-            if separator(&line) {
+            if !cut && separator(&line) {
                 self.next_from = Some(line);
                 return Ok(true);
             }
@@ -237,7 +239,9 @@ impl<R: BufRead> Iterator for MboxReader<R> {
             // never fills memory.
             if cut || raw.len() > self.max {
                 too_large = true;
+                // Neither keeps the memory it grew to.
                 raw = Vec::new();
+                line = Vec::new();
             }
         }
         if too_large || raw.len() > self.max {
@@ -676,6 +680,27 @@ mod tests {
         file.push(b'\n');
         let back = read_all(&file, 1000);
         assert_eq!(back, vec![Err(MboxSkip::TooLarge { index: 1 })]);
+    }
+
+    #[test]
+    fn a_cut_first_line_is_not_a_from_line() {
+        // The file's first line reads as a `From ` line in its first
+        // `FROM_LINE_MAX` bytes but goes on: the file is not mbox.
+        let mut first = b"From x@y Thu Jan  1 00:00:01 1970".to_vec();
+        first.resize(FROM_LINE_MAX, b' ');
+        first.extend(std::iter::repeat_n(b'z', 50));
+        first.extend_from_slice(b"\nSubject: one\n\nhi\n");
+        let mut r = MboxReader::new(&first[..], 1 << 20);
+        assert!(r.next().unwrap().is_err());
+        assert!(r.next().is_none());
+        assert!(!looks_like_mbox(&first));
+        // Exactly `FROM_LINE_MAX` bytes still opens the file.
+        let mut whole = b"From x@y Thu Jan  1 00:00:01 1970".to_vec();
+        whole.resize(FROM_LINE_MAX, b' ');
+        whole.extend_from_slice(b"\nSubject: one\n\nhi\n");
+        let back = read_all(&whole, 1 << 20);
+        assert_eq!(back.len(), 1, "{back:?}");
+        assert_eq!(back[0].clone().unwrap().delivered, Some(1));
     }
 
     #[test]
