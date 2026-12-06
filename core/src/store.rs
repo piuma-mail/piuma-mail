@@ -1190,6 +1190,47 @@ const MIGRATIONS: &[&str] = &[
         value TEXT NOT NULL
     );
 "#,
+    r#"
+    -- Address books read from the person's own server (CardDAV; later
+    -- Microsoft Graph and JMAP), to suggest recipients. Read-only copies:
+    -- passwords and tokens are in the system keychain. An account's
+    -- contacts are on when it has a row here; turning them off deletes
+    -- the rows, and the cards go with them.
+    CREATE TABLE IF NOT EXISTS address_book (
+        id          INTEGER PRIMARY KEY,
+        account     INTEGER REFERENCES account(id) ON DELETE CASCADE,
+        kind        TEXT NOT NULL,
+        home        TEXT NOT NULL DEFAULT '',
+        url         TEXT NOT NULL,
+        name        TEXT NOT NULL,
+        username    TEXT NOT NULL DEFAULT '',
+        sync_token  TEXT,
+        ctag        TEXT,
+        synced      INTEGER,
+        error       TEXT,
+        error_at    INTEGER,
+        UNIQUE (account, url)
+    );
+    CREATE TABLE IF NOT EXISTS contact_card (
+        id      INTEGER PRIMARY KEY,
+        book    INTEGER NOT NULL REFERENCES address_book(id) ON DELETE CASCADE,
+        href    TEXT NOT NULL,
+        etag    TEXT NOT NULL,
+        uid     TEXT,
+        name    TEXT NOT NULL,
+        org     TEXT NOT NULL DEFAULT '',
+        photo   BLOB,
+        UNIQUE (book, href)
+    );
+    CREATE TABLE IF NOT EXISTS contact_email (
+        card   INTEGER NOT NULL REFERENCES contact_card(id) ON DELETE CASCADE,
+        email  TEXT NOT NULL,
+        label  TEXT NOT NULL DEFAULT '',
+        pref   INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS contact_email_email ON contact_email (email);
+    CREATE INDEX IF NOT EXISTS contact_email_card ON contact_email (card);
+"#,
 ];
 
 /// `message.hidden` of a message a server search brought from outside
@@ -1308,6 +1349,29 @@ pub struct WaitingDraft {
     pub earlier: Option<(AccountId, String, u32)>,
     /// The signature picked by hand, as the draft setting keeps it.
     pub signature: Option<String>,
+}
+
+/// An address book whose cards are kept on this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressBook {
+    pub id: i64,
+    /// The email account whose sign-in it uses.
+    pub account: Option<AccountId>,
+    /// "carddav" today; "graph" and "jmap" later.
+    pub kind: String,
+    /// Where the server keeps its address books, to look for new ones.
+    pub home: String,
+    pub url: String,
+    pub name: String,
+    /// Empty when it signs in as its account does.
+    pub username: String,
+    pub state: crate::contacts::BookState,
+    /// When it was last read in full, Unix seconds.
+    pub synced: Option<i64>,
+    /// Why the last sync failed, and when; the cards already here stay.
+    pub error: Option<String>,
+    pub error_at: Option<i64>,
+    pub cards: u32,
 }
 
 /// A connected calendar account or feed.
@@ -2727,6 +2791,8 @@ impl Store {
              WHERE id = ?1 AND instr(email, ' (removed ') = 0",
             params![id.0],
         )?;
+        // Its contacts are small: they go now, not with the mail.
+        tx.execute("DELETE FROM address_book WHERE account = ?1", params![id.0])?;
         tx.commit()?;
         // The copy from before the last update still holds its mail.
         self.drop_update_backup();
@@ -6172,6 +6238,178 @@ impl Store {
         Ok(self.signatures()?.into_iter().find(|s| s.id == id))
     }
 
+    /// Keeps an address book (again, when it is there already: its name
+    /// and home are updated, its cards kept). Gives its id.
+    pub fn add_address_book(
+        &self,
+        account: Option<AccountId>,
+        kind: &str,
+        home: &str,
+        url: &str,
+        name: &str,
+        username: &str,
+    ) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "INSERT INTO address_book (account, kind, home, url, name, username)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (account, url) DO UPDATE SET
+                 kind = excluded.kind, home = excluded.home, name = excluded.name,
+                 username = excluded.username
+             RETURNING id",
+            params![account.map(|a| a.0), kind, home, url, name, username],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The address books kept on this device, an account's only with
+    /// `account`, in the order they were added.
+    pub fn address_books(&self, account: Option<AccountId>) -> Result<Vec<AddressBook>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT b.id, b.account, b.kind, b.home, b.url, b.name, b.username, b.sync_token,
+                    b.ctag, b.synced, b.error, b.error_at,
+                    (SELECT COUNT(*) FROM contact_card c WHERE c.book = b.id)
+             FROM address_book b WHERE ?1 IS NULL OR b.account = ?1 ORDER BY b.id",
+        )?;
+        let rows = stmt.query_map(params![account.map(|a| a.0)], |r| {
+            Ok(AddressBook {
+                id: r.get(0)?,
+                account: r.get::<_, Option<i64>>(1)?.map(AccountId),
+                kind: r.get(2)?,
+                home: r.get(3)?,
+                url: r.get(4)?,
+                name: r.get(5)?,
+                username: r.get(6)?,
+                state: crate::contacts::BookState {
+                    sync_token: r.get(7)?,
+                    ctag: r.get(8)?,
+                },
+                synced: r.get(9)?,
+                error: r.get(10)?,
+                error_at: r.get(11)?,
+                cards: r.get(12)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Forgets an address book and its cards on this device.
+    pub fn delete_address_book(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM address_book WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Turns an account's contacts off: its address books and their cards
+    /// go from this device. Nothing changes on the server.
+    pub fn delete_address_books(&self, account: AccountId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM address_book WHERE account = ?1",
+            params![account.0],
+        )?;
+        Ok(())
+    }
+
+    /// What an address book holds on this device: each card's href and
+    /// etag, to tell the server's changes.
+    pub fn contact_etags(&self, book: i64) -> Result<HashMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT href, etag FROM contact_card WHERE book = ?1")?;
+        let rows = stmt.query_map(params![book], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps what a sync of an address book read (see
+    /// [`crate::contacts::ContactWrite`]): each batch in one transaction;
+    /// the sync state, with the time, only when it is done.
+    pub fn write_contacts(
+        &self,
+        book: i64,
+        write: &crate::contacts::ContactWrite,
+        now: i64,
+    ) -> Result<()> {
+        use crate::contacts::ContactWrite;
+        let tx = self.conn.unchecked_transaction()?;
+        match write {
+            ContactWrite::Cards(cards) => {
+                for c in cards.iter() {
+                    let id: i64 = tx.query_row(
+                        "INSERT INTO contact_card (book, href, etag, uid, name, org, photo)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                         ON CONFLICT (book, href) DO UPDATE SET
+                             etag = excluded.etag, uid = excluded.uid, name = excluded.name,
+                             org = excluded.org, photo = excluded.photo
+                         RETURNING id",
+                        params![
+                            book,
+                            c.href,
+                            c.etag,
+                            c.card.uid,
+                            c.card.name,
+                            c.card.org,
+                            c.card.photo
+                        ],
+                        |r| r.get(0),
+                    )?;
+                    tx.execute("DELETE FROM contact_email WHERE card = ?1", params![id])?;
+                    if c.card.group {
+                        continue;
+                    }
+                    for e in &c.card.emails {
+                        tx.execute(
+                            "INSERT INTO contact_email (card, email, label, pref)
+                             VALUES (?1, lower(?2), ?3, ?4)",
+                            params![id, e.email, e.label, e.pref],
+                        )?;
+                    }
+                }
+            }
+            ContactWrite::Removed(hrefs) => {
+                for href in hrefs.iter() {
+                    tx.execute(
+                        "DELETE FROM contact_card WHERE book = ?1 AND href = ?2",
+                        params![book, href],
+                    )?;
+                }
+            }
+            ContactWrite::Done(state) => {
+                tx.execute(
+                    "UPDATE address_book SET sync_token = ?2, ctag = ?3, synced = ?4,
+                         error = NULL, error_at = NULL
+                     WHERE id = ?1",
+                    params![book, state.sync_token, state.ctag, now],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Why an address book can't be read now; the cards already here
+    /// stay and are still suggested.
+    pub fn set_address_book_error(&self, book: i64, error: &str, at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE address_book SET error = ?2, error_at = ?3 WHERE id = ?1",
+            params![book, error, at],
+        )?;
+        Ok(())
+    }
+
+    /// The photo of the contact with this address (a small PNG, see
+    /// [`crate::contacts::thumbnail`]), for the "sender pictures" switch.
+    pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT c.photo FROM contact_email e JOIN contact_card c ON c.id = e.card
+                 WHERE e.email = lower(?1) AND c.photo IS NOT NULL
+                 ORDER BY e.pref DESC, c.id LIMIT 1",
+                params![email.trim()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn add_calendar_source(
         &self,
         kind: &str,
@@ -8392,7 +8630,8 @@ impl Store {
     }
 
     /// The names and addresses of the people in the mail on this device,
-    /// those who wrote most first, up to `limit`: what a problem report's
+    /// those who wrote most first, up to `limit`, then up to `limit` of
+    /// the address books' cards: what a problem report's
     /// log must never carry ([`crate::feedback::set_known_people`]).
     pub fn known_people(&self, limit: u32) -> Result<(Vec<String>, Vec<String>)> {
         let mut stmt = self.conn.prepare(
@@ -8411,14 +8650,35 @@ impl Store {
             }
             addresses.push(email);
         }
+        // The people in the address books, whose names and addresses are
+        // just as private.
+        let mut stmt = self.conn.prepare(
+            "SELECT c.name, e.email FROM contact_card c
+             LEFT JOIN contact_email e ON e.card = c.id
+             ORDER BY c.id LIMIT ?1",
+        )?;
+        for row in stmt.query_map(params![limit], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })? {
+            let (name, email) = row?;
+            if !name.trim().is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+            if let Some(email) = email.filter(|e| !addresses.contains(e)) {
+                addresses.push(email);
+            }
+        }
         Ok((names, addresses))
     }
 
     /// The people to suggest while an address is typed, as on
     /// `ComposeSuggest`: whose name or address starts with `typed` (any word
-    /// of the name), first those written to, then those who wrote, the most
-    /// recent first in each. Mail machines, newsletters and the person's
-    /// own addresses are left out.
+    /// of the name, or of a contact's organization), first those written
+    /// to, then the address books' contacts, then those who wrote, the
+    /// most recent first (contacts by name). Mail machines, newsletters
+    /// and the person's own addresses are left out; a contact's address is
+    /// kept even when it looks like a machine's, since the person saved
+    /// it.
     pub fn suggest_recipients(&self, typed: &str, limit: usize) -> Result<Vec<Suggestion>> {
         let typed = typed.trim().to_lowercase();
         if typed.is_empty() {
@@ -8461,32 +8721,99 @@ impl Store {
             )?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let words = |text: &str| -> bool {
+            let text = text.to_lowercase();
+            text.starts_with(&typed)
+                || text
+                    .split(|c: char| c.is_whitespace() || c == '.' || c == '-')
+                    .any(|w| w.starts_with(&typed))
+        };
+        // Address -> (name, label) of the contacts that match, the
+        // preferred address of a card first when two cards share one.
+        let mut contacts: HashMap<String, (String, String)> = HashMap::new();
+        let mut stmt = self.conn.prepare(
+            "SELECT e.email, c.name, c.org, e.label FROM contact_email e
+             JOIN contact_card c ON c.id = e.card
+             ORDER BY e.pref DESC, c.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (email, name, org, label) = row?;
+            if own.contains(&email) || contacts.contains_key(&email) {
+                continue;
+            }
+            if email.starts_with(&typed) || words(&name) || (!org.is_empty() && words(&org)) {
+                contacts.insert(email, (name, label));
+            }
+        }
         let mut found: Vec<(String, (String, i64, i64))> = known
             .into_iter()
             .filter(|(email, (name, _, _))| {
-                let name = name.to_lowercase();
-                !own.contains(email)
-                    && !machine_address(email)
-                    && (email.starts_with(&typed)
-                        || name.starts_with(&typed)
-                        || name
-                            .split(|c: char| c.is_whitespace() || c == '.' || c == '-')
-                            .any(|w| w.starts_with(&typed)))
+                contacts.contains_key(email)
+                    || (!own.contains(email)
+                        && !machine_address(email)
+                        && (email.starts_with(&typed) || words(name)))
             })
             .collect();
-        // Written to first, newest first; then who wrote, newest first.
+        for email in contacts.keys() {
+            if !found.iter().any(|(e, _)| e == email) {
+                found.push((email.clone(), (String::new(), 0, 0)));
+            }
+        }
+        // Written to first, newest first; then contacts, by name; then who
+        // wrote, newest first.
+        let tier = |email: &str, at: &(String, i64, i64)| {
+            if at.1 > 0 {
+                2
+            } else if contacts.contains_key(email) {
+                1
+            } else {
+                0
+            }
+        };
+        let contact_name = |email: &str| {
+            contacts
+                .get(email)
+                .map(|(n, _)| n.to_lowercase())
+                .unwrap_or_default()
+        };
         found.sort_by(|(a_email, a), (b_email, b)| {
-            ((b.1 > 0), b.1, b.2)
-                .cmp(&((a.1 > 0), a.1, a.2))
+            let (ta, tb) = (tier(a_email, a), tier(b_email, b));
+            tb.cmp(&ta)
+                .then_with(|| match ta {
+                    2 => b.1.cmp(&a.1),
+                    1 => contact_name(a_email).cmp(&contact_name(b_email)),
+                    _ => b.2.cmp(&a.2),
+                })
                 .then_with(|| a_email.cmp(b_email))
         });
         Ok(found
             .into_iter()
             .take(limit)
-            .map(|(email, (name, written, _))| Suggestion {
-                name,
-                email,
-                written_to: written > 0,
+            .map(|(email, (name, written, _))| {
+                let (from_contacts, contact_name, label) = match contacts.get(&email) {
+                    Some((n, l)) => (true, n.clone(), l.clone()),
+                    None => (false, String::new(), String::new()),
+                };
+                Suggestion {
+                    // The name the person saved wins over the one in mail.
+                    name: if contact_name.is_empty() {
+                        name
+                    } else {
+                        contact_name
+                    },
+                    email,
+                    written_to: written > 0,
+                    from_contacts,
+                    label,
+                }
             })
             .collect())
     }
@@ -9354,6 +9681,11 @@ pub struct Suggestion {
     pub email: String,
     /// Written to from here ("Wrote to"), or only wrote ("Wrote to you").
     pub written_to: bool,
+    /// In one of the person's address books ("Contact").
+    pub from_contacts: bool,
+    /// The address book's label for this address ("work", "home"), or
+    /// empty.
+    pub label: String,
 }
 
 /// One address a sender writes from, for their card's Addresses.
@@ -11086,6 +11418,361 @@ From: <help@bank.example>\r\n\r\nHi";
             store.suggest_recipients("giu", 6).unwrap()[0].name,
             "Giulia Romano"
         );
+    }
+
+    fn contact(
+        href: &str,
+        name: &str,
+        org: &str,
+        emails: &[(&str, &str, bool)],
+    ) -> crate::contacts::RemoteCard {
+        crate::contacts::RemoteCard {
+            href: href.into(),
+            etag: format!("\"{href}\""),
+            card: crate::contacts::Card {
+                uid: Some(href.into()),
+                name: name.into(),
+                org: org.into(),
+                emails: emails
+                    .iter()
+                    .map(|(email, label, pref)| crate::contacts::CardEmail {
+                        email: (*email).into(),
+                        label: (*label).into(),
+                        pref: *pref,
+                    })
+                    .collect(),
+                photo: None,
+                group: false,
+            },
+        }
+    }
+
+    #[test]
+    fn address_books_keep_their_cards_until_turned_off_or_the_account_goes() {
+        use crate::contacts::{BookState, ContactWrite};
+        let store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "alex@example.com", "#2F8F83"))
+            .unwrap();
+        let book = store
+            .add_address_book(
+                Some(a),
+                "carddav",
+                "https://dav.example.com/alex/",
+                "https://dav.example.com/alex/c/",
+                "Contacts",
+                "",
+            )
+            .unwrap();
+        // Added again: the same book.
+        assert_eq!(
+            store
+                .add_address_book(
+                    Some(a),
+                    "carddav",
+                    "https://dav.example.com/alex/",
+                    "https://dav.example.com/alex/c/",
+                    "People",
+                    ""
+                )
+                .unwrap(),
+            book
+        );
+        let mut photo = contact(
+            "2.vcf",
+            "Gianni Ferraro",
+            "",
+            &[("gianni@example.net", "", false)],
+        );
+        photo.card.photo = Some(vec![1, 2, 3]);
+        let mut group = contact("g.vcf", "Family", "", &[("family@example.net", "", false)]);
+        group.card.group = true;
+        let cards = [
+            contact(
+                "1.vcf",
+                "Giulia Romano",
+                "",
+                &[("Giulia@example.org", "home", true)],
+            ),
+            photo,
+            group,
+        ];
+        store
+            .write_contacts(book, &ContactWrite::Cards(&cards), 10)
+            .unwrap();
+        let etags = store.contact_etags(book).unwrap();
+        assert_eq!(etags.len(), 3);
+        assert_eq!(etags["1.vcf"], "\"1.vcf\"");
+        // Addresses are kept lowercase; a group's are not kept at all.
+        assert_eq!(
+            store.contact_photo("GIANNI@example.net").unwrap(),
+            Some(vec![1, 2, 3])
+        );
+        assert_eq!(store.contact_photo("giulia@example.org").unwrap(), None);
+        assert!(store.suggest_recipients("family", 6).unwrap().is_empty());
+        // Not done yet: no state, no time.
+        let b = &store.address_books(Some(a)).unwrap()[0];
+        assert_eq!((b.name.as_str(), b.cards, b.synced), ("People", 3, None));
+        assert_eq!(b.state, BookState::default());
+        store
+            .write_contacts(book, &ContactWrite::Removed(&["2.vcf".into()]), 11)
+            .unwrap();
+        store
+            .set_address_book_error(book, "can't sign in", 12)
+            .unwrap();
+        let state = BookState {
+            sync_token: Some("t1".into()),
+            ctag: None,
+        };
+        let b = &store.address_books(None).unwrap()[0];
+        assert_eq!(
+            (b.cards, b.error.as_deref(), b.error_at),
+            (2, Some("can't sign in"), Some(12))
+        );
+        store
+            .write_contacts(book, &ContactWrite::Done(&state), 13)
+            .unwrap();
+        let b = &store.address_books(None).unwrap()[0];
+        assert_eq!((b.synced, b.error.as_deref()), (Some(13), None));
+        assert_eq!(b.state, state);
+        // A changed card replaces its addresses.
+        let changed = [contact(
+            "1.vcf",
+            "Giulia R.",
+            "",
+            &[("giulia.r@example.org", "", false)],
+        )];
+        store
+            .write_contacts(book, &ContactWrite::Cards(&changed), 14)
+            .unwrap();
+        let found = store.suggest_recipients("giu", 6).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].email.as_str(), found[0].name.as_str()),
+            ("giulia.r@example.org", "Giulia R.")
+        );
+        // Turned off: every card goes.
+        store.delete_address_books(a).unwrap();
+        assert!(store.address_books(None).unwrap().is_empty());
+        let count = |table: &str| -> i64 {
+            store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((count("contact_card"), count("contact_email")), (0, 0));
+        // And with the account, at once, before its mail.
+        let book = store
+            .add_address_book(
+                Some(a),
+                "carddav",
+                "",
+                "https://dav.example.com/alex/c/",
+                "Contacts",
+                "",
+            )
+            .unwrap();
+        store
+            .write_contacts(book, &ContactWrite::Cards(&cards), 20)
+            .unwrap();
+        store.start_removing_account(a).unwrap();
+        assert_eq!(
+            (
+                count("address_book"),
+                count("contact_card"),
+                count("contact_email")
+            ),
+            (0, 0, 0)
+        );
+        let b = store
+            .add_account(&imap_account("Home", "alex@example.org", "#E0782F"))
+            .unwrap();
+        let book = store
+            .add_address_book(
+                Some(b),
+                "carddav",
+                "",
+                "https://dav.example.org/c/",
+                "Contacts",
+                "",
+            )
+            .unwrap();
+        store
+            .write_contacts(book, &ContactWrite::Cards(&cards), 20)
+            .unwrap();
+        store.remove_account(b).unwrap();
+        assert_eq!(
+            (
+                count("address_book"),
+                count("contact_card"),
+                count("contact_email")
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn contacts_are_suggested_after_those_written_to_and_before_those_who_wrote() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "alex@example.com", "#2F8F83"))
+            .unwrap();
+        store.set_folder_role(a, Folder::Sent, "Sent").unwrap();
+        let from = |uid, at, name: &str, email: &str| {
+            let mut m = msg(a, uid, at, true);
+            m.from_name = name.into();
+            m.from_email = email.into();
+            m
+        };
+        let mut sent = msg(a, 9, 200, true);
+        sent.mailbox = "Sent".into();
+        sent.from_email = "alex@example.com".into();
+        sent.reply.recipients = "giulia.romano@example.org".into();
+        store
+            .upsert_messages(&[
+                from(1, 100, "Giulia", "giulia.romano@example.org"),
+                from(2, 300, "Giorgio Bassi", "g.bassi@example.com"),
+                from(3, 150, "Gianni F", "gianni@ferraro.example"),
+                sent,
+            ])
+            .unwrap();
+        let book = store
+            .add_address_book(
+                Some(a),
+                "carddav",
+                "",
+                "https://dav.example.com/c/",
+                "Contacts",
+                "",
+            )
+            .unwrap();
+        store
+            .write_contacts(
+                book,
+                &crate::contacts::ContactWrite::Cards(&[
+                    contact(
+                        "1.vcf",
+                        "Gianni Ferraro",
+                        "",
+                        &[
+                            ("gianni@ferraro.example", "work", true),
+                            ("gianni.ferraro@example.net", "home", false),
+                        ],
+                    ),
+                    contact(
+                        "2.vcf",
+                        "Ada Rossi",
+                        "Studio Lumen",
+                        &[("ada@lumen.example", "", false)],
+                    ),
+                    contact(
+                        "3.vcf",
+                        "Giada Neri",
+                        "",
+                        &[("noreply@neri.example", "", false)],
+                    ),
+                    contact("4.vcf", "Alex", "", &[("alex@example.com", "", false)]),
+                    contact(
+                        "5.vcf",
+                        "Giulia Romano",
+                        "",
+                        &[("giulia.romano@example.org", "", false)],
+                    ),
+                ]),
+                1,
+            )
+            .unwrap();
+        let found = |typed| -> Vec<(String, String, bool, bool, String)> {
+            store
+                .suggest_recipients(typed, 6)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.email, p.name, p.written_to, p.from_contacts, p.label))
+                .collect()
+        };
+        let e = |email: &str, name: &str, w, c, label: &str| {
+            (email.to_owned(), name.to_owned(), w, c, label.to_owned())
+        };
+        // Written to (and a contact: the saved name wins), then contacts by
+        // name, one row per address, a machine-like address a contact
+        // saved included; then who only wrote. Never the person's own.
+        assert_eq!(
+            found("gi"),
+            [
+                e("giulia.romano@example.org", "Giulia Romano", true, true, ""),
+                e("noreply@neri.example", "Giada Neri", false, true, ""),
+                e(
+                    "gianni.ferraro@example.net",
+                    "Gianni Ferraro",
+                    false,
+                    true,
+                    "home"
+                ),
+                e(
+                    "gianni@ferraro.example",
+                    "Gianni Ferraro",
+                    false,
+                    true,
+                    "work"
+                ),
+                e("g.bassi@example.com", "Giorgio Bassi", false, false, ""),
+            ]
+        );
+        // The organization's words find its people.
+        assert_eq!(
+            found("lumen"),
+            [e("ada@lumen.example", "Ada Rossi", false, true, "")]
+        );
+        assert!(found("alex").is_empty());
+        // Without address books, the list is as before.
+        store.delete_address_books(a).unwrap();
+        assert_eq!(
+            found("gi"),
+            [
+                e("giulia.romano@example.org", "Giulia", true, false, ""),
+                e("g.bassi@example.com", "Giorgio Bassi", false, false, ""),
+                e("gianni@ferraro.example", "Gianni F", false, false, ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_redact_the_address_books_people_too() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "alex@example.com", "#2F8F83"))
+            .unwrap();
+        let book = store
+            .add_address_book(
+                Some(a),
+                "carddav",
+                "",
+                "https://dav.example.com/c/",
+                "Contacts",
+                "",
+            )
+            .unwrap();
+        store
+            .write_contacts(
+                book,
+                &crate::contacts::ContactWrite::Cards(&[
+                    contact(
+                        "1.vcf",
+                        "Ada Rossi",
+                        "",
+                        &[
+                            ("ada@lumen.example", "", false),
+                            ("ada@home.example", "", false),
+                        ],
+                    ),
+                    contact("2.vcf", "No Address", "", &[]),
+                ]),
+                1,
+            )
+            .unwrap();
+        let (names, addresses) = store.known_people(100).unwrap();
+        assert_eq!(names, ["Ada Rossi", "No Address"]);
+        assert_eq!(addresses, ["ada@lumen.example", "ada@home.example"]);
     }
 
     #[test]

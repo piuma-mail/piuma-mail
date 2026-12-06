@@ -130,6 +130,48 @@ jobs:
         if: failure()
         run: docker logs dovecot 2>/dev/null || cat "$RUNNER_TEMP/dovecot.out" || true
 
+  # The CardDAV client against a real server: Radicale, started by
+  # tools/test-carddav-server.sh as contributors run it (pinned in the
+  # script, installed with pip into its temporary folder; a test tool,
+  # never shipped).
+  core-carddav:
+    name: Rust engine with Radicale
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install system dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libdbus-1-dev
+      - name: Start Radicale
+        run: |
+          nohup sh tools/test-carddav-server.sh > "$RUNNER_TEMP/radicale.out" 2>&1 &
+          for _ in $(seq 120); do
+            if (exec 3<>/dev/tcp/127.0.0.1/35232) 2>/dev/null; then
+              head -1 "$RUNNER_TEMP/radicale.out"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/radicale.out"
+          exit 1
+      - name: Tests against the server
+        env:
+          PIUMA_TEST_CARDDAV: 127.0.0.1:35232
+        run: cargo test -p piuma-core --test carddav_server
+      - name: Server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/radicale.out" || true
+
   app:
     name: Flutter app
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private

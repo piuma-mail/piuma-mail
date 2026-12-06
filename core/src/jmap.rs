@@ -2710,7 +2710,7 @@ fn state_event(seen: &mut String, chunk: &[u8]) -> bool {
 /// Plain http is allowed on this computer's own address, and only in a
 /// build for tests, when a test asked for it
 /// (`allow_loopback_http_for_tests`).
-fn credentials_may_go_to(url: &str) -> bool {
+pub(crate) fn credentials_may_go_to(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
         return false;
     };
@@ -2721,7 +2721,7 @@ fn credentials_may_go_to(url: &str) -> bool {
     }
 }
 
-fn is_loopback(u: &url::Url) -> bool {
+pub(crate) fn is_loopback(u: &url::Url) -> bool {
     match u.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),

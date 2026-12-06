@@ -60,6 +60,14 @@ check (`core/src/tls.rs`; Mozilla's roots on Android); plain connections only wh
 Server answers are parsed with limits; a server cannot make the engine read or write outside the app's
 folder. Autoconfig answers only fill in a form the user confirms.
 
+Address books (CardDAV, `core/src/carddav.rs`) are read from the user's own server, read only, with
+the account's credentials sent only over https and never across a redirect to another origin. Cards
+are untrusted input, read by a small parser of our own (`core/src/vcard.rs`): a WebDAV answer is
+capped at 64 MiB, a card at 1 MiB and its photo at 256 KiB, the photo is decoded within the image
+limits and kept as a 96-pixel thumbnail, and a photo given as a link is never fetched, so a card
+can't make the app call a third party. Cards are copied only to this device's database, never to the
+device-sync space or a report (the log redacts their names and addresses).
+
 ### Device-sync space
 
 Devices share settings through a folder on the user's own IMAP server, end-to-end encrypted with a key

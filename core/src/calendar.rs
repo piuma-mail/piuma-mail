@@ -5,13 +5,15 @@
 
 use std::time::Duration;
 
-use reqwest::{Method, StatusCode};
-use roxmltree::{Document, Node};
+use reqwest::StatusCode;
 use url::Url;
 
+use crate::dav::{
+    child, children, ensure_slash, href_in, join, last_segment, ok_prop, parse, Auth, Dav,
+    DavError, DAV,
+};
 use crate::invite::{self, Invite};
 
-const DAV: &str = "DAV:";
 const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
 const APPLE: &str = "http://apple.com/ns/ical/";
 
@@ -35,6 +37,17 @@ pub enum CalendarError {
 
 pub type Result<T> = std::result::Result<T, CalendarError>;
 
+impl From<DavError> for CalendarError {
+    fn from(e: DavError) -> Self {
+        match e {
+            DavError::WrongPassword => Self::WrongPassword,
+            DavError::Connect { url, detail } => Self::Connect { url, detail },
+            DavError::Certificate(r) => Self::Certificate(r),
+            DavError::Protocol(m) => Self::Protocol(m),
+        }
+    }
+}
+
 /// A calendar the server offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCalendar {
@@ -57,9 +70,7 @@ pub struct Found {
 
 /// Signs in to a CalDAV account.
 pub struct CalDav {
-    http: reqwest::Client,
-    authorization: String,
-    refused: crate::tls::Refusals,
+    dav: Dav,
 }
 
 /// Where to start looking for an address: a URL as it is, the servers
@@ -109,31 +120,13 @@ impl CalDav {
     /// As [`Self::new`], also trusting the certificates in `pins`: those
     /// of the mail account whose calendar this is.
     pub fn with_pins(username: &str, password: &str, pins: &[crate::tls::Pin]) -> Result<Self> {
-        use base64::Engine;
-        let (http, refused) = crate::tls::http_client_pinned(pins);
-        let http = http
-            .timeout(Duration::from_secs(30))
-            // Redirects are followed here, keeping PROPFIND a PROPFIND.
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| CalendarError::Protocol(e.to_string()))?;
-        let pair = format!("{username}:{password}");
+        let auth = Auth::Basic {
+            username: username.to_owned(),
+            password: password.to_owned(),
+        };
         Ok(Self {
-            http,
-            refused,
-            authorization: format!(
-                "Basic {}",
-                base64::engine::general_purpose::STANDARD.encode(pair)
-            ),
+            dav: Dav::new(&auth, pins)?,
         })
-    }
-
-    /// A request that failed: a refused certificate, or no answer.
-    fn failed(&self, url: &str, e: reqwest::Error) -> CalendarError {
-        match self.refused.take() {
-            Some(r) => CalendarError::Certificate(Box::new(r)),
-            None => connect(url, e),
-        }
     }
 
     /// Finds the calendars of an address: an email address or a server.
@@ -273,9 +266,8 @@ impl CalDav {
             .collect();
         let url = join(&ensure_slash(calendar), &format!("{name}.ics"));
         let response = self
-            .http
-            .put(&url)
-            .header(reqwest::header::AUTHORIZATION, &self.authorization)
+            .dav
+            .sign(self.dav.http().put(&url))
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "text/calendar; charset=utf-8",
@@ -284,7 +276,7 @@ impl CalDav {
             .body(ics.to_owned())
             .send()
             .await
-            .map_err(|e| self.failed(&url, e))?;
+            .map_err(|e| self.dav.failed(&url, e))?;
         match response.status() {
             s if s.is_success() => Ok(()),
             // Already there: the organizer's server may have put it.
@@ -306,63 +298,15 @@ impl CalDav {
         depth: &str,
         body: &str,
     ) -> Result<(String, String)> {
-        let method = Method::from_bytes(method.as_bytes())
-            .map_err(|e| CalendarError::Protocol(e.to_string()))?;
-        let origin = Url::parse(url)
-            .map_err(|e| CalendarError::Protocol(e.to_string()))?
-            .origin();
-        let mut send_authorization = true;
-        let mut url = url.to_owned();
-        for _ in 0..6 {
-            let mut request = self
-                .http
-                .request(method.clone(), &url)
-                .header("Depth", depth)
-                .header(
-                    reqwest::header::CONTENT_TYPE,
-                    "application/xml; charset=utf-8",
-                )
-                .body(body.to_owned());
-            if send_authorization {
-                request = request.header(reqwest::header::AUTHORIZATION, &self.authorization);
-            }
-            let response = request.send().await.map_err(|e| self.failed(&url, e))?;
-            let status = response.status();
-            if status.is_redirection() {
-                let Some(next) = response
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|l| l.to_str().ok())
-                else {
-                    break;
-                };
-                let next = response
-                    .url()
-                    .join(next)
-                    .map_err(|e| CalendarError::Protocol(e.to_string()))?;
-                // Never forward credentials across a change of scheme,
-                // host or port, or restore them later in the chain.
-                send_authorization &= next.origin() == origin;
-                url = next.into();
-                continue;
-            }
-            return match status {
-                StatusCode::MULTI_STATUS | StatusCode::OK => {
-                    let text = response.text().await.map_err(|e| self.failed(&url, e))?;
-                    Ok((url, text))
-                }
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    Err(CalendarError::WrongPassword)
-                }
-                s => Err(CalendarError::Status {
-                    url,
-                    status: s.as_u16(),
-                }),
-            };
+        let answer = self.dav.send(method, url, Some(depth), body).await?;
+        match answer.status {
+            StatusCode::MULTI_STATUS | StatusCode::OK => Ok((answer.url, answer.body)),
+            StatusCode::FORBIDDEN => Err(CalendarError::WrongPassword),
+            s => Err(CalendarError::Status {
+                url: answer.url,
+                status: s.as_u16(),
+            }),
         }
-        Err(CalendarError::Protocol(format!(
-            "too many redirects from {url}"
-        )))
     }
 }
 
@@ -383,7 +327,11 @@ pub async fn feed(url: &str) -> Result<Feed> {
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| CalendarError::Protocol(e.to_string()))?;
-    let response = http.get(&url).send().await.map_err(|e| connect(&url, e))?;
+    let response = http
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| CalendarError::from(crate::dav::connect(&url, e)))?;
     let status = response.status();
     if !status.is_success() {
         return Err(CalendarError::Status {
@@ -391,7 +339,10 @@ pub async fn feed(url: &str) -> Result<Feed> {
             status: status.as_u16(),
         });
     }
-    let text = response.text().await.map_err(|e| connect(&url, e))?;
+    let text = response
+        .text()
+        .await
+        .map_err(|e| CalendarError::from(crate::dav::connect(&url, e)))?;
     if !text.contains("BEGIN:VCALENDAR") {
         return Err(CalendarError::Protocol("not an .ics calendar".into()));
     }
@@ -414,74 +365,6 @@ pub fn feed_url(url: &str) -> String {
         Some(rest) => format!("https://{rest}"),
         None => url.to_owned(),
     }
-}
-
-fn connect(url: &str, e: reqwest::Error) -> CalendarError {
-    CalendarError::Connect {
-        url: url.to_owned(),
-        detail: e.to_string(),
-    }
-}
-
-fn parse(body: &str) -> Result<Document<'_>> {
-    Document::parse(body).map_err(|e| CalendarError::Protocol(e.to_string()))
-}
-
-fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Option<Node<'a, 'i>> {
-    node.children()
-        .find(|n| n.tag_name().namespace() == Some(ns) && n.tag_name().name() == name)
-}
-
-fn children<'a, 'i: 'a>(
-    node: Node<'a, 'i>,
-    ns: &'a str,
-    name: &'a str,
-) -> impl Iterator<Item = Node<'a, 'i>> + 'a {
-    node.children()
-        .filter(move |n| n.tag_name().namespace() == Some(ns) && n.tag_name().name() == name)
-}
-
-/// The first href inside a property, wherever it is in the answer.
-fn href_in(doc: &Document, ns: &str, property: &str) -> Option<String> {
-    doc.descendants()
-        .filter(|n| n.tag_name().namespace() == Some(ns) && n.tag_name().name() == property)
-        .find_map(|p| child(p, DAV, "href").and_then(|h| h.text()))
-        .map(|h| h.trim().to_owned())
-        .filter(|h| !h.is_empty())
-}
-
-/// The prop of a response's "200 OK" propstat.
-fn ok_prop<'a, 'i>(response: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-    children(response, DAV, "propstat")
-        .find(|p| {
-            child(*p, DAV, "status")
-                .and_then(|s| s.text())
-                .is_none_or(|s| s.contains(" 200"))
-        })
-        .and_then(|p| child(p, DAV, "prop"))
-}
-
-fn join(base: &str, href: &str) -> String {
-    match Url::parse(base).and_then(|b| b.join(href)) {
-        Ok(u) => u.to_string(),
-        Err(_) => href.to_owned(),
-    }
-}
-
-fn ensure_slash(url: &str) -> String {
-    if url.ends_with('/') {
-        url.to_owned()
-    } else {
-        format!("{url}/")
-    }
-}
-
-fn last_segment(url: &str) -> String {
-    url.trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// Unix seconds as a CalDAV UTC time.
@@ -520,64 +403,16 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    /// A CalDAV server that answers each request from a list, by method
-    /// and path, and keeps what it was sent.
     async fn server(
         routes: Vec<(&'static str, &'static str, u16, String)>,
-    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let kept = seen.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 4096];
-                // Read the head, then as much body as it announces.
-                loop {
-                    let n = socket.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                    let text = String::from_utf8_lossy(&buf);
-                    if let Some(end) = text.find("\r\n\r\n") {
-                        let length = text[..end]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        if buf.len() >= end + 4 + length {
-                            break;
-                        }
-                    }
-                }
-                let request = String::from_utf8_lossy(&buf).to_string();
-                let mut first = request.lines().next().unwrap_or("").split(' ');
-                let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
-                kept.lock().unwrap().push(request.clone());
-                let (status, body) = routes
-                    .iter()
-                    .find(|(m, p, _, _)| *m == method && *p == path)
-                    .map_or((404, String::new()), |(_, _, s, b)| (*s, b.clone()));
-                let response = if status == 301 {
-                    format!("HTTP/1.1 301 X\r\nLocation: {body}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                } else {
-                    format!(
-                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                };
-                let _ = socket.write_all(response.as_bytes()).await;
-            }
-        });
-        (base, seen)
+    ) -> (String, crate::dav::test_server::Seen) {
+        crate::dav::test_server::server(
+            routes
+                .into_iter()
+                .map(|(m, p, s, b)| (m, p.to_owned(), s, b))
+                .collect(),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -599,7 +434,7 @@ mod tests {
         assert_eq!(requests.len(), 2);
         for request in requests.iter() {
             assert!(request.starts_with("PROPFIND "));
-            assert!(request.contains(&format!("authorization: {}", dav.authorization)));
+            assert!(request.contains(&format!("authorization: {}", dav.dav.authorization())));
             assert!(request.contains("depth: 1"));
             assert!(request.ends_with("body"));
         }
