@@ -343,7 +343,7 @@ compiled into the app's engine. Each keeps its own license; the full texts come 
 | [regex-syntax](https://github.com/rust-lang/regex) | 0.8.12 | MIT OR Apache-2.0 |
 | [reqwest](https://github.com/seanmonstar/reqwest) | 0.13.5 | MIT OR Apache-2.0 |
 | [resolv-conf](https://github.com/hickory-dns/resolv-conf) | 0.7.6 | MIT OR Apache-2.0 |
-| [resvg](https://github.com/linebender/resvg) | 0.49.0 | Apache-2.0 OR MIT |
+| [resvg](https://github.com/linebender/resvg) | 0.50.0 | Apache-2.0 OR MIT |
 | [rgb](https://github.com/kornelski/rust-rgb) | 0.8.53 | MIT |
 | [ring](https://github.com/briansmith/ring) | 0.17.14 | Apache-2.0 AND ISC |
 | [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.21.2 | MIT OR Apache-2.0 |
@@ -398,7 +398,7 @@ compiled into the app's engine. Each keeps its own license; the full texts come 
 | [strict-num](https://github.com/RazrFalcon/strict-num) | 0.1.1 | MIT |
 | [string_cache](https://github.com/servo/string-cache) | 0.11.0 | MIT OR Apache-2.0 |
 | [subtle](https://github.com/dalek-cryptography/subtle) | 2.6.1 | BSD-3-Clause |
-| [svgtypes](https://github.com/linebender/svgtypes) | 0.16.1 | Apache-2.0 OR MIT |
+| [svgtypes](https://github.com/linebender/svgtypes) | 0.16.2 | Apache-2.0 OR MIT |
 | [syn](https://github.com/dtolnay/syn) | 1.0.109 | MIT OR Apache-2.0 |
 | [syn](https://github.com/dtolnay/syn) | 2.0.119 | MIT OR Apache-2.0 |
 | [syn](https://github.com/dtolnay/syn) | 3.0.9 | MIT OR Apache-2.0 |
@@ -448,7 +448,7 @@ compiled into the app's engine. Each keeps its own license; the full texts come 
 | [ureq](https://github.com/algesten/ureq) | 3.4.2 | MIT OR Apache-2.0 |
 | [ureq-proto](https://github.com/algesten/ureq-proto) | 0.6.5 | MIT OR Apache-2.0 |
 | [url](https://github.com/servo/rust-url) | 2.5.9 | MIT OR Apache-2.0 |
-| [usvg](https://github.com/linebender/resvg) | 0.49.0 | Apache-2.0 OR MIT |
+| [usvg](https://github.com/linebender/resvg) | 0.50.0 | Apache-2.0 OR MIT |
 | [utf8-zero](https://github.com/algesten/utf8-zero) | 0.8.1 | MIT OR Apache-2.0 |
 | [utf8_iter](https://github.com/hsivonen/utf8_iter) | 1.0.4 | Apache-2.0 OR MIT |
 | [uuid](https://github.com/uuid-rs/uuid) | 1.28.0 | Apache-2.0 OR MIT |
