@@ -15,7 +15,9 @@ set -eu
 PORT="${PORT:-35232}"
 DIR="$(mktemp -d)"
 PID=""
-trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$DIR"' EXIT INT TERM
+# "|| true": with set -e a failed kill (the server already gone) would
+# end the trap before the folder is removed.
+trap 'if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; fi; rm -rf "$DIR"' EXIT INT TERM
 if [ -z "${RADICALE:-}" ]; then
   python3 -m venv "$DIR/venv"
   "$DIR/venv/bin/pip" install --quiet --disable-pip-version-check "radicale==3.5.10"
