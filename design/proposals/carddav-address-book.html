@@ -166,7 +166,7 @@ button{font:inherit;cursor:pointer;border:0;background:transparent;color:inherit
 .new::after{content:'New';position:absolute;top:-14px;right:10px;font-size:11px;font-weight:600;background:var(--accent);color:var(--on-accent);padding:1px 8px;border-radius:var(--radius-pill)}
 .changed::after{content:'Changed'}
 /* frames */
-.desk{width:880px;height:620px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-panel);overflow:hidden;display:flex;box-shadow:0 1px 2px #0000000d}
+.desk{width:880px;height:680px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-panel);overflow:hidden;display:flex;box-shadow:0 1px 2px #0000000d}
 .phone{width:360px;height:740px;background:var(--surface);border:1px solid var(--line);border-radius:32px;overflow:hidden;display:flex;flex-direction:column;position:relative;flex-shrink:0}
 .sbar{display:flex;justify-content:space-between;padding:12px 24px 6px;font-size:12px;font-weight:500}
 .homebar{height:20px;display:grid;place-items:center;flex-shrink:0;margin-top:auto}.homebar::after{content:'';width:110px;height:4px;border-radius:4px;background:var(--fg);opacity:.85}
@@ -239,7 +239,7 @@ button{font:inherit;cursor:pointer;border:0;background:transparent;color:inherit
 .mini{display:grid;grid-template-columns:repeat(2,440px);gap:16px}
 .mini .card{margin:0}
 .mini .t{font-size:12px;color:var(--muted);margin:0 0 6px}
-@media (max-width:760px){.desk{transform-origin:top left}.canvas{padding:16px}}
+@media (max-width:760px){.canvas{padding:16px}}
 </style>
 <body>
 <main class="canvas">
@@ -338,7 +338,7 @@ button{font:inherit;cursor:pointer;border:0;background:transparent;color:inherit
     <div class="cf"><span class="lab">Subject</span></div>
     <div class="pop new changed">
       <div class="sug sel"><span class="av">GR</span><span class="nm"><b>Giulia Romano</b><small>giulia.romano@example.org</small></span><span class="dot" style="background:var(--account-personale);width:8px;height:8px"></span></div>
-      <div class="sug"><span class="av photo">GF</span><span class="nm"><b>Gianni Ferraro</b><small>gianni@ferraro.example · work</small></span><span class="tagm">Contact</span></div>
+      <div class="sug"><span class="av photo">GF</span><span class="nm"><b>Gianni Ferraro</b><small>gianni@example.org · work</small></span><span class="tagm">Contact</span></div>
       <div class="sug"><span class="av photo">GF</span><span class="nm"><b>Gianni Ferraro</b><small>gianni.ferraro@example.net · home</small></span><span class="tagm">Contact</span></div>
       <div class="sug"><span class="av">GB</span><span class="nm"><b>Giorgio Bassi</b><small>g.bassi@example.com</small></span><span class="tagm">Wrote to you</span></div>
     </div>
@@ -353,7 +353,7 @@ button{font:inherit;cursor:pointer;border:0;background:transparent;color:inherit
     <div class="cf"><span class="lab">To</span><span>gi<span class="caret"></span></span><span style="margin-left:auto;color:var(--muted);font-size:13px">Cc&nbsp;&nbsp;Bcc</span></div>
     <div class="new changed" style="border-top:1px solid var(--line)">
       <div class="psug"><span class="av">GR</span><span class="nm"><b>Giulia Romano</b><small>giulia.romano@example.org</small></span><span class="dot" style="background:var(--account-personale);width:8px;height:8px"></span></div>
-      <div class="psug"><span class="av photo">GF</span><span class="nm"><b>Gianni Ferraro</b><small>gianni@ferraro.example · work</small></span><span class="tagm">Contact</span></div>
+      <div class="psug"><span class="av photo">GF</span><span class="nm"><b>Gianni Ferraro</b><small>gianni@example.org · work</small></span><span class="tagm">Contact</span></div>
       <div class="psug"><span class="av photo">GF</span><span class="nm"><b>Gianni Ferraro</b><small>gianni.ferraro@example.net · home</small></span><span class="tagm">Contact</span></div>
       <div class="psug" style="border-bottom:0"><span class="av">GB</span><span class="nm"><b>Giorgio Bassi</b><small>g.bassi@example.com</small></span><span class="tagm">Wrote to you</span></div>
     </div>
@@ -361,7 +361,7 @@ button{font:inherit;cursor:pointer;border:0;background:transparent;color:inherit
   </div>
   <div class="homebar"></div>
 </div>
-<div class="note"><b>Rules</b><ul><li>Matches the start of any word of the name, of the address, or of the card's organization (typing "lumen" finds everyone at Studio Lumen).</li><li>A person with several addresses gets one row each, with the card's label (<i>work</i>, <i>home</i>) after the address. The address already in a chip is left out.</li><li>Contact groups from the server (vCard <span class="mono">KIND:group</span>) are not shown in phase 2; the existing contact groups stay as they are.</li><li>Nothing changes when no account has contacts: the list is today's.</li><li><b>Sender pictures:</b> a card's photo also shows for that sender in the list and the reader, behind Settings › Privacy › "Sender pictures", like device contact photos. Only photos inside the card are used: a photo given as a link is never fetched.</li><li>Piuma never writes to the address book: no "Add to contacts".</li></ul></div>
+<div class="note"><b>Rules</b><ul><li>Matches the start of any word of the name, of the address, or of the card's organization (typing "lumen" finds everyone at Studio Lumen).</li><li>A person with several addresses gets one row each, with the card's label (<i>work</i>, <i>home</i>) after the address. The address already in a chip is left out.</li><li>Contact groups from the server (vCard <span class="mono">KIND:group</span>) are not shown for now; the existing contact groups stay as they are.</li><li>Nothing changes when no account has contacts: the list is today's.</li><li><b>Sender pictures:</b> a card's photo also shows for that sender in the list and the reader, behind Settings › Privacy &amp; security › "Sender pictures", like device contact photos. Only photos inside the card are used: a photo given as a link is never fetched.</li><li>Piuma never writes to the address book: no "Add to contacts".</li></ul></div>
 </div>
 </section>
 
@@ -381,6 +381,6 @@ document.querySelectorAll('[data-side]').forEach(e=>e.innerHTML=side(e.dataset.s
 const root=document.documentElement,q=new URLSearchParams(window.PRESET||location.search);
 function set(t){root.dataset.theme=t;document.getElementById('theme').textContent=t==='dark'?'Light':'Dark'}
 set(q.get('theme')==='dark'?'dark':'light');document.getElementById('theme').onclick=()=>set(root.dataset.theme==='dark'?'light':'dark');
-if(q.get('board')){document.querySelectorAll('.board').forEach(b=>{if(b.id!==q.get('board'))b.remove()});document.querySelector('.lede').remove();document.querySelector('.top').remove();document.querySelector('.board').style.marginTop='0'}
+if(q.get('board')){document.querySelectorAll('.board').forEach(b=>{if(b.id!==q.get('board'))b.remove()});document.querySelector('.lede').remove();document.querySelector('.top').remove();const b0=document.querySelector('.board');if(b0)b0.style.marginTop='0'}
 </script>
 </body></html>
