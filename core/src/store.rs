@@ -180,6 +180,18 @@ fn cross_account_sql(within: &Within, section: &str, filter: &ListFilter) -> Str
 /// always counts as people. Run for each stored message, so it never walks
 /// the whole Sent folder (the mail kept before is read by the `written_to`
 /// job of `Store::maintain`).
+/// The address books' addresses, to match what is typed against: each
+/// card's preferred address first, read in index order.
+const CONTACTS_TO_SUGGEST: &str = "SELECT e.email, c.name, c.org, e.label FROM contact_email e
+     JOIN contact_card c ON c.id = e.card
+     ORDER BY e.pref DESC, e.card";
+
+/// The photo of the contact with an address, the preferred one first.
+const CONTACT_PHOTO: &str =
+    "SELECT c.photo FROM contact_email e JOIN contact_card c ON c.id = e.card
+     WHERE e.email = lower(?1) AND c.photo IS NOT NULL
+     ORDER BY e.pref DESC, e.card LIMIT 1";
+
 const NOTE_WRITTEN_TO_ONE: &str = "WITH RECURSIVE split(account, rest, email) AS (
         SELECT account, recipients || ' ', '' FROM message
         WHERE account = ?1 AND mailbox = ?2 AND uid = ?3
@@ -1208,9 +1220,12 @@ const MIGRATIONS: &[&str] = &[
         ctag        TEXT,
         synced      INTEGER,
         error       TEXT,
-        error_at    INTEGER,
-        UNIQUE (account, url)
+        error_at    INTEGER
     );
+    -- One row per account and address: an address book of no account
+    -- (NULL, which UNIQUE would count as always different) too.
+    CREATE UNIQUE INDEX IF NOT EXISTS address_book_by_url
+        ON address_book (ifnull(account, 0), url);
     CREATE TABLE IF NOT EXISTS contact_card (
         id      INTEGER PRIMARY KEY,
         book    INTEGER NOT NULL REFERENCES address_book(id) ON DELETE CASCADE,
@@ -1228,7 +1243,10 @@ const MIGRATIONS: &[&str] = &[
         label  TEXT NOT NULL DEFAULT '',
         pref   INTEGER NOT NULL DEFAULT 0
     );
-    CREATE INDEX IF NOT EXISTS contact_email_email ON contact_email (email);
+    -- A sender's photo, the preferred address first; and the addresses to
+    -- suggest, read in that order without sorting them each time.
+    CREATE INDEX IF NOT EXISTS contact_email_email ON contact_email (email, pref DESC, card);
+    CREATE INDEX IF NOT EXISTS contact_email_pref ON contact_email (pref DESC, card);
     CREATE INDEX IF NOT EXISTS contact_email_card ON contact_email (card);
 "#,
 ];
@@ -6252,7 +6270,7 @@ impl Store {
         Ok(self.conn.query_row(
             "INSERT INTO address_book (account, kind, home, url, name, username)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (account, url) DO UPDATE SET
+             ON CONFLICT (ifnull(account, 0), url) DO UPDATE SET
                  kind = excluded.kind, home = excluded.home, name = excluded.name,
                  username = excluded.username
              RETURNING id",
@@ -6400,13 +6418,7 @@ impl Store {
     pub fn contact_photo(&self, email: &str) -> Result<Option<Vec<u8>>> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT c.photo FROM contact_email e JOIN contact_card c ON c.id = e.card
-                 WHERE e.email = lower(?1) AND c.photo IS NOT NULL
-                 ORDER BY e.pref DESC, c.id LIMIT 1",
-                params![email.trim()],
-                |r| r.get(0),
-            )
+            .query_row(CONTACT_PHOTO, params![email.trim()], |r| r.get(0))
             .optional()?)
     }
 
@@ -8641,13 +8653,17 @@ impl Store {
         )?;
         let mut names = Vec::new();
         let mut addresses = Vec::new();
+        let mut seen_names: HashSet<String> = HashSet::new();
+        let mut seen_addresses: HashSet<String> = HashSet::new();
         for row in stmt.query_map(params![limit], |r| {
             Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
         })? {
             let (name, email) = row?;
             if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+                seen_names.insert(name.clone());
                 names.push(name);
             }
+            seen_addresses.insert(email.clone());
             addresses.push(email);
         }
         // The people in the address books, whose names and addresses are
@@ -8661,10 +8677,10 @@ impl Store {
             Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
         })? {
             let (name, email) = row?;
-            if !name.trim().is_empty() && !names.contains(&name) {
+            if !name.trim().is_empty() && seen_names.insert(name.clone()) {
                 names.push(name);
             }
-            if let Some(email) = email.filter(|e| !addresses.contains(e)) {
+            if let Some(email) = email.filter(|e| seen_addresses.insert(e.clone())) {
                 addresses.push(email);
             }
         }
@@ -8731,11 +8747,7 @@ impl Store {
         // Address -> (name, label) of the contacts that match, the
         // preferred address of a card first when two cards share one.
         let mut contacts: HashMap<String, (String, String)> = HashMap::new();
-        let mut stmt = self.conn.prepare(
-            "SELECT e.email, c.name, c.org, e.label FROM contact_email e
-             JOIN contact_card c ON c.id = e.card
-             ORDER BY e.pref DESC, c.id",
-        )?;
+        let mut stmt = self.conn.prepare(CONTACTS_TO_SUGGEST)?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -8762,8 +8774,9 @@ impl Store {
                         && (email.starts_with(&typed) || words(name)))
             })
             .collect();
+        let listed: HashSet<String> = found.iter().map(|(e, _)| e.clone()).collect();
         for email in contacts.keys() {
-            if !found.iter().any(|(e, _)| e == email) {
+            if !listed.contains(email) {
                 found.push((email.clone(), (String::new(), 0, 0)));
             }
         }
@@ -11609,6 +11622,44 @@ From: <help@bank.example>\r\n\r\nHi";
             ),
             (0, 0, 0)
         );
+    }
+
+    #[test]
+    fn an_address_book_of_no_account_is_kept_once() {
+        let store = Store::open_in_memory().unwrap();
+        let add = |name: &str| {
+            store
+                .add_address_book(
+                    None,
+                    "carddav",
+                    "",
+                    "https://dav.example.com/c/",
+                    name,
+                    "alex",
+                )
+                .unwrap()
+        };
+        let first = add("Contacts");
+        assert_eq!(add("People"), first);
+        let books = store.address_books(None).unwrap();
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0].name, "People");
+        // The same address under an account is another book.
+        let a = store
+            .add_account(&imap_account("Work", "alex@example.com", "#2F8F83"))
+            .unwrap();
+        let other = store
+            .add_address_book(
+                Some(a),
+                "carddav",
+                "",
+                "https://dav.example.com/c/",
+                "Contacts",
+                "",
+            )
+            .unwrap();
+        assert_ne!(other, first);
+        assert_eq!(store.address_books(None).unwrap().len(), 2);
     }
 
     #[test]
@@ -16476,6 +16527,14 @@ From: <help@bank.example>\r\n\r\nHi";
                  WHERE b.verified = 1 LIMIT 1"
                     .into(),
                 vec![],
+            ),
+            // Read on every key typed in an address field.
+            ("contacts to suggest", CONTACTS_TO_SUGGEST.into(), vec![]),
+            ("contact photo", CONTACT_PHOTO.into(), vec![email]),
+            (
+                "contact etags",
+                "SELECT href, etag FROM contact_card WHERE book = ?1".into(),
+                vec![a],
             ),
         ];
         for (what, sql, args) in checks {

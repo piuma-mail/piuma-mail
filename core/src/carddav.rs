@@ -1,10 +1,11 @@
 //! Address books on the person's own CardDAV server (RFC 6352), read to
 //! suggest recipients. Read only: Piuma never writes a card.
 //!
-//! Discovery (RFC 6764): an address as typed, the servers big providers
-//! use, `https://<domain>/.well-known/carddav`, DNS SRV
-//! `_carddavs._tcp.<domain>` with its TXT `path=`, then the same for the
-//! mail server's domain. Then `current-user-principal` →
+//! Discovery (RFC 6764): an address as typed; else the servers big
+//! providers use (for the email's domain and the mail server's), the mail
+//! server and its domain, `https://<domain>/.well-known/carddav`, then DNS
+//! SRV `_carddavs._tcp` with its TXT `path=`, kept only when it points
+//! into one of those domains. Then `current-user-principal` →
 //! `addressbook-home-set` → the address books in it.
 //!
 //! Sync, per address book: WebDAV sync (`sync-collection`, RFC 6578)
@@ -15,7 +16,12 @@
 //! the server has no multiget.
 //!
 //! The sign-in is a password ([`Auth::Basic`]) or, for Google, an OAuth
-//! access token ([`Auth::Bearer`]); credentials go only over https.
+//! access token ([`Auth::Bearer`]); credentials go only over https, and
+//! only to the servers trusted for them (see `dav.rs`): the address typed
+//! by the person, a known provider's, those on the email's or the mail
+//! server's domain. DNS answers, redirects and hrefs that point elsewhere
+//! are not followed with them, and a card is read only from its address
+//! book's own server.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -36,6 +42,10 @@ const CALENDARSERVER: &str = "http://calendarserver.org/ns/";
 const BATCH: usize = 100;
 /// How many pages a truncated WebDAV sync may take.
 const PAGES: usize = 200;
+/// The most cards one listing (every page of a WebDAV sync, or every
+/// etag) may name: a server that names more is refused rather than read
+/// into memory.
+const MAX_ENTRIES: usize = if cfg!(test) { 1_000 } else { 200_000 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum CardDavError {
@@ -70,6 +80,9 @@ impl From<DavError> for CardDavError {
             DavError::Connect { url, detail } => Self::Connect { url, detail },
             DavError::Certificate(r) => Self::Certificate(r),
             DavError::Protocol(m) => Self::Protocol(m),
+            DavError::Untrusted(url) => {
+                Self::Protocol(format!("{url} is not on a server trusted with the sign-in"))
+            }
         }
     }
 }
@@ -107,6 +120,28 @@ fn domain_of(address: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// A known provider's CardDAV server for a domain, and the domain its
+/// servers live on (iCloud answers from `pNN-contacts.icloud.com`).
+fn provider(domain: &str) -> Option<(&'static str, &'static str)> {
+    Some(match domain {
+        "icloud.com" | "me.com" | "mac.com" => ("https://contacts.icloud.com/", "icloud.com"),
+        "fastmail.com" | "fastmail.fm" | "messagingengine.com" => {
+            ("https://carddav.fastmail.com/", "fastmail.com")
+        }
+        "mailbox.org" => ("https://dav.mailbox.org/", "mailbox.org"),
+        "gmx.net" | "gmx.de" | "gmx.at" | "gmx.ch" | "gmx.com" => {
+            ("https://carddav.gmx.net/", "gmx.net")
+        }
+        "web.de" => ("https://carddav.web.de/", "web.de"),
+        // Google takes only OAuth (Auth::Bearer with the CardDAV scope).
+        "gmail.com" | "googlemail.com" => (
+            "https://www.googleapis.com/.well-known/carddav",
+            "www.googleapis.com",
+        ),
+        _ => return None,
+    })
+}
+
 /// Where to start looking for an address, before DNS: a URL as it is
 /// (and nothing else), the server of a known provider, then the domain's
 /// well-known address.
@@ -116,23 +151,111 @@ pub fn starts(address: &str) -> Vec<String> {
         return vec![address.to_owned()];
     }
     let domain = domain_of(address);
-    let known = match domain.as_str() {
-        "" => return vec![],
-        "icloud.com" | "me.com" | "mac.com" => Some("https://contacts.icloud.com/"),
-        "fastmail.com" | "fastmail.fm" | "messagingengine.com" => {
-            Some("https://carddav.fastmail.com/")
-        }
-        "mailbox.org" => Some("https://dav.mailbox.org/"),
-        "gmx.net" | "gmx.de" | "gmx.at" | "gmx.ch" | "gmx.com" => Some("https://carddav.gmx.net/"),
-        "web.de" => Some("https://carddav.web.de/"),
-        // Google takes only OAuth (Auth::Bearer with the CardDAV scope).
-        "gmail.com" | "googlemail.com" => Some("https://www.googleapis.com/.well-known/carddav"),
-        _ => None,
-    };
-    match known {
-        Some(url) => vec![url.to_owned()],
+    if domain.is_empty() {
+        return vec![];
+    }
+    match provider(&domain) {
+        Some((url, _)) => vec![url.to_owned()],
         None => vec![format!("https://{domain}/.well-known/carddav")],
     }
+}
+
+/// A place to look for address books.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Start {
+    url: String,
+    /// A known provider's server or the address typed by the person: a
+    /// refused sign-in there means the password is wrong. Elsewhere it
+    /// may only be a server that is not this account's, and the search
+    /// goes on.
+    sure: bool,
+}
+
+/// Where discovery looks, in order, and the domains whose https servers
+/// may get the sign-in on the way.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Plan {
+    starts: Vec<Start>,
+    domains: Vec<String>,
+}
+
+/// The plan for an address: a URL typed by the person alone (trusted by
+/// its origin); else the known providers of the email's domain and of the
+/// mail server's, the mail server and its domain, then the email domain's
+/// well-known address, then what DNS says (`srv`, by domain), kept only
+/// when it points into the email's or the mail server's domain.
+fn plan(address: &str, mail_host: Option<&str>, srv: &HashMap<String, Vec<String>>) -> Plan {
+    let address = address.trim();
+    let mut plan = Plan::default();
+    let add = |plan: &mut Plan, url: String, sure: bool| {
+        if !plan.starts.iter().any(|s| s.url == url) {
+            plan.starts.push(Start { url, sure });
+        }
+    };
+    if address.contains("://") {
+        add(&mut plan, address.to_owned(), true);
+        return plan;
+    }
+    let domain = domain_of(address);
+    if domain.is_empty() {
+        return plan;
+    }
+    let host = mail_host
+        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| !h.is_empty());
+    let other = host
+        .as_deref()
+        .map(crate::pictures::organizational)
+        .filter(|o| !o.is_empty() && *o != domain);
+    plan.domains.push(domain.clone());
+    plan.domains.extend(other.clone());
+    for d in [Some(&domain), other.as_ref()].into_iter().flatten() {
+        if let Some((url, home)) = provider(d) {
+            add(&mut plan, url.to_owned(), true);
+            if !plan.domains.iter().any(|d| d == home) {
+                plan.domains.push(home.to_owned());
+            }
+        }
+    }
+    if let Some(other) = &other {
+        if provider(other).is_none() {
+            if let Some(host) = host.as_deref().filter(|h| h != other) {
+                add(
+                    &mut plan,
+                    format!("https://{host}/.well-known/carddav"),
+                    false,
+                );
+            }
+            add(
+                &mut plan,
+                format!("https://{other}/.well-known/carddav"),
+                false,
+            );
+        }
+    }
+    if provider(&domain).is_none() {
+        add(
+            &mut plan,
+            format!("https://{domain}/.well-known/carddav"),
+            false,
+        );
+    }
+    // DNS without DNSSEC can be forged: its answer counts only inside the
+    // domains already trusted.
+    let inside = [Some(&domain), other.as_ref()];
+    for d in inside.into_iter().flatten() {
+        for url in srv.get(d).into_iter().flatten() {
+            let host = Url::parse(url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned));
+            let trusted =
+                host.is_some_and(|h| inside.iter().flatten().any(|d| crate::dav::within(&h, d)));
+            if trusted {
+                add(&mut plan, url.clone(), false);
+            }
+        }
+    }
+    plan
 }
 
 /// Where DNS says a domain's CardDAV server is (RFC 6764): SRV
@@ -208,15 +331,75 @@ pub struct CardDav {
     dav: Dav,
 }
 
-/// What a WebDAV sync reported.
+/// What a WebDAV sync reported. An href is in one list at most: the last
+/// page that named it wins.
+#[derive(Debug, Default)]
 struct Delta {
     /// Cards there now (all of them on a full listing), with their etags;
     /// an empty etag when the server gave none.
     present: Vec<(String, String)>,
     removed: Vec<String>,
+    /// Cards the server answered for with an error: left as they are,
+    /// neither read again nor removed.
+    keep: Vec<String>,
     token: Option<String>,
     /// Lists every card: those not in it are gone.
     full: bool,
+}
+
+/// What a WebDAV sync said of one card.
+enum Listed {
+    Present(String),
+    Removed,
+    Kept,
+}
+
+impl Delta {
+    fn from_listed(listed: HashMap<String, Listed>, token: Option<String>, full: bool) -> Self {
+        let mut delta = Delta {
+            token,
+            full,
+            ..Delta::default()
+        };
+        for (href, s) in listed {
+            match s {
+                Listed::Present(etag) => delta.present.push((href, etag)),
+                Listed::Removed => delta.removed.push(href),
+                Listed::Kept => delta.keep.push(href),
+            }
+        }
+        delta
+    }
+}
+
+/// What fetching a batch of cards gave.
+#[derive(Debug, Default)]
+struct Fetched {
+    cards: Vec<RemoteCard>,
+    /// Cards the server says are gone (404 or 410).
+    gone: Vec<String>,
+}
+
+/// The status code of a `<d:status>` line ("HTTP/1.1 404 Not Found").
+fn status_code(node: roxmltree::Node) -> Option<u16> {
+    child(node, DAV, "status")
+        .and_then(|s| s.text())?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// Whether two addresses name the same collection, with or without the
+/// final slash.
+fn same_collection(a: &str, b: &str) -> bool {
+    ensure_slash(a) == ensure_slash(b)
+}
+
+/// Whether a card's address is on its address book's server (scheme,
+/// host and port): the only place its sign-in may go.
+fn on_server(book: &url::Origin, url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.origin() == *book)
 }
 
 impl CardDav {
@@ -229,38 +412,57 @@ impl CardDav {
     }
 
     /// Finds the address books of an email address, or at a URL typed by
-    /// the person. `mail_host` is the account's IMAP (or JMAP) server,
-    /// whose domain is tried last.
+    /// the person. `mail_host` is the account's IMAP (or JMAP) server:
+    /// its provider and domain are tried before the email domain's own
+    /// servers. The sign-in only goes to the servers of [`plan`]: an
+    /// answer pointing elsewhere is not followed with it.
     pub async fn discover(&self, address: &str, mail_host: Option<&str>) -> Result<Found> {
         let address = address.trim();
-        let mut tried: HashSet<String> = HashSet::new();
-        let mut last = CardDavError::NotFound(address.to_owned());
-        let manual = address.contains("://");
-        let domain = domain_of(address);
-        let mut rounds: Vec<Vec<String>> = vec![starts(address)];
-        if !manual && !domain.is_empty() {
-            rounds.push(dns_starts(&domain).await);
-            if let Some(host) = mail_host {
-                let other = crate::pictures::organizational(&host.to_ascii_lowercase());
-                if !other.is_empty() && other != domain {
-                    rounds.push(starts(&other));
-                    rounds.push(dns_starts(&other).await);
+        let mut srv = HashMap::new();
+        if !address.contains("://") {
+            let domain = domain_of(address);
+            let other = mail_host
+                .map(|h| crate::pictures::organizational(&h.trim().to_ascii_lowercase()))
+                .filter(|o| !o.is_empty() && *o != domain);
+            for d in [Some(domain), other].into_iter().flatten() {
+                if !d.is_empty() {
+                    let found = dns_starts(&d).await;
+                    srv.insert(d, found);
                 }
             }
         }
-        for start in rounds.into_iter().flatten() {
-            if !tried.insert(start.clone()) {
-                continue;
+        let plan = plan(address, mail_host, &srv);
+        for domain in &plan.domains {
+            self.dav.trust_domain(domain);
+        }
+        for start in &plan.starts {
+            if secure(&start.url) {
+                self.dav.trust_origin(&start.url);
             }
-            match self.discover_from(&start).await {
+        }
+        self.discover_among(address, &plan.starts).await
+    }
+
+    async fn discover_among(&self, address: &str, starts: &[Start]) -> Result<Found> {
+        let mut last = CardDavError::NotFound(address.to_owned());
+        let mut refused = false;
+        for start in starts {
+            match self.discover_from(&start.url).await {
                 Ok(found) => return Ok(found),
-                Err(e @ (CardDavError::WrongPassword | CardDavError::Insecure(_))) => {
+                Err(e @ (CardDavError::WrongPassword | CardDavError::Insecure(_)))
+                    if start.sure =>
+                {
                     return Err(e)
                 }
+                Err(CardDavError::WrongPassword) => refused = true,
                 Err(e) => last = e,
             }
         }
-        Err(last)
+        Err(if refused {
+            CardDavError::WrongPassword
+        } else {
+            last
+        })
     }
 
     async fn discover_from(&self, start: &str) -> Result<Found> {
@@ -306,8 +508,12 @@ impl CardDav {
         Ok(Found { home, books })
     }
 
-    /// The address books in an address book home.
+    /// The address books in an address book home. `home` is trusted as
+    /// the caller's: one [`Self::discover`] found.
     pub async fn address_books(&self, home: &str) -> Result<Vec<RemoteBook>> {
+        if secure(home) {
+            self.dav.trust_origin(home);
+        }
         self.books_at(home, "1").await
     }
 
@@ -334,6 +540,11 @@ impl CardDav {
                 continue;
             }
             let url = ensure_slash(&join(&answer.url, href.trim()));
+            // A book on a server not trusted with the sign-in could
+            // never be read.
+            if !secure(&url) || !self.dav.allows(&url) {
+                continue;
+            }
             let name = text_of(prop, DAV, "displayname").unwrap_or_else(|| last_segment(&url));
             if !out.iter().any(|b: &RemoteBook| b.url == url) {
                 out.push(RemoteBook { url, name });
@@ -345,7 +556,9 @@ impl CardDav {
     /// Brings the copy of an address book up to date. `known` is what the
     /// device holds (href → etag); `write` keeps what changed, in the
     /// order of [`ContactWrite`], and is called between requests, never
-    /// across one, so it may take the store's lock each time.
+    /// across one, so it may take the store's lock each time. `book` is
+    /// trusted as the caller's (one [`Self::discover`] found); the cards
+    /// read are only those on its server.
     pub async fn sync<F>(
         &self,
         book: &str,
@@ -360,6 +573,7 @@ impl CardDav {
         if !secure(&book) {
             return Err(CardDavError::Insecure(book));
         }
+        self.dav.trust_origin(&book);
         let (delta, mut next) = match self
             .sync_collection(&book, state.sync_token.as_deref())
             .await?
@@ -383,9 +597,8 @@ impl CardDav {
                 }
                 let delta = Delta {
                     present: self.etags(&book).await?,
-                    removed: Vec::new(),
-                    token: None,
                     full: true,
+                    ..Delta::default()
                 };
                 (
                     delta,
@@ -398,17 +611,19 @@ impl CardDav {
         };
         let mut removed = delta.removed;
         if delta.full {
-            let present: HashSet<&str> = delta.present.iter().map(|(h, _)| h.as_str()).collect();
+            let listed: HashSet<&str> = delta
+                .present
+                .iter()
+                .map(|(h, _)| h.as_str())
+                .chain(delta.keep.iter().map(String::as_str))
+                .collect();
             removed.extend(
                 known
                     .keys()
-                    .filter(|h| !present.contains(h.as_str()))
+                    .filter(|h| !listed.contains(h.as_str()))
                     .cloned(),
             );
         }
-        removed.retain(|h| known.contains_key(h));
-        removed.sort();
-        removed.dedup();
         let mut fetch: Vec<(String, String)> = delta
             .present
             .into_iter()
@@ -418,12 +633,16 @@ impl CardDav {
         fetch.dedup_by(|a, b| a.0 == b.0);
         let mut synced = Synced::default();
         for chunk in fetch.chunks(BATCH) {
-            let cards = self.fetch(&book, chunk).await?;
-            synced.fetched += cards.len();
-            if !cards.is_empty() {
-                write(ContactWrite::Cards(&cards)).map_err(CardDavError::Store)?;
+            let fetched = self.fetch(&book, chunk).await?;
+            synced.fetched += fetched.cards.len();
+            removed.extend(fetched.gone);
+            if !fetched.cards.is_empty() {
+                write(ContactWrite::Cards(&fetched.cards)).map_err(CardDavError::Store)?;
             }
         }
+        removed.retain(|h| known.contains_key(h));
+        removed.sort();
+        removed.dedup();
         if !removed.is_empty() {
             synced.removed = removed.len();
             write(ContactWrite::Removed(&removed)).map_err(CardDavError::Store)?;
@@ -437,17 +656,16 @@ impl CardDav {
     }
 
     /// A WebDAV sync from `token` (from nothing without one); None when
-    /// the server can't sync this way. A token the server no longer
-    /// knows starts again from nothing.
+    /// the server can't sync this way, or cuts its answer short without
+    /// a new token to go on from (the caller then lists every etag). A
+    /// token the server no longer knows starts again from nothing.
     async fn sync_collection(&self, book: &str, token: Option<&str>) -> Result<Option<Delta>> {
+        let origin = Url::parse(book)
+            .map_err(|e| CardDavError::Protocol(e.to_string()))?
+            .origin();
         let mut token = token.map(str::to_owned);
         let mut full = token.is_none();
-        let mut delta = Delta {
-            present: Vec::new(),
-            removed: Vec::new(),
-            token: None,
-            full,
-        };
+        let mut listed: HashMap<String, Listed> = HashMap::new();
         for _ in 0..PAGES {
             let body = format!(
                 r#"<d:sync-collection xmlns:d="DAV:"><d:sync-token>{}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>"#,
@@ -462,12 +680,7 @@ impl CardDav {
                     // Forgotten or expired: everything again.
                     token = None;
                     full = true;
-                    delta = Delta {
-                        present: Vec::new(),
-                        removed: Vec::new(),
-                        token: None,
-                        full,
-                    };
+                    listed.clear();
                     continue;
                 }
                 // No WebDAV sync here: the caller uses the ctag.
@@ -479,7 +692,7 @@ impl CardDav {
                 | StatusCode::UNSUPPORTED_MEDIA_TYPE
                 | StatusCode::UNPROCESSABLE_ENTITY
                 | StatusCode::NOT_IMPLEMENTED
-                    if delta.present.is_empty() && delta.removed.is_empty() =>
+                    if listed.is_empty() =>
                 {
                     return Ok(None)
                 }
@@ -497,31 +710,49 @@ impl CardDav {
                     continue;
                 };
                 let url = join(&answer.url, href.trim());
-                let status = child(response, DAV, "status")
-                    .and_then(|s| s.text())
-                    .unwrap_or("");
-                if ensure_slash(&url) == ensure_slash(book) || url.ends_with('/') {
-                    truncated |= status.contains(" 507");
+                let status = status_code(response);
+                // The collection itself (where it was asked, or where a
+                // redirect took the request), or one inside it.
+                if same_collection(&url, book)
+                    || same_collection(&url, &answer.url)
+                    || url.ends_with('/')
+                {
+                    truncated |= status == Some(507);
                     continue;
                 }
-                if status.contains(" 404") {
-                    delta.removed.push(url);
+                // A card elsewhere is never read with this sign-in.
+                if !on_server(&origin, &url) {
                     continue;
                 }
-                let etag = ok_prop(response)
-                    .and_then(|p| text_of(p, DAV, "getetag"))
-                    .unwrap_or_default();
-                delta.present.push((url, etag));
+                let now = match status {
+                    Some(404 | 410) => Listed::Removed,
+                    Some(s) if !(200..300).contains(&s) => Listed::Kept,
+                    _ => Listed::Present(
+                        ok_prop(response)
+                            .and_then(|p| text_of(p, DAV, "getetag"))
+                            .unwrap_or_default(),
+                    ),
+                };
+                // The last page that names a card says what it is now.
+                listed.insert(url, now);
+                if listed.len() > MAX_ENTRIES {
+                    return Err(CardDavError::Protocol(format!(
+                        "{book} lists more than {MAX_ENTRIES} cards"
+                    )));
+                }
             }
             let next = child(doc.root_element(), DAV, "sync-token")
                 .and_then(|t| t.text())
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned);
-            delta.token = next.clone();
-            delta.full = full;
-            if !truncated || next.is_none() || next == token {
-                return Ok(Some(delta));
+            if !truncated {
+                return Ok(Some(Delta::from_listed(listed, next, full)));
+            }
+            if next.is_none() || next == token {
+                // Cut short with no way on: what was listed is not all
+                // there is, so nothing can be taken as removed from it.
+                return Ok(None);
             }
             token = next;
         }
@@ -548,6 +779,9 @@ impl CardDav {
 
     /// Every card in the collection with its etag.
     async fn etags(&self, book: &str) -> Result<Vec<(String, String)>> {
+        let origin = Url::parse(book)
+            .map_err(|e| CardDavError::Protocol(e.to_string()))?
+            .origin();
         let answer = self
             .propfind(
                 book,
@@ -567,43 +801,78 @@ impl CardDav {
             };
             let collection = child(prop, DAV, "resourcetype")
                 .is_some_and(|t| child(t, DAV, "collection").is_some());
-            if collection || url.ends_with('/') || ensure_slash(&url) == ensure_slash(book) {
+            if collection
+                || url.ends_with('/')
+                || same_collection(&url, book)
+                || same_collection(&url, &answer.url)
+                || !on_server(&origin, &url)
+            {
                 continue;
             }
             out.push((url, text_of(prop, DAV, "getetag").unwrap_or_default()));
+            if out.len() > MAX_ENTRIES {
+                return Err(CardDavError::Protocol(format!(
+                    "{book} lists more than {MAX_ENTRIES} cards"
+                )));
+            }
         }
         Ok(out)
     }
 
     /// The cards at these addresses: one multiget, or one GET each when
-    /// the server has no multiget. A card the server no longer has is
-    /// left out.
-    async fn fetch(&self, book: &str, wanted: &[(String, String)]) -> Result<Vec<RemoteCard>> {
+    /// the server has no multiget. Every card asked for comes back or is
+    /// said to be gone; otherwise this fails, and the sync with it, so
+    /// its state is not kept and the next sync asks again.
+    async fn fetch(&self, book: &str, wanted: &[(String, String)]) -> Result<Fetched> {
+        let path =
+            |url: &str| Url::parse(url).map_or_else(|_| url.to_owned(), |u| u.path().to_owned());
         let hrefs: String = wanted
             .iter()
-            .map(|(url, _)| {
-                let path = Url::parse(url).map_or_else(|_| url.clone(), |u| u.path().to_owned());
-                format!("<d:href>{}</d:href>", escape(&path))
-            })
+            .map(|(url, _)| format!("<d:href>{}</d:href>", escape(&path(url))))
             .collect();
         let body = format!(
             r#"<c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><c:address-data/></d:prop>{hrefs}</c:addressbook-multiget>"#
         );
         let answer = self.dav.send("REPORT", book, Some("1"), &body).await?;
-        if answer.status != StatusCode::MULTI_STATUS {
-            return self.fetch_each(wanted).await;
+        match answer.status {
+            StatusCode::MULTI_STATUS => {}
+            // No multiget here.
+            StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => {
+                return self.fetch_each(wanted).await
+            }
+            s => {
+                return Err(CardDavError::Status {
+                    url: answer.url,
+                    status: s.as_u16(),
+                })
+            }
         }
-        let listed: HashMap<&str, &str> = wanted
-            .iter()
-            .map(|(h, e)| (h.as_str(), e.as_str()))
-            .collect();
+        // By path: the server may answer with paths or full addresses.
+        let by_path: HashMap<String, &(String, String)> =
+            wanted.iter().map(|w| (path(&w.0), w)).collect();
         let doc = parse(&answer.body)?;
-        let mut out = Vec::new();
+        let mut out = Fetched::default();
+        let mut answered: HashSet<&str> = HashSet::new();
         for response in children(doc.root_element(), DAV, "response") {
             let Some(href) = child(response, DAV, "href").and_then(|h| h.text()) else {
                 continue;
             };
-            let url = join(&answer.url, href.trim());
+            // Only what was asked for, under the address it was asked as.
+            let Some((url, listed)) = by_path.get(&path(&join(&answer.url, href.trim()))) else {
+                continue;
+            };
+            if answered.contains(url.as_str()) {
+                continue;
+            }
+            match status_code(response) {
+                Some(404 | 410) => {
+                    answered.insert(url.as_str());
+                    out.gone.push(url.clone());
+                    continue;
+                }
+                Some(s) if !(200..300).contains(&s) => continue,
+                _ => {}
+            }
             let Some(prop) = ok_prop(response) else {
                 continue;
             };
@@ -611,16 +880,22 @@ impl CardDav {
                 continue;
             };
             let text = data.text().unwrap_or_default();
-            let etag = text_of(prop, DAV, "getetag")
-                .or_else(|| listed.get(url.as_str()).map(|e| e.to_string()))
-                .unwrap_or_default();
-            out.push(remote_card(url, etag, text));
+            let etag = text_of(prop, DAV, "getetag").unwrap_or_else(|| listed.clone());
+            answered.insert(url.as_str());
+            out.cards.push(remote_card(url.clone(), etag, text));
+        }
+        let missing = wanted.len() - answered.len();
+        if missing > 0 {
+            return Err(CardDavError::Protocol(format!(
+                "{book} did not give {missing} of the {} cards asked for",
+                wanted.len()
+            )));
         }
         Ok(out)
     }
 
-    async fn fetch_each(&self, wanted: &[(String, String)]) -> Result<Vec<RemoteCard>> {
-        let mut out = Vec::new();
+    async fn fetch_each(&self, wanted: &[(String, String)]) -> Result<Fetched> {
+        let mut out = Fetched::default();
         for (url, listed) in wanted {
             let Answer {
                 status, etag, body, ..
@@ -628,9 +903,9 @@ impl CardDav {
             match status {
                 StatusCode::OK => {
                     let etag = etag.unwrap_or_else(|| listed.clone());
-                    out.push(remote_card(url.clone(), etag, &body));
+                    out.cards.push(remote_card(url.clone(), etag, &body));
                 }
-                StatusCode::NOT_FOUND | StatusCode::GONE => {}
+                StatusCode::NOT_FOUND | StatusCode::GONE => out.gone.push(url.clone()),
                 StatusCode::FORBIDDEN => return Err(CardDavError::WrongPassword),
                 s => {
                     return Err(CardDavError::Status {
@@ -1158,6 +1433,455 @@ mod tests {
         assert_eq!(
             remote_card("h".into(), "e".into(), &big).card,
             Card::default()
+        );
+    }
+
+    /// A second server on another origin (localhost, not 127.0.0.1).
+    async fn elsewhere(routes: Vec<(&'static str, String, u16, String)>) -> (String, Seen) {
+        let (base, seen) = server(routes).await;
+        (base.replace("127.0.0.1", "localhost"), seen)
+    }
+
+    #[test]
+    fn discovery_tries_the_providers_and_the_mail_server_first_and_keeps_dns_inside() {
+        let srv = HashMap::from([(
+            "example.com".to_owned(),
+            vec![
+                "https://carddav.fastmail.com/".to_owned(),
+                "https://dav.example.com:8443/card/".to_owned(),
+                "https://evil.example.net/".to_owned(),
+                "https://example.com.evil.example/".to_owned(),
+            ],
+        )]);
+        let start = |url: &str, sure| Start {
+            url: url.into(),
+            sure,
+        };
+        // A custom domain at Fastmail: Fastmail first, with its password;
+        // the domain's own web server after; DNS only inside the domains.
+        let p = plan("alex@example.com", Some("imap.fastmail.com"), &srv);
+        assert_eq!(
+            p.starts,
+            [
+                start("https://carddav.fastmail.com/", true),
+                start("https://example.com/.well-known/carddav", false),
+                start("https://dav.example.com:8443/card/", false),
+            ]
+        );
+        assert_eq!(p.domains, ["example.com", "fastmail.com"]);
+        // A mail server of its own: it and its domain before the email's.
+        let p = plan(
+            "alex@example.com",
+            Some("mail.example.net"),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            p.starts,
+            [
+                start("https://mail.example.net/.well-known/carddav", false),
+                start("https://example.net/.well-known/carddav", false),
+                start("https://example.com/.well-known/carddav", false),
+            ]
+        );
+        let p = plan("alex@gmail.com", Some("imap.gmail.com"), &HashMap::new());
+        assert_eq!(
+            p.starts,
+            [start(
+                "https://www.googleapis.com/.well-known/carddav",
+                true
+            )]
+        );
+        assert_eq!(p.domains, ["gmail.com", "www.googleapis.com"]);
+        // A typed address alone, trusted by its origin only.
+        let p = plan(
+            " https://dav.example.org/b/ ",
+            Some("imap.example.com"),
+            &srv,
+        );
+        assert_eq!(p.starts, [start("https://dav.example.org/b/", true)]);
+        assert!(p.domains.is_empty());
+        assert_eq!(plan("", None, &srv), Plan::default());
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_where_discovery_only_guessed_does_not_stop_it() {
+        let book = multistatus(&ok(
+            "/books/c/",
+            "<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype>",
+        ));
+        let (base, seen) = server(vec![
+            ("PROPFIND", "/guess/".into(), 401, String::new()),
+            ("PROPFIND", "/books/c/".into(), 207, book),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        dav.dav.trust_origin(&base);
+        let start = |path: &str, sure| Start {
+            url: format!("{base}{path}"),
+            sure,
+        };
+        let found = dav
+            .discover_among("a", &[start("/guess/", false), start("/books/c/", false)])
+            .await
+            .unwrap();
+        assert_eq!(found.books.len(), 1);
+        // Refused everywhere it guessed: the password is what's wrong.
+        assert!(matches!(
+            dav.discover_among("a", &[start("/guess/", false), start("/none/", false)])
+                .await,
+            Err(CardDavError::WrongPassword)
+        ));
+        // Refused where it is sure: it stops there.
+        let before = bodies(&seen).len();
+        assert!(matches!(
+            dav.discover_among("a", &[start("/guess/", true), start("/books/c/", false)])
+                .await,
+            Err(CardDavError::WrongPassword)
+        ));
+        assert_eq!(bodies(&seen).len(), before + 1);
+    }
+
+    #[tokio::test]
+    async fn discovery_follows_neither_hrefs_nor_redirects_to_another_server_with_the_sign_in() {
+        let (other, other_seen) = elsewhere(vec![
+            (
+                "PROPFIND",
+                "/dav/".into(),
+                207,
+                multistatus(&ok(
+                    "/dav/",
+                    "<d:current-user-principal><d:href>/principals/alex/</d:href></d:current-user-principal>",
+                )),
+            ),
+            ("PROPFIND", "/principals/alex/".into(), 207, String::new()),
+        ])
+        .await;
+        let (base, _) = server(vec![
+            (
+                "PROPFIND",
+                "/start/".into(),
+                207,
+                multistatus(&ok(
+                    "/start/",
+                    &format!("<d:current-user-principal><d:href>{other}/principals/alex/</d:href></d:current-user-principal>"),
+                )),
+            ),
+            (
+                "PROPFIND",
+                "/.well-known/carddav".into(),
+                301,
+                format!("{other}/dav/"),
+            ),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        // An href to another server: never asked.
+        let err = dav
+            .discover(&format!("{base}/start/"), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CardDavError::Protocol(m) if m.contains("not on a server trusted")),
+            "{err:?}"
+        );
+        assert!(other_seen.lock().unwrap().is_empty());
+        // A redirect there: followed without the sign-in, and the
+        // principal it names there is not asked for at all.
+        let err = dav
+            .discover(&format!("{base}/.well-known/carddav"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::Protocol(_)), "{err:?}");
+        let asked = other_seen.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with("PROPFIND /dav/"));
+        assert!(!asked[0].to_ascii_lowercase().contains("authorization:"));
+    }
+
+    #[tokio::test]
+    async fn cards_on_another_server_are_never_fetched() {
+        let (other, other_seen) = elsewhere(vec![(
+            "GET",
+            "/x.vcf".into(),
+            200,
+            card("x", "X", "x@example.com"),
+        )])
+        .await;
+        let all = multistatus(&format!(
+            "{}{}{}<d:sync-token>t1</d:sync-token>",
+            ok("/b/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+            ok(&format!("{other}/x.vcf"), "<d:getetag>\"x\"</d:getetag>"),
+            ok("http://example.com/y.vcf", "<d:getetag>\"y\"</d:getetag>"),
+        ));
+        let (base, seen) = server(vec![
+            ("REPORT", "/b/|sync-collection".into(), 207, all),
+            (
+                "REPORT",
+                "/b/|addressbook-multiget".into(),
+                405,
+                String::new(),
+            ),
+            (
+                "GET",
+                "/b/1.vcf".into(),
+                200,
+                card("1", "One", "one@example.com"),
+            ),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let (cards, _, _) = run(
+            &dav,
+            &format!("{base}/b/"),
+            &BookState::default(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].href, format!("{base}/b/1.vcf"));
+        assert!(other_seen.lock().unwrap().is_empty());
+        assert!(bodies(&seen).iter().all(|r| !r.contains("y.vcf")));
+    }
+
+    #[tokio::test]
+    async fn a_sync_cut_short_without_a_new_token_lists_every_etag_instead() {
+        // The second page says it is cut short again, with the same token.
+        let page = multistatus(&format!(
+            "{}<d:response><d:href>/b/</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response><d:sync-token>p1</d:sync-token>",
+            ok("/b/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+        ));
+        let etags = multistatus(
+            &[
+                ok("/b/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+                ok("/b/2.vcf", "<d:getetag>\"b1\"</d:getetag>"),
+            ]
+            .concat(),
+        );
+        let (base, seen) = server(vec![
+            ("REPORT", "/b/|sync-collection".into(), 207, page),
+            ("PROPFIND", "/b/|getctag".into(), 207, multistatus("")),
+            ("PROPFIND", "/b/|getetag".into(), 207, etags),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let known = HashMap::from([
+            (format!("{base}/b/1.vcf"), "\"a1\"".to_owned()),
+            (format!("{base}/b/2.vcf"), "\"b1\"".to_owned()),
+        ]);
+        let (cards, removed, state) =
+            run(&dav, &format!("{base}/b/"), &BookState::default(), &known)
+                .await
+                .unwrap();
+        // 2 was on no page of the sync, yet it is still there.
+        assert!(cards.is_empty() && removed.is_empty(), "{removed:?}");
+        assert_eq!(state, BookState::default());
+        assert_eq!(
+            bodies(&seen)
+                .iter()
+                .filter(|r| r.contains("sync-collection"))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cut_short_sync_is_seen_at_the_address_a_redirect_gave_and_errors_are_kept() {
+        let page1 = multistatus(&format!(
+            "{}<d:response><d:href>/b</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response><d:sync-token>p1</d:sync-token>",
+            ok("/b/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+        ));
+        let page2 = multistatus(&format!(
+            "{}<d:response><d:href>/b/3.vcf</d:href><d:status>HTTP/1.1 500 Internal Server Error</d:status></d:response><d:sync-token>p2</d:sync-token>",
+            ok("/b/2.vcf", "<d:getetag>\"b1\"</d:getetag>"),
+        ));
+        let cards = multistatus(
+            &[
+                data("/b/1.vcf", "\"a1\"", &card("1", "One", "one@example.com")),
+                data("/b/2.vcf", "\"b1\"", &card("2", "Two", "two@example.com")),
+            ]
+            .concat(),
+        );
+        let (base, _) = server(vec![
+            ("REPORT", "/old/".into(), 301, "/b".into()),
+            (
+                "REPORT",
+                "/b|<d:sync-token></d:sync-token>".into(),
+                207,
+                page1,
+            ),
+            ("REPORT", "/b|>p1<".into(), 207, page2),
+            ("REPORT", "/b|addressbook-multiget".into(), 207, cards),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let known = HashMap::from([
+            (format!("{base}/b/3.vcf"), "\"c1\"".to_owned()),
+            (format!("{base}/b/gone.vcf"), "\"x\"".to_owned()),
+        ]);
+        let (cards, removed, state) =
+            run(&dav, &format!("{base}/old/"), &BookState::default(), &known)
+                .await
+                .unwrap();
+        // "/b" is the collection, not a card; 3 errored, so it stays.
+        assert_eq!(cards.len(), 2);
+        assert_eq!(removed, [format!("{base}/b/gone.vcf")]);
+        assert_eq!(state.sync_token.as_deref(), Some("p2"));
+    }
+
+    #[tokio::test]
+    async fn a_card_removed_then_made_again_across_pages_is_kept_and_vice_versa() {
+        let page1 = multistatus(&format!(
+            "{}{}<d:response><d:href>/b/</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response><d:sync-token>p1</d:sync-token>",
+            gone("/b/1.vcf"),
+            ok("/b/2.vcf", "<d:getetag>\"b2\"</d:getetag>"),
+        ));
+        let page2 = multistatus(&format!(
+            "{}{}<d:sync-token>p2</d:sync-token>",
+            ok("/b/1.vcf", "<d:getetag>\"a2\"</d:getetag>"),
+            gone("/b/2.vcf"),
+        ));
+        let cards = multistatus(&data(
+            "/b/1.vcf",
+            "\"a2\"",
+            &card("1", "One again", "one@example.com"),
+        ));
+        let (base, _) = server(vec![
+            ("REPORT", "/b/|>t0<".into(), 207, page1),
+            ("REPORT", "/b/|>p1<".into(), 207, page2),
+            (
+                "REPORT",
+                "/b/|<d:href>/b/1.vcf</d:href></c:addressbook-multiget>".into(),
+                207,
+                cards,
+            ),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let known = HashMap::from([
+            (format!("{base}/b/1.vcf"), "\"a1\"".to_owned()),
+            (format!("{base}/b/2.vcf"), "\"b1\"".to_owned()),
+        ]);
+        let state = BookState {
+            sync_token: Some("t0".into()),
+            ctag: None,
+        };
+        let (cards, removed, _) = run(&dav, &format!("{base}/b/"), &state, &known)
+            .await
+            .unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].card.name, "One again");
+        assert_eq!(removed, [format!("{base}/b/2.vcf")]);
+    }
+
+    #[tokio::test]
+    async fn cards_a_multiget_leaves_out_fail_the_sync_and_gone_ones_are_removed() {
+        let all = multistatus(&format!(
+            "{}{}{}<d:sync-token>t1</d:sync-token>",
+            ok("/b/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+            ok("/b/2.vcf", "<d:getetag>\"b1\"</d:getetag>"),
+            ok("/b/3.vcf", "<d:getetag>\"c2\"</d:getetag>"),
+        ));
+        // 2 left out, 3 gone meanwhile.
+        let partial = multistatus(&format!(
+            "{}{}",
+            data("/b/1.vcf", "\"a1\"", &card("1", "One", "one@example.com")),
+            gone("/b/3.vcf"),
+        ));
+        let (base, _) = server(vec![
+            ("REPORT", "/b/|sync-collection".into(), 207, all.clone()),
+            ("REPORT", "/b/|addressbook-multiget".into(), 207, partial),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let known = HashMap::from([(format!("{base}/b/3.vcf"), "\"c1\"".to_owned())]);
+        let mut done = false;
+        let err = dav
+            .sync(&format!("{base}/b/"), &BookState::default(), &known, |w| {
+                done |= matches!(w, ContactWrite::Done(_));
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, CardDavError::Protocol(m) if m.contains("did not give 1 of the 3")),
+            "{err:?}"
+        );
+        assert!(!done, "the token must not move on");
+        // All accounted for: 3 counts as removed.
+        let whole = multistatus(&format!(
+            "{}{}",
+            data("/b/1.vcf", "\"a1\"", &card("1", "One", "one@example.com")),
+            gone("/b/3.vcf"),
+        ));
+        let two = multistatus(&format!(
+            "{}{}<d:sync-token>t1</d:sync-token>",
+            ok("/b/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+            ok("/b/3.vcf", "<d:getetag>\"c2\"</d:getetag>"),
+        ));
+        let (base, _) = server(vec![
+            ("REPORT", "/b/|sync-collection".into(), 207, two),
+            ("REPORT", "/b/|addressbook-multiget".into(), 207, whole),
+        ])
+        .await;
+        let known = HashMap::from([(format!("{base}/b/3.vcf"), "\"c1\"".to_owned())]);
+        let (cards, removed, state) =
+            run(&dav, &format!("{base}/b/"), &BookState::default(), &known)
+                .await
+                .unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(removed, [format!("{base}/b/3.vcf")]);
+        assert_eq!(state.sync_token.as_deref(), Some("t1"));
+        // A multiget refused for another reason is not replaced by GETs.
+        let (base, seen) = server(vec![
+            ("REPORT", "/b/|sync-collection".into(), 207, all),
+            (
+                "REPORT",
+                "/b/|addressbook-multiget".into(),
+                503,
+                String::new(),
+            ),
+        ])
+        .await;
+        let err = run(
+            &dav,
+            &format!("{base}/b/"),
+            &BookState::default(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, CardDavError::Status { status: 503, .. }),
+            "{err:?}"
+        );
+        assert!(bodies(&seen).iter().all(|r| !r.starts_with("GET ")));
+    }
+
+    #[tokio::test]
+    async fn a_listing_too_long_is_refused() {
+        let many: String = (0..=MAX_ENTRIES)
+            .map(|i| ok(&format!("/b/{i}.vcf"), "<d:getetag>\"e\"</d:getetag>"))
+            .collect();
+        let (base, _) = server(vec![(
+            "REPORT",
+            "/b/|sync-collection".into(),
+            207,
+            multistatus(&format!("{many}<d:sync-token>t</d:sync-token>")),
+        )])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let err = run(
+            &dav,
+            &format!("{base}/b/"),
+            &BookState::default(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, CardDavError::Protocol(m) if m.contains("more than")),
+            "{err:?}"
         );
     }
 }

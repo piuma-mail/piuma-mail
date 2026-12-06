@@ -44,6 +44,9 @@ impl From<DavError> for CalendarError {
             DavError::Connect { url, detail } => Self::Connect { url, detail },
             DavError::Certificate(r) => Self::Certificate(r),
             DavError::Protocol(m) => Self::Protocol(m),
+            DavError::Untrusted(url) => {
+                Self::Protocol(format!("{url} is not on a server trusted with the sign-in"))
+            }
         }
     }
 }
@@ -99,6 +102,31 @@ pub fn starts(address: &str) -> Vec<String> {
     }
 }
 
+/// The domains whose servers may get the sign-in while looking for an
+/// address's calendars: the email's domain and, for a known provider, its
+/// own (iCloud keeps calendars on `pNN-caldav.icloud.com`). A URL typed
+/// by the person is trusted by its origin alone.
+fn trusted_domains(address: &str) -> Vec<String> {
+    let address = address.trim();
+    if address.contains("://") {
+        return Vec::new();
+    }
+    let domain = address
+        .rsplit_once('@')
+        .map_or(address, |(_, d)| d)
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let provider = match domain.as_str() {
+        "icloud.com" | "me.com" | "mac.com" => Some("icloud.com"),
+        "fastmail.com" | "fastmail.fm" | "messagingengine.com" => Some("fastmail.com"),
+        _ => None,
+    };
+    std::iter::once(domain.clone())
+        .chain(provider.map(str::to_owned))
+        .filter(|d| !d.is_empty())
+        .collect()
+}
+
 /// True when an email address belongs to a provider known to give a
 /// calendar with the same password.
 pub fn offers_calendar(email: &str) -> bool {
@@ -130,9 +158,19 @@ impl CalDav {
     }
 
     /// Finds the calendars of an address: an email address or a server.
+    /// Only the servers of [`starts`], those on the address's domain and a
+    /// known provider's get the password: hrefs and redirects elsewhere
+    /// are not followed with it.
     pub async fn discover(&self, address: &str) -> Result<Found> {
         let mut last = CalendarError::NotFound(address.trim().to_owned());
-        for start in starts(address) {
+        for domain in trusted_domains(address) {
+            self.dav.trust_domain(&domain);
+        }
+        let starts = starts(address);
+        for start in &starts {
+            self.dav.trust_origin(start);
+        }
+        for start in starts {
             match self.discover_from(&start).await {
                 Ok(found) => return Ok(found),
                 Err(CalendarError::WrongPassword) => return Err(CalendarError::WrongPassword),
@@ -168,12 +206,18 @@ impl CalDav {
             home = href_in(&parse(&body)?, CALDAV, "calendar-home-set").map(|h| join(&at, &h));
         }
         let home = home.ok_or_else(|| CalendarError::NotFound(start.to_owned()))?;
-        let calendars = self.calendars(&home).await?;
+        let calendars = self.calendars_at(&home).await?;
         Ok(Found { home, calendars })
     }
 
-    /// The calendars in a calendar home, those that hold events.
+    /// The calendars in a calendar home, those that hold events. `home`
+    /// is trusted as the caller's: one found by [`Self::discover`].
     pub async fn calendars(&self, home: &str) -> Result<Vec<RemoteCalendar>> {
+        self.dav.trust_origin(home);
+        self.calendars_at(home).await
+    }
+
+    async fn calendars_at(&self, home: &str) -> Result<Vec<RemoteCalendar>> {
         let (at, body) = self
             .dav(
                 "PROPFIND",
@@ -217,6 +261,10 @@ impl CalDav {
                 .and_then(|c| c.text())
                 .and_then(colour);
             let url = join(&at, href.trim());
+            // A calendar on a server not trusted could never be read.
+            if !self.dav.allows(&url) {
+                continue;
+            }
             let name = child(prop, DAV, "displayname")
                 .and_then(|n| n.text())
                 .map(str::trim)
@@ -236,6 +284,7 @@ impl CalDav {
     /// The events of a calendar between two times (Unix seconds), with
     /// repeating ones expanded by the server.
     pub async fn events(&self, calendar: &str, from: i64, to: i64) -> Result<Vec<Invite>> {
+        self.dav.trust_origin(calendar);
         let (from, to) = (utc(from), utc(to));
         let query = format!(
             r#"<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data><c:expand start="{from}" end="{to}"/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{from}" end="{to}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#
@@ -254,6 +303,7 @@ impl CalDav {
 
     /// Puts an event in a calendar, unless one with its UID is there.
     pub async fn add(&self, calendar: &str, uid: &str, ics: &str) -> Result<()> {
+        self.dav.trust_origin(calendar);
         let name: String = uid
             .chars()
             .map(|c| {
@@ -267,7 +317,7 @@ impl CalDav {
         let url = join(&ensure_slash(calendar), &format!("{name}.ics"));
         let response = self
             .dav
-            .sign(self.dav.http().put(&url))
+            .sign(&url, self.dav.http().put(&url))?
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "text/calendar; charset=utf-8",
@@ -423,6 +473,7 @@ mod tests {
         ])
         .await;
         let dav = CalDav::new("user", "password").unwrap();
+        dav.dav.trust_origin(&base);
         let result = dav
             .dav("PROPFIND", &format!("{base}/start"), "1", "body")
             .await;
@@ -462,6 +513,7 @@ mod tests {
             )])
             .await;
             let dav = CalDav::new("user", "password").unwrap();
+            dav.dav.trust_origin(&base);
             let result = dav
                 .dav("REPORT", &format!("{base}/start"), "1", "body")
                 .await;
@@ -514,6 +566,7 @@ mod tests {
             requests
         });
         let dav = CalDav::new("user", "password").unwrap();
+        dav.dav.trust_origin(&base);
         let result = dav
             .dav("PROPFIND", &format!("{base}/start"), "0", "")
             .await
@@ -602,6 +655,29 @@ END:VCALENDAR
             .iter()
             .any(|r| r.contains("<c:expand start=\"20261024T000000Z\"")));
         assert!(seen.last().unwrap().contains("if-none-match: *"));
+    }
+
+    #[tokio::test]
+    async fn discovery_never_signs_in_to_a_server_an_answer_points_to() {
+        let (other, other_seen) =
+            server(vec![("PROPFIND", "/principals/teo/", 207, String::new())]).await;
+        let other = other.replace("127.0.0.1", "localhost");
+        let principal = format!(
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>{other}/principals/teo/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+        );
+        let (base, _) = server(vec![("PROPFIND", "/dav/", 207, principal)]).await;
+        let dav = CalDav::new("teo", "secret").unwrap();
+        let err = dav.discover(&format!("{base}/dav/")).await.unwrap_err();
+        assert!(
+            matches!(&err, CalendarError::Protocol(m) if m.contains("not on a server trusted")),
+            "{err:?}"
+        );
+        assert!(other_seen.lock().unwrap().is_empty());
+        assert_eq!(
+            trusted_domains("Teo@me.com"),
+            ["me.com".to_owned(), "icloud.com".to_owned()]
+        );
+        assert!(trusted_domains("https://cloud.example.com/").is_empty());
     }
 
     #[tokio::test]

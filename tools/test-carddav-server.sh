@@ -15,9 +15,24 @@ set -eu
 PORT="${PORT:-35232}"
 DIR="$(mktemp -d)"
 PID=""
-# "|| true": with set -e a failed kill (the server already gone) would
-# end the trap before the folder is removed.
-trap 'if [ -n "$PID" ]; then kill "$PID" 2>/dev/null || true; fi; rm -rf "$DIR"' EXIT INT TERM
+# Stops the server (and waits for it, so it no longer writes in $DIR),
+# removes the folder, then exits. Every step tolerates failure ("|| true":
+# with set -e a kill of a server already gone would end it early), and
+# the EXIT trap is disarmed first so it runs once. Ctrl+C and TERM exit
+# here too, instead of going back to the "wait" below.
+cleanup() {
+  status=$?
+  trap - EXIT INT TERM
+  if [ -n "$PID" ]; then
+    kill "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+  fi
+  rm -rf "$DIR"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [ -z "${RADICALE:-}" ]; then
   python3 -m venv "$DIR/venv"
   "$DIR/venv/bin/pip" install --quiet --disable-pip-version-check "radicale==3.5.10"

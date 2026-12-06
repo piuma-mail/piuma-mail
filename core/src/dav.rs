@@ -1,8 +1,19 @@
 //! WebDAV, as CalDAV (`calendar.rs`) and CardDAV (`carddav.rs`) speak it:
 //! requests that follow redirects by hand, keeping the method and never
-//! carrying the sign-in to another origin, with the certificates of the
-//! mail account trusted; and the few XML helpers both read answers with.
+//! carrying the sign-in outside the servers trusted for it, with the
+//! certificates of the mail account trusted; and the few XML helpers both
+//! read answers with.
+//!
+//! Which servers may get the sign-in is decided here, once for every
+//! request: an address the caller confirmed (its origin), or an https
+//! address on a domain the caller named (the account's email or mail
+//! server domain, a known provider's). Addresses a server hands back (a
+//! redirect, an href in its XML) are only followed within that set: a
+//! request elsewhere is refused before it is made, and a redirect
+//! elsewhere is followed without the sign-in, which never comes back in
+//! that chain.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use reqwest::{Method, StatusCode};
@@ -61,9 +72,64 @@ pub enum DavError {
     Certificate(Box<crate::tls::Refused>),
     #[error("unexpected answer: {0}")]
     Protocol(String),
+    /// An address outside the servers trusted with the sign-in: no
+    /// request was made.
+    #[error("{0} is not on a server trusted with the sign-in")]
+    Untrusted(String),
 }
 
 pub type Result<T> = std::result::Result<T, DavError>;
+
+/// The servers trusted with the sign-in.
+#[derive(Debug, Default, Clone)]
+pub struct Trusted {
+    /// Exact origins (scheme, host, port), as the caller confirmed them.
+    origins: Vec<url::Origin>,
+    /// Domains, lowercase: an https address on one of them or a
+    /// subdomain, on any port.
+    domains: Vec<String>,
+}
+
+impl Trusted {
+    pub fn add_origin(&mut self, url: &str) {
+        if let Ok(u) = Url::parse(url) {
+            let origin = u.origin();
+            if origin.is_tuple() && !self.origins.contains(&origin) {
+                self.origins.push(origin);
+            }
+        }
+    }
+
+    pub fn add_domain(&mut self, domain: &str) {
+        let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        // A bare top-level domain ("com") would trust half the web.
+        if domain.contains('.') && !self.domains.contains(&domain) {
+            self.domains.push(domain);
+        }
+    }
+
+    pub fn allows(&self, url: &Url) -> bool {
+        if self.origins.contains(&url.origin()) {
+            return true;
+        }
+        url.scheme() == "https"
+            && matches!(url.host(), Some(url::Host::Domain(_)))
+            && url
+                .host_str()
+                .is_some_and(|host| self.domains.iter().any(|d| within(host, d)))
+    }
+}
+
+/// Whether `host` is `domain` or one of its subdomains.
+pub fn within(host: &str, domain: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    !domain.is_empty()
+        && (host == domain
+            || host
+                .strip_suffix(&domain)
+                .is_some_and(|rest| rest.ends_with('.')))
+}
 
 /// A server's final answer, after redirects.
 #[derive(Debug)]
@@ -80,6 +146,8 @@ pub struct Dav {
     http: reqwest::Client,
     authorization: String,
     refused: crate::tls::Refusals,
+    /// Where requests (and the sign-in) may go; nowhere at first.
+    trusted: Mutex<Trusted>,
 }
 
 impl Dav {
@@ -97,7 +165,31 @@ impl Dav {
             http,
             refused,
             authorization: auth.header(),
+            trusted: Mutex::new(Trusted::default()),
         })
+    }
+
+    /// Trusts the origin of an address the caller confirmed (typed by
+    /// the person, kept from an earlier discovery).
+    pub fn trust_origin(&self, url: &str) {
+        self.trusted.lock().expect("not poisoned").add_origin(url);
+    }
+
+    /// Trusts https addresses on a domain and its subdomains.
+    pub fn trust_domain(&self, domain: &str) {
+        self.trusted
+            .lock()
+            .expect("not poisoned")
+            .add_domain(domain);
+    }
+
+    /// Whether a request to this address may be made, signed in.
+    pub fn allows(&self, url: &str) -> bool {
+        Url::parse(url).is_ok_and(|u| self.allows_url(&u))
+    }
+
+    fn allows_url(&self, url: &Url) -> bool {
+        self.trusted.lock().expect("not poisoned").allows(url)
     }
 
     #[cfg(test)]
@@ -118,14 +210,24 @@ impl Dav {
         &self.http
     }
 
-    /// Adds the sign-in to a request.
-    pub fn sign(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        request.header(reqwest::header::AUTHORIZATION, &self.authorization)
+    /// Adds the sign-in to a request to `url`, refused when `url` is
+    /// not trusted with it.
+    pub fn sign(
+        &self,
+        url: &str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder> {
+        if !self.allows(url) {
+            return Err(DavError::Untrusted(url.to_owned()));
+        }
+        Ok(request.header(reqwest::header::AUTHORIZATION, &self.authorization))
     }
 
     /// A WebDAV request, following redirects with the same method. A
     /// refused sign-in (401) is an error; every other final answer is
-    /// given back with its status, for the caller to judge.
+    /// given back with its status, for the caller to judge. An address
+    /// not trusted is refused before any request; a redirect out of the
+    /// trusted servers is followed without the sign-in from there on.
     pub async fn send(
         &self,
         method: &str,
@@ -135,9 +237,10 @@ impl Dav {
     ) -> Result<Answer> {
         let method =
             Method::from_bytes(method.as_bytes()).map_err(|e| DavError::Protocol(e.to_string()))?;
-        let origin = Url::parse(url)
-            .map_err(|e| DavError::Protocol(e.to_string()))?
-            .origin();
+        let first = Url::parse(url).map_err(|e| DavError::Protocol(e.to_string()))?;
+        if !self.allows_url(&first) {
+            return Err(DavError::Untrusted(url.to_owned()));
+        }
         let mut send_authorization = true;
         let mut url = url.to_owned();
         for _ in 0..6 {
@@ -154,7 +257,7 @@ impl Dav {
                     .body(body.to_owned());
             }
             if send_authorization {
-                request = self.sign(request);
+                request = request.header(reqwest::header::AUTHORIZATION, &self.authorization);
             }
             let mut response = request.send().await.map_err(|e| self.failed(&url, e))?;
             let status = response.status();
@@ -170,9 +273,10 @@ impl Dav {
                     .url()
                     .join(next)
                     .map_err(|e| DavError::Protocol(e.to_string()))?;
-                // Never forward credentials across a change of scheme,
-                // host or port, or restore them later in the chain.
-                send_authorization &= next.origin() == origin;
+                // Never forward credentials out of the trusted servers
+                // (a change of scheme, host or port to one not trusted),
+                // or restore them later in the chain.
+                send_authorization &= self.allows_url(&next);
                 url = next.into();
                 continue;
             }
@@ -399,10 +503,86 @@ mod tests {
         let (base, _) =
             test_server::server(vec![("GET", "/big".into(), 200, "x".repeat(MAX_BODY + 1))]).await;
         let dav = Dav::new(&Auth::Bearer("t".into()), &[]).unwrap();
+        dav.trust_origin(&base);
         let err = dav
             .send("GET", &format!("{base}/big"), None, "")
             .await
             .unwrap_err();
         assert!(matches!(err, DavError::Protocol(m) if m.contains("larger than")));
+    }
+
+    #[test]
+    fn trust_is_by_origin_or_by_domain_over_https() {
+        let mut t = Trusted::default();
+        t.add_origin("https://dav.example.com/books/");
+        t.add_domain("Example.org.");
+        t.add_domain("com");
+        let ok = |u: &str| t.allows(&Url::parse(u).unwrap());
+        assert!(ok("https://dav.example.com/other/1.vcf"));
+        assert!(!ok("http://dav.example.com/books/"), "another scheme");
+        assert!(!ok("https://dav.example.com:8443/books/"), "another port");
+        assert!(!ok("https://example.com/"), "the parent of an origin");
+        assert!(ok("https://example.org/.well-known/carddav"));
+        assert!(ok("https://p42.dav.example.org:8443/x"));
+        assert!(!ok("http://dav.example.org/"), "a domain only over https");
+        assert!(!ok("https://badexample.org/"), "not a subdomain");
+        assert!(!ok("https://example.org.evil.example/"));
+        assert!(
+            !ok("https://attacker.com/"),
+            "a bare top-level domain is never trusted"
+        );
+        assert!(within("a.b.example.org", "example.org"));
+        assert!(!within("example.org", ""));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_to_a_server_not_trusted() {
+        let (base, seen) = test_server::server(vec![("GET", "/x".into(), 200, "x".into())]).await;
+        let dav = Dav::new(&Auth::Bearer("t".into()), &[]).unwrap();
+        let err = dav
+            .send("GET", &format!("{base}/x"), None, "")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DavError::Untrusted(_)), "{err:?}");
+        assert!(dav
+            .sign(&format!("{base}/x"), dav.http().get(format!("{base}/x")))
+            .is_err());
+        assert!(seen.lock().unwrap().is_empty());
+        dav.trust_origin(&base);
+        assert_eq!(
+            dav.send("GET", &format!("{base}/x"), None, "")
+                .await
+                .unwrap()
+                .body,
+            "x"
+        );
+        assert!(seen.lock().unwrap()[0].contains("authorization: Bearer t"));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_out_of_the_trusted_servers_goes_on_without_the_sign_in() {
+        let (other, other_seen) =
+            test_server::server(vec![("GET", "/card".into(), 200, "card".into())]).await;
+        let other = other.replace("127.0.0.1", "localhost");
+        let (base, seen) =
+            test_server::server(vec![("GET", "/start".into(), 301, format!("{other}/card"))]).await;
+        let dav = Dav::new(&Auth::Bearer("t".into()), &[]).unwrap();
+        dav.trust_origin(&base);
+        let answer = dav
+            .send("GET", &format!("{base}/start"), None, "")
+            .await
+            .unwrap();
+        assert_eq!(answer.url, format!("{other}/card"));
+        assert!(seen.lock().unwrap()[0].contains("authorization: Bearer t"));
+        assert!(!other_seen.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains("authorization:"));
+        // And a later request there, as an href in that answer would
+        // make, is refused.
+        assert!(matches!(
+            dav.send("GET", &answer.url, None, "").await,
+            Err(DavError::Untrusted(_))
+        ));
+        assert_eq!(other_seen.lock().unwrap().len(), 1);
     }
 }

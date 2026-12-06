@@ -61,7 +61,12 @@ Server answers are parsed with limits; a server cannot make the engine read or w
 folder. Autoconfig answers only fill in a form the user confirms.
 
 Address books (CardDAV, `core/src/carddav.rs`) are read from the user's own server, read only, with
-the account's credentials sent only over https and never across a redirect to another origin. Cards
+the account's credentials sent only over https and only to servers trusted for them (`core/src/dav.rs`):
+the address the user typed, a known provider's, or one on the email's or the mail server's domain.
+DNS SRV answers (unauthenticated) count only inside those domains, and a redirect or an href from a
+server that points elsewhere is never followed with the credentials; a card is read only from its
+address book's own server. A sync listing that is cut short never counts as complete, and a
+multiget that leaves cards out fails the sync before its token moves on. Cards
 are untrusted input, read by a small parser of our own (`core/src/vcard.rs`): a WebDAV answer is
 capped at 64 MiB, a card at 1 MiB and its photo at 256 KiB, the photo is decoded within the image
 limits and kept as a 96-pixel thumbnail, and a photo given as a link is never fetched, so a card

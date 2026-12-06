@@ -8,6 +8,8 @@
 //! [`MAX_CARD`] is not read, a photo larger than [`MAX_PHOTO`] is
 //! dropped, and a photo given as a link is never fetched.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::contacts::{Card, CardEmail, MAX_CARD, MAX_PHOTO};
 
 /// One content line, unfolded: `group.NAME;PARAM=value:VALUE`.
@@ -101,12 +103,17 @@ pub fn parse(text: &str) -> Option<Card> {
     let mut formatted = String::new();
     let mut structured = String::new();
     let mut nickname = String::new();
-    // Labels Apple keeps beside an address, by its group ("item1").
-    let labels: Vec<(&str, String)> = lines
-        .iter()
-        .filter(|l| l.name == "X-ABLABEL")
-        .filter_map(|l| Some((l.group.as_deref()?, label(&l.text()))))
-        .collect();
+    // Labels Apple keeps beside an address, by its group ("item1",
+    // lowercase), the first of each.
+    let mut labels: HashMap<String, String> = HashMap::new();
+    for l in lines.iter().filter(|l| l.name == "X-ABLABEL") {
+        if let Some(group) = l.group.as_deref() {
+            labels
+                .entry(group.to_ascii_lowercase())
+                .or_insert_with(|| label(&l.text()));
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
     for l in &lines {
         match l.name.as_str() {
             "UID" => card.uid = Some(l.text()).filter(|u| !u.is_empty()),
@@ -137,7 +144,7 @@ pub fn parse(text: &str) -> Option<Card> {
                 let Some(email) = address(&l.text()) else {
                     continue;
                 };
-                if card.emails.iter().any(|e| e.email == email) {
+                if !seen.insert(email.clone()) {
                     continue;
                 }
                 let types = l.types();
@@ -146,8 +153,8 @@ pub fn parse(text: &str) -> Option<Card> {
                 let from_group = l
                     .group
                     .as_deref()
-                    .and_then(|g| labels.iter().find(|(lg, _)| lg.eq_ignore_ascii_case(g)))
-                    .map(|(_, label)| label.clone());
+                    .and_then(|g| labels.get(&g.to_ascii_lowercase()))
+                    .cloned();
                 let label = from_group.unwrap_or_else(|| {
                     types
                         .iter()
@@ -175,14 +182,17 @@ pub fn parse(text: &str) -> Option<Card> {
 /// The lines of a vCard, unfolded: a line that starts with a space or a
 /// tab goes on the one before, and so does the line after a
 /// quoted-printable value that ends in "=" (vCard 2.1's soft breaks).
+/// Linear in the size of the card, however many pieces a line is in.
 fn unfold(text: &str) -> Vec<Line> {
-    let mut logical: Vec<String> = Vec::new();
+    // Each logical line, and whether its value is quoted-printable
+    // (known from its first physical line, which holds its name).
+    let mut logical: Vec<(String, bool)> = Vec::new();
     for raw in text.split('\n') {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
-        if let Some(last) = logical.last_mut() {
+        if let Some((last, qp)) = logical.last_mut() {
             // First: a soft break keeps the next line whole, even when it
             // starts with a space.
-            if last.ends_with('=') && soft_break(last) {
+            if *qp && last.ends_with('=') {
                 last.push_str("\r\n");
                 last.push_str(raw);
                 continue;
@@ -193,13 +203,14 @@ fn unfold(text: &str) -> Vec<Line> {
             }
         }
         if !raw.trim().is_empty() {
-            logical.push(raw.to_owned());
+            logical.push((raw.to_owned(), soft_break(raw)));
         }
     }
-    logical.iter().filter_map(|l| line(l)).collect()
+    logical.iter().filter_map(|(l, _)| line(l)).collect()
 }
 
-/// Whether a line's value is quoted-printable, so a final "=" carries on.
+/// Whether a line's value is quoted-printable, so a final "=" carries on:
+/// read once, from the line's first piece.
 fn soft_break(line: &str) -> bool {
     let head = &line[..colon(line).unwrap_or(line.len())];
     head.to_ascii_uppercase().contains("QUOTED-PRINTABLE")
@@ -549,5 +560,53 @@ item1.EMAIL;TYPE=\"a,b\":x@example.com\r\nitem1.X-ABLabel:_$!<\r\nPHOTO;ENCODING
         ] {
             let _ = parse(junk);
         }
+    }
+
+    /// Cards built to be as slow as they can within [`MAX_CARD`]: each
+    /// must be read in well under the time a quadratic reader would take.
+    #[test]
+    fn hostile_cards_are_read_in_linear_time() {
+        let started = std::time::Instant::now();
+        // One quoted-printable line in hundreds of thousands of pieces.
+        let mut qp = String::from("BEGIN:VCARD\r\nNOTE;ENCODING=QUOTED-PRINTABLE:");
+        while qp.len() < MAX_CARD - 100 {
+            qp.push_str("a=\r\n");
+        }
+        qp.push_str("b\r\nFN:Long\r\nEND:VCARD\r\n");
+        assert_eq!(parse(&qp).unwrap().name, "Long");
+        // One line folded as finely as it can be.
+        let mut folded = String::from("BEGIN:VCARD\nFN:x");
+        while folded.len() < MAX_CARD - 100 {
+            folded.push_str("\n y");
+        }
+        folded.push_str("\nEND:VCARD\n");
+        assert!(parse(&folded).unwrap().name.len() > 300_000);
+        // As many addresses and labels as fit, each different.
+        let mut many = String::from("BEGIN:VCARD\nFN:Many\n");
+        let mut i = 0;
+        while many.len() < MAX_CARD - 200 {
+            many.push_str(&format!(
+                "item{i}.EMAIL:a{i}@example.com\nitem{i}.X-ABLabel:L{i}\nEMAIL:a{i}@example.com\n"
+            ));
+            i += 1;
+        }
+        many.push_str("END:VCARD\n");
+        let card = parse(&many).unwrap();
+        assert_eq!(card.emails.len(), i);
+        assert_eq!(card.emails[i - 1].label, format!("L{}", i - 1));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn apple_labels_match_their_group_whatever_its_case() {
+        let card = parse(
+            "BEGIN:VCARD\nFN:X\nITEM1.EMAIL:x@example.com\nitem1.X-ABLabel:First\nitem1.X-ABLabel:Second\nEND:VCARD",
+        )
+        .unwrap();
+        assert_eq!(card.emails[0].label, "First");
     }
 }
