@@ -345,7 +345,8 @@ impl CardDav {
         let plan = crate::dav::plan(&SERVICE, address, mail_host, &srv);
         self.dav.trust(&plan.trusted);
         let mut found = self.discover_among(address, &plan.starts).await?;
-        found.trust = self.dav.trusted().to_text();
+        // The plan's rules, not whatever else this client was told.
+        found.trust = plan.trusted.to_text();
         Ok(found)
     }
 
@@ -875,8 +876,10 @@ impl CardDav {
         Ok(out)
     }
 
-    /// An answer to a sync, refused when a redirect took it to a server
-    /// not trusted: what such a server lists must never remove a card.
+    /// An answer to a sync, refused when it is not on a server trusted:
+    /// what such a server lists must never remove a card. (`Dav::send`
+    /// already refuses an answer a redirect took out of the trusted
+    /// servers; this also holds should the trust change between.)
     fn trusted_answer(&self, answer: Answer) -> Result<Answer> {
         if self.dav.allows(&answer.url) {
             Ok(answer)
@@ -1805,17 +1808,42 @@ mod tests {
             .unwrap_err();
         assert!(matches!(&err, CardDavError::Untrusted(_)), "{err:?}");
         assert!(other_seen.lock().unwrap().is_empty());
-        // A redirect there: followed without the sign-in, and the
-        // principal it names there is not asked for at all.
+        // A redirect there: not followed at all, nor the principal its
+        // answer would name.
         let err = dav
             .discover(&format!("{base}/.well-known/carddav"), None)
             .await
             .unwrap_err();
         assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
-        let asked = other_seen.lock().unwrap().clone();
-        assert_eq!(asked.len(), 1);
-        assert!(asked[0].starts_with("PROPFIND /dav/"));
-        assert!(!asked[0].to_ascii_lowercase().contains("authorization:"));
+        assert!(other_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_card_a_redirect_takes_elsewhere_is_untrusted_not_read() {
+        // One GET each (no multiget): a card that redirects to another
+        // server is never read from there, whatever it answers.
+        let (other, other_seen) = elsewhere(vec![(
+            "GET",
+            "/x.vcf".into(),
+            200,
+            card("x", "Forged", "x@example.com"),
+        )])
+        .await;
+        let (base, _) = server(vec![
+            ("GET", "/b/x.vcf".into(), 301, format!("{other}/x.vcf")),
+            ("GET", "/b/y.vcf".into(), 301, format!("{other}/gone")),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        dav.dav.trust_origin(&base);
+        for name in ["x", "y"] {
+            let err = dav
+                .fetch_each(&[(format!("{base}/b/{name}.vcf"), "e".into())])
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+        }
+        assert!(other_seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

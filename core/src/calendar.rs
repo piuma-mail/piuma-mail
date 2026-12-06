@@ -162,7 +162,8 @@ impl CalDav {
         let plan = crate::dav::plan(&SERVICE, address, mail_host, &Default::default());
         self.dav.trust(&plan.trusted);
         let mut found = self.discover_among(address, &plan.starts).await?;
-        found.trust = self.dav.trusted().to_text();
+        // The plan's rules, not whatever else this client was told.
+        found.trust = plan.trusted.to_text();
         Ok(found)
     }
 
@@ -170,9 +171,16 @@ impl CalDav {
     /// device: `trust` as [`Found::trust`] gave it; for one kept without
     /// it (connected before it was kept, or on another device), what
     /// discovery trusts for its `home` typed as an address and for the
-    /// account's `email`. Call [`Self::trust_kept`] for each calendar kept
-    /// too, before [`Self::calendars`].
-    pub fn trust_saved(&self, home: &str, trust: &str, email: Option<&str>) {
+    /// account's `email` and `mail_host` (its IMAP or JMAP server, as
+    /// [`Self::discover`] took it). Call [`Self::trust_kept`] for each
+    /// calendar kept too, before [`Self::calendars`].
+    pub fn trust_saved(
+        &self,
+        home: &str,
+        trust: &str,
+        email: Option<&str>,
+        mail_host: Option<&str>,
+    ) {
         let kept = Trusted::from_text(trust);
         if kept.is_empty() {
             let none = Default::default();
@@ -180,7 +188,7 @@ impl CalDav {
                 .trust(&crate::dav::plan(&SERVICE, home, None, &none).trusted);
             if let Some(email) = email {
                 self.dav
-                    .trust(&crate::dav::plan(&SERVICE, email, None, &none).trusted);
+                    .trust(&crate::dav::plan(&SERVICE, email, mail_host, &none).trusted);
             }
         } else {
             self.dav.trust(&kept);
@@ -507,8 +515,6 @@ mod tests {
         assert_eq!(colour("#12"), None);
         assert_eq!(colour("blue"), None);
     }
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     async fn server(
         routes: Vec<(&'static str, &'static str, u16, String)>,
@@ -549,13 +555,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cross_origin_redirects_strip_authorization_for_the_entire_chain() {
+    async fn a_cross_origin_redirect_is_untrusted_and_never_followed() {
         for change_host in [false, true] {
-            // A different port is a different origin, even on the same host.
-            let (target, target_seen) = server(vec![
-                ("REPORT", "/redirect", 301, "/calendar".into()),
-                ("REPORT", "/calendar", 207, "calendar".into()),
-            ])
+            // A different port is a different origin, even on the same
+            // host. What answers there (a captive portal, a parked
+            // domain: here an empty listing) must never become data.
+            let (target, target_seen) = server(vec![(
+                "REPORT",
+                "/calendar",
+                207,
+                "<d:multistatus xmlns:d=\"DAV:\"/>".into(),
+            )])
             .await;
             let target = if change_host {
                 target.replace("127.0.0.1", "localhost")
@@ -566,73 +576,84 @@ mod tests {
                 "REPORT",
                 "/start",
                 301,
-                format!("{target}/redirect"),
+                format!("{target}/calendar"),
             )])
             .await;
             let dav = CalDav::new("user", "password").unwrap();
             dav.dav.trust_origin(&base);
-            let result = dav
+            let err = dav
                 .dav("REPORT", &format!("{base}/start"), "1", "body")
-                .await;
-            assert_eq!(
-                result.unwrap(),
-                (format!("{target}/calendar"), "calendar".into())
-            );
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
             assert!(seen.lock().unwrap()[0].contains("authorization: Basic "));
-            let requests = target_seen.lock().unwrap();
-            assert_eq!(requests.len(), 2);
-            for request in requests.iter() {
-                assert!(!request.to_ascii_lowercase().contains("authorization:"));
-                assert!(request.starts_with("REPORT "));
-                assert!(request.ends_with("body"));
-            }
+            assert!(target_seen.lock().unwrap().is_empty());
+            // And never as events: a refresh gets the error, not an
+            // empty calendar to replace the kept one with.
+            let err = dav
+                .events(&format!("{base}/start"), 0, 1)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
         }
     }
 
     #[tokio::test]
-    async fn returning_to_the_original_origin_does_not_restore_authorization() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let base = format!("http://127.0.0.1:{port}");
-        let destination = format!("{base}/return");
-        let task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for location in [
-                Some(format!("http://localhost:{port}/redirect")),
-                Some(destination),
-                None,
-            ] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                loop {
-                    let mut chunk = [0; 4096];
-                    let n = socket.read(&mut chunk).await.unwrap();
-                    assert_ne!(n, 0);
-                    request.extend_from_slice(&chunk[..n]);
-                    if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                requests.push(String::from_utf8(request).unwrap());
-                let response = match location {
-                    Some(url) => format!("HTTP/1.1 301 X\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
-                    None => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-                };
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            requests
-        });
+    async fn a_bounce_back_to_the_original_origin_is_untrusted() {
+        let (base, seen) = server(vec![(
+            "PROPFIND",
+            "/return",
+            207,
+            "<d:multistatus xmlns:d=\"DAV:\"/>".into(),
+        )])
+        .await;
+        let (hop, hop_seen) = server(vec![(
+            "PROPFIND",
+            "/redirect",
+            301,
+            format!("{base}/return"),
+        )])
+        .await;
+        let hop = hop.replace("127.0.0.1", "localhost");
+        let (start, _) = server(vec![("PROPFIND", "/start", 301, format!("{hop}/redirect"))]).await;
         let dav = CalDav::new("user", "password").unwrap();
+        dav.dav.trust_origin(&start);
         dav.dav.trust_origin(&base);
-        let result = dav
-            .dav("PROPFIND", &format!("{base}/start"), "0", "")
-            .await
-            .unwrap();
-        assert_eq!(result, (format!("{base}/return"), String::new()));
-        let requests = task.await.unwrap();
-        assert!(requests[0].contains("authorization: Basic "));
-        assert!(!requests[1].contains("authorization:"));
-        assert!(!requests[2].contains("authorization:"));
+        // A listing that came this way would forget every calendar.
+        let err = dav.calendars(&format!("{start}/start")).await.unwrap_err();
+        assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
+        assert!(hop_seen.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_trusts_the_mail_server_of_an_account_calendar() {
+        // An account calendar kept without its trust (synced from another
+        // device, or from before it was kept): its home on one host under
+        // the mail server, a calendar on a sibling one. Discovery trusted
+        // the mail server's subdomains; the refresh must too.
+        let (cal_server, seen) = server(vec![(
+            "REPORT",
+            "/cal/work/",
+            207,
+            "<d:multistatus xmlns:d=\"DAV:\"/>".into(),
+        )])
+        .await;
+        let work = format!(
+            "{}/cal/work/",
+            cal_server.replace("127.0.0.1", "cal.mail.example.net")
+        );
+        let home = "https://dav.mail.example.net/home/";
+        let hosts = ["cal.mail.example.net"];
+        let without = on(&hosts);
+        without.trust_saved(home, "", Some("alex@example.com"), None);
+        assert!(!without.dav.allows(&work));
+        let with = on(&hosts);
+        with.trust_saved(home, "", Some("alex@example.com"), Some("mail.example.net"));
+        assert!(with.dav.allows(&work));
+        // Listed by the home, it is listed, not left out as untrusted.
+        assert!(with.dav.allows(&work.replace("/cal/work/", "/cal/other/")));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -792,6 +813,40 @@ END:VCALENDAR
         assert_eq!(starts("alex@me.com"), ["https://caldav.icloud.com/"]);
     }
 
+    #[test]
+    fn a_domain_of_one_label_is_never_guessed_on() {
+        // "alice@com" would otherwise try (and trust) caldav.com, a
+        // stranger's server.
+        for address in ["alice@com", "com", "alice@localhost", "COM."] {
+            let p = plan(address, None);
+            assert!(p.starts.is_empty(), "{address}: {:?}", p.starts);
+            assert!(p.trusted.is_empty(), "{address}");
+            assert!(!allows(&p, "https://caldav.com/"));
+            assert!(!allows(&p, "https://com/.well-known/caldav"));
+        }
+        // A mail server of one label (a NAS at home) is still tried, as
+        // its own origin, and nothing guessed beside it.
+        let p = plan("alice@com", Some("nas"));
+        assert_eq!(
+            p.starts,
+            [Start {
+                url: "https://nas/.well-known/caldav".into(),
+                sure: false
+            }]
+        );
+        assert!(!allows(&p, "https://caldav.com/"));
+        // Every start is one the rules trust, never trusted for being one.
+        for p in [
+            plan("alex@example.com", Some("mail.example.net")),
+            plan("alex@me.com", None),
+            plan("https://cloud.example.com/dav", None),
+        ] {
+            for s in &p.starts {
+                assert!(allows(&p, &s.url), "{}", s.url);
+            }
+        }
+    }
+
     /// A CalDAV client whose requests to these hosts reach the test
     /// servers on this computer.
     fn on(hosts: &[&str]) -> CalDav {
@@ -905,7 +960,7 @@ END:VCALENDAR
         let found = on(&SHARDS).discover(&i.front, None).await.unwrap();
         // A refresh: a new client, the trust kept with the source.
         let dav = on(&SHARDS);
-        dav.trust_saved(&i.home, &found.trust, None);
+        dav.trust_saved(&i.home, &found.trust, None, None);
         let listing = dav.calendars(&i.home).await.unwrap();
         assert_eq!(listing.calendars, found.calendars);
         dav.events(&i.work, 0, 1).await.unwrap();
@@ -913,7 +968,7 @@ END:VCALENDAR
         // A source connected before the trust was kept: its home's
         // provider is trusted all the same.
         let dav = on(&SHARDS);
-        dav.trust_saved(&i.home, "", None);
+        dav.trust_saved(&i.home, "", None, None);
         assert_eq!(dav.calendars(&i.home).await.unwrap(), listing);
         // And a calendar kept from back then, on a server no rule
         // trusts, stays listed and readable.
@@ -935,7 +990,7 @@ END:VCALENDAR
         let i = icloud().await;
         let old = i.home.replace("/calendars/", "/calendars/old/");
         let dav = on(&SHARDS);
-        dav.trust_saved(&i.home, "", None);
+        dav.trust_saved(&i.home, "", None, None);
         dav.events(&old, 0, 1).await.unwrap();
         assert!(signed_in(&i.p43));
         // Not trusted there: the refusal that follows is not a wrong

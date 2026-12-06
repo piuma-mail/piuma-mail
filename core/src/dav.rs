@@ -11,8 +11,7 @@
 //! found by guessing). Addresses a server hands back (a
 //! redirect, an href in its XML) are only followed within that set: a
 //! request elsewhere is refused before it is made, and a redirect
-//! elsewhere is followed without the sign-in, which never comes back in
-//! that chain.
+//! elsewhere ends the request as untrusted, without following it.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -379,7 +378,9 @@ pub fn plan(
             );
         }
     }
-    if own.is_none() {
+    // A domain of one label ("com", "localhost") is never trusted: no
+    // server is guessed on it, nor under it ("caldav.com").
+    if own.is_none() && domain.contains('.') {
         plan.add(
             format!("https://{domain}/.well-known/{}", service.well_known),
             false,
@@ -401,11 +402,11 @@ pub fn plan(
             }
         }
     }
-    for start in plan.starts.clone() {
-        if start.url.starts_with("https://") {
-            plan.trusted.add_origin(&start.url);
-        }
-    }
+    // A start is only ever where the rules above trust the sign-in:
+    // being tried never makes a server trusted.
+    let trusted = &plan.trusted;
+    plan.starts
+        .retain(|s| Url::parse(&s.url).is_ok_and(|u| trusted.allows(&u)));
     plan
 }
 
@@ -425,7 +426,8 @@ pub fn dns_domains(address: &str, mail_host: Option<&str>) -> Vec<String> {
     out
 }
 
-/// A server's final answer, after redirects.
+/// A server's final answer, after redirects: always one reached with the
+/// sign-in all the way (see [`Dav::send`]).
 #[derive(Debug)]
 pub struct Answer {
     /// The address that answered.
@@ -561,7 +563,11 @@ impl Dav {
     /// refused sign-in (401) is an error; every other final answer is
     /// given back with its status, for the caller to judge. An address
     /// not trusted is refused before any request; a redirect out of the
-    /// trusted servers is followed without the sign-in from there on.
+    /// trusted servers is `Untrusted`, and not followed: nothing at its
+    /// end (a captive portal's page, a parked domain's empty listing, a
+    /// forged one, a refusal that says nothing of the password, even a
+    /// bounce back to a trusted server) may become data, and the sign-in
+    /// never leaves.
     pub async fn send(
         &self,
         method: &str,
@@ -575,7 +581,6 @@ impl Dav {
         if !self.allows_url(&first) {
             return Err(DavError::Untrusted(url.to_owned()));
         }
-        let mut send_authorization = true;
         let mut url = url.to_owned();
         for _ in 0..6 {
             let mut request = self.http.request(method.clone(), &url);
@@ -590,9 +595,7 @@ impl Dav {
                     )
                     .body(body.to_owned());
             }
-            if send_authorization {
-                request = request.header(reqwest::header::AUTHORIZATION, &self.authorization);
-            }
+            request = request.header(reqwest::header::AUTHORIZATION, &self.authorization);
             let mut response = request.send().await.map_err(|e| self.failed(&url, e))?;
             let status = response.status();
             if status.is_redirection() {
@@ -607,21 +610,16 @@ impl Dav {
                     .url()
                     .join(next)
                     .map_err(|e| DavError::Protocol(e.to_string()))?;
-                // Never forward credentials out of the trusted servers
-                // (a change of scheme, host or port to one not trusted),
-                // or restore them later in the chain.
-                send_authorization &= self.allows_url(&next);
+                // Never out of the trusted servers (a change of scheme,
+                // host or port to one not trusted).
+                if !self.allows_url(&next) {
+                    return Err(DavError::Untrusted(next.into()));
+                }
                 url = next.into();
                 continue;
             }
             if status == StatusCode::UNAUTHORIZED {
-                // Without the sign-in (a redirect left the trusted
-                // servers) a refusal says nothing of the password.
-                return Err(if send_authorization {
-                    DavError::WrongPassword
-                } else {
-                    DavError::Untrusted(url)
-                });
+                return Err(DavError::WrongPassword);
             }
             let etag = response
                 .headers()
@@ -980,29 +978,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_redirect_out_of_the_trusted_servers_goes_on_without_the_sign_in() {
-        let (other, other_seen) =
-            test_server::server(vec![("GET", "/card".into(), 200, "card".into())]).await;
+    async fn a_redirect_out_of_the_trusted_servers_ends_the_request_as_untrusted() {
+        // What a captive portal or a parked domain would answer: a 200,
+        // an empty listing, a refusal. None of it is ever an answer.
+        let (other, other_seen) = test_server::server(vec![
+            ("GET", "/card".into(), 200, "card".into()),
+            (
+                "PROPFIND",
+                "/empty".into(),
+                207,
+                r#"<d:multistatus xmlns:d="DAV:"/>"#.into(),
+            ),
+            ("GET", "/forbidden".into(), 403, String::new()),
+        ])
+        .await;
         let other = other.replace("127.0.0.1", "localhost");
-        let (base, seen) =
-            test_server::server(vec![("GET", "/start".into(), 301, format!("{other}/card"))]).await;
+        let (base, seen) = test_server::server(vec![
+            ("GET", "/start".into(), 301, format!("{other}/card")),
+            ("PROPFIND", "/home".into(), 301, format!("{other}/empty")),
+            ("GET", "/refused".into(), 301, format!("{other}/forbidden")),
+        ])
+        .await;
         let dav = Dav::new(&Auth::Bearer("t".into()), &[]).unwrap();
         dav.trust_origin(&base);
-        let answer = dav
-            .send("GET", &format!("{base}/start"), None, "")
-            .await
-            .unwrap();
-        assert_eq!(answer.url, format!("{other}/card"));
+        for (method, path, to) in [
+            ("GET", "/start", "/card"),
+            ("PROPFIND", "/home", "/empty"),
+            ("GET", "/refused", "/forbidden"),
+        ] {
+            let err = dav
+                .send(method, &format!("{base}{path}"), Some("1"), "")
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, DavError::Untrusted(u) if *u == format!("{other}{to}")),
+                "{path}: {err:?}"
+            );
+        }
         assert!(seen.lock().unwrap()[0].contains("authorization: Bearer t"));
-        assert!(!other_seen.lock().unwrap()[0]
-            .to_ascii_lowercase()
-            .contains("authorization:"));
-        // And a later request there, as an href in that answer would
-        // make, is refused.
-        assert!(matches!(
-            dav.send("GET", &answer.url, None, "").await,
-            Err(DavError::Untrusted(_))
-        ));
-        assert_eq!(other_seen.lock().unwrap().len(), 1);
+        // Never followed, so the sign-in never left.
+        assert!(other_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_bounce_through_a_server_not_trusted_is_untrusted() {
+        // trusted → untrusted → trusted: the end of the chain is on a
+        // trusted server, but what it says passed through another.
+        let (base, seen) = test_server::server(vec![(
+            "PROPFIND",
+            "/home".into(),
+            207,
+            r#"<d:multistatus xmlns:d="DAV:"/>"#.into(),
+        )])
+        .await;
+        let (other, other_seen) = test_server::server(vec![(
+            "PROPFIND",
+            "/hop".into(),
+            301,
+            format!("{base}/home"),
+        )])
+        .await;
+        let other = other.replace("127.0.0.1", "localhost");
+        let (start, _) = test_server::server(vec![(
+            "PROPFIND",
+            "/start".into(),
+            301,
+            format!("{other}/hop"),
+        )])
+        .await;
+        let dav = Dav::new(&Auth::Bearer("t".into()), &[]).unwrap();
+        dav.trust_origin(&start);
+        dav.trust_origin(&base);
+        let err = dav
+            .send("PROPFIND", &format!("{start}/start"), Some("1"), "")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DavError::Untrusted(_)), "{err:?}");
+        assert!(other_seen.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

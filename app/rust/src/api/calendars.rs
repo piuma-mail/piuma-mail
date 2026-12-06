@@ -289,8 +289,15 @@ async fn finish(id: i64, found: &calendar::Found) -> Result<CalendarSourceInfo, 
         store.set_calendars(id, &found.calendars)?;
     }
     // The events come now, so availability is right away; a failure here
-    // leaves the calendars connected, to read again later.
-    let _ = refresh_source(id).await;
+    // leaves the calendars connected, to read again later, and is kept
+    // on the source (see [refresh_source]).
+    if refresh_source(id).await.is_ok() {
+        // Calendars discovery left out as not trusted: said, not
+        // silently dropped.
+        if let Some(url) = found.untrusted.first() {
+            record_refresh(id, Some(&CalendarError::Untrusted(url.clone()).into()));
+        }
+    }
     source_info(id)
 }
 
@@ -387,8 +394,24 @@ fn password(source: &CalendarSource) -> Result<String, EngineError> {
     }
 }
 
-/// Reads a source's events again, and its list of calendars.
+/// Reads a source's events again, and its list of calendars. A failure
+/// (a server not trusted, a wrong password, no answer) never forgets
+/// what was read before: it is kept on the source
+/// (`CalendarSource::error`), for the app to say, until a read works.
 async fn refresh_source(id: i64) -> Result<(), EngineError> {
+    let result = read_source(id).await;
+    record_refresh(id, result.as_ref().err());
+    result
+}
+
+/// Keeps how the last read of a source went.
+fn record_refresh(id: i64, error: Option<&EngineError>) {
+    if let Ok(store) = store() {
+        let _ = store.set_calendar_error(id, error.map(|e| e.detail.as_str()), now_secs());
+    }
+}
+
+async fn read_source(id: i64) -> Result<(), EngineError> {
     let source = store()?
         .calendar_sources()?
         .into_iter()
@@ -409,7 +432,12 @@ async fn refresh_source(id: i64) -> Result<(), EngineError> {
     // The servers its discovery trusted, and those of the calendars kept:
     // another shard of the same provider stays trusted.
     let email = source.account.map(|_| source.username.as_str());
-    dav.trust_saved(&source.url, &source.trust, email);
+    // The mail server too, as discovery took it for an account's calendar.
+    let mail_host = match source.account {
+        Some(account) => store()?.account(account)?.and_then(|a| mail_host(&a.kind)),
+        None => None,
+    };
+    dav.trust_saved(&source.url, &source.trust, email, mail_host.as_deref());
     let kept: Vec<CalendarRow> = store()?
         .calendars()?
         .into_iter()
@@ -419,11 +447,17 @@ async fn refresh_source(id: i64) -> Result<(), EngineError> {
         dav.trust_kept(&c.url);
     }
     let mut untrusted = Vec::new();
-    if let Ok(listing) = dav.calendars(&source.url).await {
-        let calendars = keep_untrusted(&listing, &kept);
-        untrusted = listing.untrusted;
-        store()?.set_calendars(id, &calendars)?;
-    }
+    // A listing that failed (`Untrusted` included) changes nothing: the
+    // calendars kept are read again, and the failure is said at the end.
+    let listed = match dav.calendars(&source.url).await {
+        Ok(listing) => {
+            let calendars = keep_untrusted(&listing, &kept);
+            untrusted = listing.untrusted;
+            store()?.set_calendars(id, &calendars)?;
+            Ok(())
+        }
+        Err(e) => Err(EngineError::from(e)),
+    };
     let calendars: Vec<CalendarRow> = store()?
         .calendars()?
         .into_iter()
@@ -434,6 +468,7 @@ async fn refresh_source(id: i64) -> Result<(), EngineError> {
         store()?.set_calendar_events(c.id, &events)?;
     }
     store()?.set_calendar_synced(id, now)?;
+    listed?;
     // Said, not silently left out.
     match untrusted.into_iter().next() {
         Some(url) => Err(CalendarError::Untrusted(url).into()),

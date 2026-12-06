@@ -1260,6 +1260,17 @@ const MIGRATIONS: &[&str] = &[
         trust  TEXT NOT NULL
     );
 "#,
+    r#"
+    -- Why a calendar source could not be read the last time (a server
+    -- not trusted with the sign-in, a wrong password, no answer), and
+    -- when: what was read before stays. Each device reads its sources,
+    -- so this stays out of the sync space.
+    CREATE TABLE IF NOT EXISTS calendar_error (
+        source INTEGER PRIMARY KEY REFERENCES calendar_source(id) ON DELETE CASCADE,
+        error  TEXT NOT NULL,
+        at     INTEGER NOT NULL
+    );
+"#,
 ];
 
 /// `message.hidden` of a message a server search brought from outside
@@ -1424,6 +1435,10 @@ pub struct CalendarSource {
     /// The servers a CalDAV discovery trusted with the sign-in on this
     /// device, for `CalDav::trust_saved`; empty when not known.
     pub trust: String,
+    /// Why the last read failed, and when; None after one that worked.
+    /// What was read before stays.
+    pub error: Option<String>,
+    pub error_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6469,7 +6484,9 @@ impl Store {
     pub fn calendar_sources(&self) -> Result<Vec<CalendarSource>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, name, url, username, account, synced, every,
-                    (SELECT trust FROM calendar_trust t WHERE t.source = id)
+                    (SELECT trust FROM calendar_trust t WHERE t.source = id),
+                    (SELECT error FROM calendar_error e WHERE e.source = id),
+                    (SELECT at FROM calendar_error e WHERE e.source = id)
              FROM calendar_source LEFT JOIN calendar_refresh ON source = id
              ORDER BY id",
         )?;
@@ -6484,6 +6501,8 @@ impl Store {
                 synced: r.get(6)?,
                 refresh: r.get(7)?,
                 trust: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                error: r.get(9)?,
+                error_at: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -6583,7 +6602,6 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps how often a feed asks to be read again; None forgets it.
     /// Keeps the servers a CalDAV source's discovery trusted
     /// (`calendar::Found::trust`), on this device.
     pub fn set_calendar_trust(&self, source: i64, trust: &str) -> Result<()> {
@@ -6595,6 +6613,25 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps why a source could not be read (at `at`, Unix seconds), on
+    /// this device; None, after a read that worked, forgets it. Nothing
+    /// read before is touched.
+    pub fn set_calendar_error(&self, source: i64, error: Option<&str>, at: i64) -> Result<()> {
+        match error {
+            Some(error) => self.conn.execute(
+                "INSERT INTO calendar_error (source, error, at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (source) DO UPDATE SET error = excluded.error, at = excluded.at",
+                params![source, error, at],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM calendar_error WHERE source = ?1",
+                params![source],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Keeps how often a feed asks to be read again; None forgets it.
     pub fn set_calendar_refresh(&self, source: i64, every: Option<i64>) -> Result<()> {
         match every {
             Some(every) => self.conn.execute(
@@ -16342,6 +16379,41 @@ From: <help@bank.example>\r\n\r\nHi";
             (r.value.as_str(), r.matched, r.last_run),
             ("@acme.com", 2, Some(1000))
         );
+    }
+
+    #[test]
+    fn a_calendar_source_keeps_why_it_could_not_be_read() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store
+            .add_calendar_source("caldav", "Work", "https://dav.example.com/", "a", None)
+            .unwrap();
+        store
+            .set_calendars(
+                id,
+                &[crate::calendar::RemoteCalendar {
+                    url: "https://dav.example.com/cal/".into(),
+                    name: "Cal".into(),
+                    color: None,
+                    read_only: false,
+                }],
+            )
+            .unwrap();
+        let error = |s: &Store| {
+            let source = &s.calendar_sources().unwrap()[0];
+            (source.error.clone(), source.error_at)
+        };
+        assert_eq!(error(&store), (None, None));
+        store
+            .set_calendar_error(id, Some("not trusted"), 1000)
+            .unwrap();
+        assert_eq!(error(&store), (Some("not trusted".into()), Some(1000)));
+        // Saying so never forgets what was read.
+        assert_eq!(store.calendars().unwrap().len(), 1);
+        store.set_calendar_error(id, None, 2000).unwrap();
+        assert_eq!(error(&store), (None, None));
+        store.set_calendar_error(id, Some("x"), 3000).unwrap();
+        store.delete_calendar_source(id).unwrap();
+        assert!(store.calendar_sources().unwrap().is_empty());
     }
 
     #[test]
