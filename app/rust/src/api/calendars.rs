@@ -5,7 +5,7 @@
 use flutter_rust_bridge::frb;
 use piuma_core::calendar::{self, CalDav, CalendarError};
 use piuma_core::store::{CalendarRow, CalendarSource};
-use piuma_core::{dates, invite, AccountId};
+use piuma_core::{dates, invite, AccountId, AccountKind};
 
 use super::engine::{now_secs, reader, store, EngineError, ErrorKind};
 use crate::credentials;
@@ -206,7 +206,7 @@ pub async fn connect_caldav(
         username.trim().to_owned()
     };
     let found = CalDav::new(&username, &password)?
-        .discover(&address)
+        .discover(&address, None)
         .await?;
     let name = server_name(&found.home, &address);
     let id = store()?.add_calendar_source("caldav", &name, &found.home, &username, None)?;
@@ -214,7 +214,7 @@ pub async fn connect_caldav(
         store()?.delete_calendar_source(id)?;
         return Err(e);
     }
-    finish(id, &found.calendars).await
+    finish(id, &found).await
 }
 
 /// Connects the calendar of an email account, with its password.
@@ -225,7 +225,7 @@ pub async fn connect_account_calendar(account_id: i64) -> Result<CalendarSourceI
         .password_text()
         .ok_or_else(|| EngineError::new(ErrorKind::WrongPassword, "signed in with OAuth"))?;
     let found = CalDav::with_pins(&account.email, password, &login.pins)?
-        .discover(&account.email)
+        .discover(&account.email, mail_host(&account.kind).as_deref())
         .await?;
     let name = server_name(&found.home, &account.email);
     let id = store()?.add_calendar_source(
@@ -235,7 +235,15 @@ pub async fn connect_account_calendar(account_id: i64) -> Result<CalendarSourceI
         &account.email,
         Some(account.id),
     )?;
-    finish(id, &found.calendars).await
+    finish(id, &found).await
+}
+
+/// The account's mail server, where its calendar may be too.
+fn mail_host(kind: &AccountKind) -> Option<String> {
+    match kind {
+        AccountKind::Imap { imap, .. } => Some(imap.host.clone()),
+        AccountKind::Jmap { session_url, .. } => calendar::host(session_url),
+    }
 }
 
 /// Subscribes to an .ics feed, read-only.
@@ -274,11 +282,12 @@ pub async fn subscribe_calendar(url: String) -> Result<CalendarSourceInfo, Engin
     source_info(id)
 }
 
-async fn finish(
-    id: i64,
-    calendars: &[calendar::RemoteCalendar],
-) -> Result<CalendarSourceInfo, EngineError> {
-    store()?.set_calendars(id, calendars)?;
+async fn finish(id: i64, found: &calendar::Found) -> Result<CalendarSourceInfo, EngineError> {
+    {
+        let mut store = store()?;
+        store.set_calendar_trust(id, &found.trust)?;
+        store.set_calendars(id, &found.calendars)?;
+    }
     // The events come now, so availability is right away; a failure here
     // leaves the calendars connected, to read again later.
     let _ = refresh_source(id).await;
@@ -397,7 +406,22 @@ async fn refresh_source(id: i64) -> Result<(), EngineError> {
         return Ok(());
     }
     let dav = dav(&source)?;
-    if let Ok(calendars) = dav.calendars(&source.url).await {
+    // The servers its discovery trusted, and those of the calendars kept:
+    // another shard of the same provider stays trusted.
+    let email = source.account.map(|_| source.username.as_str());
+    dav.trust_saved(&source.url, &source.trust, email);
+    let kept: Vec<CalendarRow> = store()?
+        .calendars()?
+        .into_iter()
+        .filter(|c| c.source == id)
+        .collect();
+    for c in &kept {
+        dav.trust_kept(&c.url);
+    }
+    let mut untrusted = Vec::new();
+    if let Ok(listing) = dav.calendars(&source.url).await {
+        let calendars = keep_untrusted(&listing, &kept);
+        untrusted = listing.untrusted;
         store()?.set_calendars(id, &calendars)?;
     }
     let calendars: Vec<CalendarRow> = store()?
@@ -410,7 +434,32 @@ async fn refresh_source(id: i64) -> Result<(), EngineError> {
         store()?.set_calendar_events(c.id, &events)?;
     }
     store()?.set_calendar_synced(id, now)?;
-    Ok(())
+    // Said, not silently left out.
+    match untrusted.into_iter().next() {
+        Some(url) => Err(CalendarError::Untrusted(url).into()),
+        None => Ok(()),
+    }
+}
+
+/// The calendars to keep after listing a home: those listed, and the ones
+/// kept here that the listing left out only because their server is not
+/// trusted. Forgetting those would delete their events.
+fn keep_untrusted(
+    listing: &calendar::Listing,
+    kept: &[CalendarRow],
+) -> Vec<calendar::RemoteCalendar> {
+    let mut out = listing.calendars.clone();
+    for c in kept {
+        if listing.untrusted.contains(&c.url) && !out.iter().any(|o| o.url == c.url) {
+            out.push(calendar::RemoteCalendar {
+                url: c.url.clone(),
+                name: c.name.clone(),
+                color: c.color.clone(),
+                read_only: c.read_only,
+            });
+        }
+    }
+    out
 }
 
 /// How long a source's events are trusted before reading it again.
@@ -576,4 +625,62 @@ pub(crate) async fn add_invite(
     dav.add(&calendar.url, &event.uid, &kept).await.ok()?;
     let _ = refresh_source(source.id).await;
     Some(calendar.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_calendar_left_out_as_untrusted_is_never_forgotten() {
+        let row = |id, url: &str| CalendarRow {
+            id,
+            source: 1,
+            url: url.into(),
+            name: format!("Calendar {id}"),
+            color: Some("#E0782F".into()),
+            read_only: false,
+            availability: true,
+        };
+        let remote = |url: &str| calendar::RemoteCalendar {
+            url: url.into(),
+            name: "Home".into(),
+            color: None,
+            read_only: false,
+        };
+        let kept = [
+            row(1, "https://p01-caldav.example.com/1/home/"),
+            row(2, "https://elsewhere.example.net/1/work/"),
+            row(3, "https://p01-caldav.example.com/1/gone/"),
+        ];
+        let listing = calendar::Listing {
+            calendars: vec![remote("https://p01-caldav.example.com/1/home/")],
+            untrusted: vec![
+                "https://elsewhere.example.net/1/work/".into(),
+                "https://new.example.org/1/x/".into(),
+            ],
+        };
+        let urls: Vec<String> = keep_untrusted(&listing, &kept)
+            .into_iter()
+            .map(|c| c.url)
+            .collect();
+        // Listed, and kept though untrusted; one gone from the server
+        // goes; a new one on an untrusted server is not added.
+        assert_eq!(
+            urls,
+            [
+                "https://p01-caldav.example.com/1/home/",
+                "https://elsewhere.example.net/1/work/",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_mail_server_of_an_account() {
+        let jmap = AccountKind::Jmap {
+            session_url: "https://api.example.com/jmap/session".into(),
+            username: String::new(),
+        };
+        assert_eq!(mail_host(&jmap).as_deref(), Some("api.example.com"));
+    }
 }

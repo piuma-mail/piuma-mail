@@ -3,9 +3,9 @@
 //!
 //! Discovery (RFC 6764): an address as typed; else the servers big
 //! providers use (for the email's domain and the mail server's), the mail
-//! server and its domain, `https://<domain>/.well-known/carddav`, then DNS
-//! SRV `_carddavs._tcp` with its TXT `path=`, kept only when it points
-//! into one of those domains. Then `current-user-principal` →
+//! server, `https://<domain>/.well-known/carddav`, then DNS SRV
+//! `_carddavs._tcp` with its TXT `path=`, kept only when it points to a
+//! server already trusted (see `dav::plan`). Then `current-user-principal` →
 //! `addressbook-home-set` → the address books in it.
 //!
 //! Sync, per address book: WebDAV sync (`sync-collection`, RFC 6578)
@@ -18,10 +18,12 @@
 //! The sign-in is a password ([`Auth::Basic`]) or, for Google, an OAuth
 //! access token ([`Auth::Bearer`]); credentials go only over https, and
 //! only to the servers trusted for them (see `dav.rs`): the address typed
-//! by the person, a known provider's, those on the email's or the mail
-//! server's domain. DNS answers, redirects and hrefs that point elsewhere
-//! are not followed with them, and a card is read only from its address
-//! book's own server.
+//! by the person and its subdomains, a known provider's, the email's
+//! domain and the mail server, with their subdomains. DNS answers,
+//! redirects and hrefs that point elsewhere are not followed with them,
+//! and a card is read only from its address book's own server. What
+//! discovery trusted is kept ([`Found::trust`]), so later syncs trust the
+//! same servers.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -31,9 +33,11 @@ use url::Url;
 
 use crate::contacts::{self, BookState, Card, ContactWrite, RemoteCard, MAX_CARD};
 pub use crate::dav::Auth;
+#[cfg(test)]
+use crate::dav::Plan;
 use crate::dav::{
     child, children, ensure_slash, escape, href_in, join, last_segment, ok_prop, parse, text_of,
-    Answer, Dav, DavError, DAV,
+    Answer, Dav, DavError, Service, Start, Trusted, DAV,
 };
 
 const CARDDAV: &str = "urn:ietf:params:xml:ns:carddav";
@@ -64,6 +68,10 @@ pub enum CardDavError {
     /// Not https: the sign-in would travel in the clear.
     #[error("{0} is not a secure (https) address")]
     Insecure(String),
+    /// An address outside the servers trusted with the sign-in, or one a
+    /// redirect took the sign-in away from.
+    #[error("{0} is not on a server trusted with the sign-in")]
+    Untrusted(String),
     #[error("unexpected answer: {0}")]
     Protocol(String),
     /// Writing what was read failed on this device.
@@ -80,9 +88,7 @@ impl From<DavError> for CardDavError {
             DavError::Connect { url, detail } => Self::Connect { url, detail },
             DavError::Certificate(r) => Self::Certificate(r),
             DavError::Protocol(m) => Self::Protocol(m),
-            DavError::Untrusted(url) => {
-                Self::Protocol(format!("{url} is not on a server trusted with the sign-in"))
-            }
+            DavError::Untrusted(url) => Self::Untrusted(url),
         }
     }
 }
@@ -100,6 +106,21 @@ pub struct Found {
     /// Where the address books live, to look again for new ones later.
     pub home: String,
     pub books: Vec<RemoteBook>,
+    /// Address books on servers not trusted with the sign-in: left out,
+    /// to say so.
+    pub untrusted: Vec<String>,
+    /// The servers discovery trusted, to keep with the books and give
+    /// back to [`CardDav::trust_saved`] (`dav::Trusted::to_text`).
+    pub trust: String,
+}
+
+/// The address books in a home.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Books {
+    pub books: Vec<RemoteBook>,
+    /// Address books on servers not trusted with the sign-in: left out,
+    /// never a reason to forget the copy of one.
+    pub untrusted: Vec<String>,
 }
 
 /// What one sync of an address book did.
@@ -110,18 +131,9 @@ pub struct Synced {
     pub removed: usize,
 }
 
-/// The domain of an email address (or the address itself, lowercase).
-fn domain_of(address: &str) -> String {
-    address
-        .trim()
-        .rsplit_once('@')
-        .map_or(address.trim(), |(_, d)| d)
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
-}
-
-/// A known provider's CardDAV server for a domain, and the domain its
-/// servers live on (iCloud answers from `pNN-contacts.icloud.com`).
+/// A known provider's CardDAV server for an email domain, and the
+/// domain its servers live on (iCloud answers from
+/// `pNN-contacts.icloud.com`).
 fn provider(domain: &str) -> Option<(&'static str, &'static str)> {
     Some(match domain {
         "icloud.com" | "me.com" | "mac.com" => ("https://contacts.icloud.com/", "icloud.com"),
@@ -142,120 +154,26 @@ fn provider(domain: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// Where to start looking for an address, before DNS: a URL as it is
-/// (and nothing else), the server of a known provider, then the domain's
-/// well-known address.
+const SERVICE: Service = Service {
+    well_known: "carddav",
+    provider,
+    subdomain: None,
+};
+
+/// Where to start looking for an address, before DNS and without a mail
+/// server: a URL as it is (and nothing else), the server of a known
+/// provider, then the domain's well-known address.
 pub fn starts(address: &str) -> Vec<String> {
-    let address = address.trim();
-    if address.starts_with("https://") || address.starts_with("http://") {
-        return vec![address.to_owned()];
-    }
-    let domain = domain_of(address);
-    if domain.is_empty() {
-        return vec![];
-    }
-    match provider(&domain) {
-        Some((url, _)) => vec![url.to_owned()],
-        None => vec![format!("https://{domain}/.well-known/carddav")],
-    }
+    crate::dav::plan(&SERVICE, address, None, &HashMap::new())
+        .starts
+        .into_iter()
+        .map(|s| s.url)
+        .collect()
 }
 
-/// A place to look for address books.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Start {
-    url: String,
-    /// A known provider's server or the address typed by the person: a
-    /// refused sign-in there means the password is wrong. Elsewhere it
-    /// may only be a server that is not this account's, and the search
-    /// goes on.
-    sure: bool,
-}
-
-/// Where discovery looks, in order, and the domains whose https servers
-/// may get the sign-in on the way.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Plan {
-    starts: Vec<Start>,
-    domains: Vec<String>,
-}
-
-/// The plan for an address: a URL typed by the person alone (trusted by
-/// its origin); else the known providers of the email's domain and of the
-/// mail server's, the mail server and its domain, then the email domain's
-/// well-known address, then what DNS says (`srv`, by domain), kept only
-/// when it points into the email's or the mail server's domain.
+#[cfg(test)]
 fn plan(address: &str, mail_host: Option<&str>, srv: &HashMap<String, Vec<String>>) -> Plan {
-    let address = address.trim();
-    let mut plan = Plan::default();
-    let add = |plan: &mut Plan, url: String, sure: bool| {
-        if !plan.starts.iter().any(|s| s.url == url) {
-            plan.starts.push(Start { url, sure });
-        }
-    };
-    if address.contains("://") {
-        add(&mut plan, address.to_owned(), true);
-        return plan;
-    }
-    let domain = domain_of(address);
-    if domain.is_empty() {
-        return plan;
-    }
-    let host = mail_host
-        .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
-        .filter(|h| !h.is_empty());
-    let other = host
-        .as_deref()
-        .map(crate::pictures::organizational)
-        .filter(|o| !o.is_empty() && *o != domain);
-    plan.domains.push(domain.clone());
-    plan.domains.extend(other.clone());
-    for d in [Some(&domain), other.as_ref()].into_iter().flatten() {
-        if let Some((url, home)) = provider(d) {
-            add(&mut plan, url.to_owned(), true);
-            if !plan.domains.iter().any(|d| d == home) {
-                plan.domains.push(home.to_owned());
-            }
-        }
-    }
-    if let Some(other) = &other {
-        if provider(other).is_none() {
-            if let Some(host) = host.as_deref().filter(|h| h != other) {
-                add(
-                    &mut plan,
-                    format!("https://{host}/.well-known/carddav"),
-                    false,
-                );
-            }
-            add(
-                &mut plan,
-                format!("https://{other}/.well-known/carddav"),
-                false,
-            );
-        }
-    }
-    if provider(&domain).is_none() {
-        add(
-            &mut plan,
-            format!("https://{domain}/.well-known/carddav"),
-            false,
-        );
-    }
-    // DNS without DNSSEC can be forged: its answer counts only inside the
-    // domains already trusted.
-    let inside = [Some(&domain), other.as_ref()];
-    for d in inside.into_iter().flatten() {
-        for url in srv.get(d).into_iter().flatten() {
-            let host = Url::parse(url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned));
-            let trusted =
-                host.is_some_and(|h| inside.iter().flatten().any(|d| crate::dav::within(&h, d)));
-            if trusted {
-                add(&mut plan, url.clone(), false);
-            }
-        }
-    }
-    plan
+    crate::dav::plan(&SERVICE, address, mail_host, srv)
 }
 
 /// Where DNS says a domain's CardDAV server is (RFC 6764): SRV
@@ -413,37 +331,54 @@ impl CardDav {
 
     /// Finds the address books of an email address, or at a URL typed by
     /// the person. `mail_host` is the account's IMAP (or JMAP) server:
-    /// its provider and domain are tried before the email domain's own
-    /// servers. The sign-in only goes to the servers of [`plan`]: an
-    /// answer pointing elsewhere is not followed with it.
+    /// its provider, or the server itself, is tried before the email
+    /// domain's own servers. The sign-in only goes to the servers of
+    /// `dav::plan`: an answer pointing elsewhere is not followed with it.
+    /// [`Found::trust`] says which, to keep with the books.
     pub async fn discover(&self, address: &str, mail_host: Option<&str>) -> Result<Found> {
         let address = address.trim();
         let mut srv = HashMap::new();
-        if !address.contains("://") {
-            let domain = domain_of(address);
-            let other = mail_host
-                .map(|h| crate::pictures::organizational(&h.trim().to_ascii_lowercase()))
-                .filter(|o| !o.is_empty() && *o != domain);
-            for d in [Some(domain), other].into_iter().flatten() {
-                if !d.is_empty() {
-                    let found = dns_starts(&d).await;
-                    srv.insert(d, found);
-                }
+        for d in crate::dav::dns_domains(address, mail_host) {
+            let found = dns_starts(&d).await;
+            srv.insert(d, found);
+        }
+        let plan = crate::dav::plan(&SERVICE, address, mail_host, &srv);
+        self.dav.trust(&plan.trusted);
+        let mut found = self.discover_among(address, &plan.starts).await?;
+        found.trust = self.dav.trusted().to_text();
+        Ok(found)
+    }
+
+    /// Trusts again what discovery trusted for an address book kept on
+    /// this device: `trust` as [`Found::trust`] gave it; for one kept
+    /// without it, what discovery trusts for its `home` typed as an
+    /// address, and for the account's `email` and `mail_host`. Its
+    /// address books' own addresses are trusted by
+    /// [`Self::address_books`] and [`Self::sync`].
+    pub fn trust_saved(
+        &self,
+        home: &str,
+        trust: &str,
+        email: Option<&str>,
+        mail_host: Option<&str>,
+    ) {
+        let kept = Trusted::from_text(trust);
+        if kept.is_empty() {
+            let none = HashMap::new();
+            self.dav
+                .trust(&crate::dav::plan(&SERVICE, home, None, &none).trusted);
+            if let Some(email) = email {
+                self.dav
+                    .trust(&crate::dav::plan(&SERVICE, email, mail_host, &none).trusted);
             }
+        } else {
+            self.dav.trust(&kept);
         }
-        let plan = plan(address, mail_host, &srv);
-        for domain in &plan.domains {
-            self.dav.trust_domain(domain);
-        }
-        for start in &plan.starts {
-            if secure(&start.url) {
-                self.dav.trust_origin(&start.url);
-            }
-        }
-        self.discover_among(address, &plan.starts).await
     }
 
     async fn discover_among(&self, address: &str, starts: &[Start]) -> Result<Found> {
+        // A redirect away from the trusted servers (Untrusted) is only
+        // a start that led nowhere: the search goes on.
         let mut last = CardDavError::NotFound(address.to_owned());
         let mut refused = false;
         for start in starts {
@@ -480,9 +415,14 @@ impl CardDav {
             n.tag_name().namespace() == Some(CARDDAV) && n.tag_name().name() == "addressbook"
         });
         if is_book {
-            let books = self.books_at(&at, "0").await?;
-            if !books.is_empty() {
-                return Ok(Found { home: at, books });
+            let listed = self.books_at(&at, "0").await?;
+            if !listed.books.is_empty() {
+                return Ok(Found {
+                    home: at,
+                    books: listed.books,
+                    untrusted: listed.untrusted,
+                    trust: String::new(),
+                });
             }
         }
         let mut home = href_in(&doc, CARDDAV, "addressbook-home-set").map(|h| join(&at, &h));
@@ -501,23 +441,35 @@ impl CardDav {
                 .map(|h| join(&answer.url, &h));
         }
         let home = home.ok_or_else(|| CardDavError::NotFound(start.to_owned()))?;
-        let books = self.books_at(&home, "1").await?;
-        if books.is_empty() {
-            return Err(CardDavError::NotFound(start.to_owned()));
+        let listed = self.books_at(&home, "1").await?;
+        if listed.books.is_empty() {
+            return Err(match listed.untrusted.into_iter().next() {
+                Some(url) => CardDavError::Untrusted(url),
+                None => CardDavError::NotFound(start.to_owned()),
+            });
         }
-        Ok(Found { home, books })
+        Ok(Found {
+            home,
+            books: listed.books,
+            untrusted: listed.untrusted,
+            trust: String::new(),
+        })
     }
 
     /// The address books in an address book home. `home` is trusted as
-    /// the caller's: one [`Self::discover`] found.
-    pub async fn address_books(&self, home: &str) -> Result<Vec<RemoteBook>> {
-        if secure(home) {
+    /// the caller's: one [`Self::discover`] found; call
+    /// [`Self::trust_saved`] first, so the books on the servers discovery
+    /// trusted (another shard of the same provider) are listed too. A
+    /// book on a server not trusted is in [`Books::untrusted`]: the
+    /// caller keeps its copy.
+    pub async fn address_books(&self, home: &str) -> Result<Books> {
+        if self.secure(home) {
             self.dav.trust_origin(home);
         }
         self.books_at(home, "1").await
     }
 
-    async fn books_at(&self, url: &str, depth: &str) -> Result<Vec<RemoteBook>> {
+    async fn books_at(&self, url: &str, depth: &str) -> Result<Books> {
         let answer = self
             .propfind(
                 url,
@@ -526,7 +478,7 @@ impl CardDav {
             )
             .await?;
         let doc = parse(&answer.body)?;
-        let mut out = Vec::new();
+        let mut out = Books::default();
         for response in children(doc.root_element(), DAV, "response") {
             let Some(href) = child(response, DAV, "href").and_then(|h| h.text()) else {
                 continue;
@@ -541,13 +493,16 @@ impl CardDav {
             }
             let url = ensure_slash(&join(&answer.url, href.trim()));
             // A book on a server not trusted with the sign-in could
-            // never be read.
-            if !secure(&url) || !self.dav.allows(&url) {
+            // never be read: said, not listed.
+            if !self.secure(&url) || !self.dav.allows(&url) {
+                if !out.untrusted.contains(&url) {
+                    out.untrusted.push(url);
+                }
                 continue;
             }
             let name = text_of(prop, DAV, "displayname").unwrap_or_else(|| last_segment(&url));
-            if !out.iter().any(|b: &RemoteBook| b.url == url) {
-                out.push(RemoteBook { url, name });
+            if !out.books.iter().any(|b| b.url == url) {
+                out.books.push(RemoteBook { url, name });
             }
         }
         Ok(out)
@@ -570,7 +525,7 @@ impl CardDav {
         F: FnMut(ContactWrite<'_>) -> std::result::Result<(), String>,
     {
         let book = ensure_slash(book);
-        if !secure(&book) {
+        if !self.secure(&book) {
             return Err(CardDavError::Insecure(book));
         }
         self.dav.trust_origin(&book);
@@ -671,7 +626,8 @@ impl CardDav {
                 r#"<d:sync-collection xmlns:d="DAV:"><d:sync-token>{}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>"#,
                 escape(token.as_deref().unwrap_or(""))
             );
-            let answer = self.dav.send("REPORT", book, Some("0"), &body).await?;
+            let answer =
+                self.trusted_answer(self.dav.send("REPORT", book, Some("0"), &body).await?)?;
             match answer.status {
                 StatusCode::MULTI_STATUS => {}
                 StatusCode::FORBIDDEN | StatusCode::CONFLICT | StatusCode::BAD_REQUEST
@@ -721,7 +677,7 @@ impl CardDav {
                     continue;
                 }
                 // A card elsewhere is never read with this sign-in.
-                if !on_server(&origin, &url) {
+                if !self.readable(&origin, &answer.url, &url) {
                     continue;
                 }
                 let now = match status {
@@ -789,6 +745,7 @@ impl CardDav {
                 r#"<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>"#,
             )
             .await?;
+        let answer = self.trusted_answer(answer)?;
         let doc = parse(&answer.body)?;
         let mut out = Vec::new();
         for response in children(doc.root_element(), DAV, "response") {
@@ -805,7 +762,7 @@ impl CardDav {
                 || url.ends_with('/')
                 || same_collection(&url, book)
                 || same_collection(&url, &answer.url)
-                || !on_server(&origin, &url)
+                || !self.readable(&origin, &answer.url, &url)
             {
                 continue;
             }
@@ -833,7 +790,7 @@ impl CardDav {
         let body = format!(
             r#"<c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><c:address-data/></d:prop>{hrefs}</c:addressbook-multiget>"#
         );
-        let answer = self.dav.send("REPORT", book, Some("1"), &body).await?;
+        let answer = self.trusted_answer(self.dav.send("REPORT", book, Some("1"), &body).await?)?;
         match answer.status {
             StatusCode::MULTI_STATUS => {}
             // No multiget here.
@@ -918,9 +875,28 @@ impl CardDav {
         Ok(out)
     }
 
+    /// An answer to a sync, refused when a redirect took it to a server
+    /// not trusted: what such a server lists must never remove a card.
+    fn trusted_answer(&self, answer: Answer) -> Result<Answer> {
+        if self.dav.allows(&answer.url) {
+            Ok(answer)
+        } else {
+            Err(CardDavError::Untrusted(answer.url))
+        }
+    }
+
+    /// Whether a card listed by an address book may be read: on the
+    /// book's own server, or on the trusted one a redirect took the
+    /// listing to (an account moved to another shard), never elsewhere.
+    fn readable(&self, book: &url::Origin, answered: &str, card: &str) -> bool {
+        on_server(book, card)
+            || (Url::parse(answered).is_ok_and(|a| on_server(&a.origin(), card))
+                && self.dav.allows(card))
+    }
+
     /// A PROPFIND that must succeed.
     async fn propfind(&self, url: &str, depth: &str, body: &str) -> Result<Answer> {
-        if !secure(url) {
+        if !self.secure(url) {
             return Err(CardDavError::Insecure(url.to_owned()));
         }
         let answer = self.dav.send("PROPFIND", url, Some(depth), body).await?;
@@ -933,19 +909,23 @@ impl CardDav {
             }),
         }
     }
-}
 
-/// Whether an address may carry the sign-in: https only (plain http to
-/// this computer when a test build asks, see
-/// `jmap::allow_loopback_http_for_tests`). This module's own unit tests
-/// talk to their scripted server on 127.0.0.1 without touching the switch
-/// other tests rely on.
-fn secure(url: &str) -> bool {
-    #[cfg(test)]
-    if url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" && crate::jmap::is_loopback(&u)) {
-        return true;
+    /// Whether an address may carry the sign-in: https only (plain http
+    /// to this computer when a test build asks, see
+    /// `jmap::allow_loopback_http_for_tests`). This module's own unit
+    /// tests talk to their scripted server on 127.0.0.1 (or on names
+    /// `Dav::for_tests` sends there) without touching the switch other
+    /// tests rely on.
+    fn secure(&self, url: &str) -> bool {
+        #[cfg(test)]
+        if url::Url::parse(url).is_ok_and(|u| {
+            u.scheme() == "http"
+                && (crate::jmap::is_loopback(&u) || self.dav.plain_http_for_tests())
+        }) {
+            return true;
+        }
+        crate::jmap::credentials_may_go_to(url)
     }
-    crate::jmap::credentials_may_go_to(url)
 }
 
 /// A card read from the server, its photo made a thumbnail. A card that
@@ -1442,6 +1422,10 @@ mod tests {
         (base.replace("127.0.0.1", "localhost"), seen)
     }
 
+    fn allows(plan: &Plan, url: &str) -> bool {
+        plan.trusted.allows(&Url::parse(url).unwrap())
+    }
+
     #[test]
     fn discovery_tries_the_providers_and_the_mail_server_first_and_keeps_dns_inside() {
         let srv = HashMap::from([(
@@ -1468,8 +1452,10 @@ mod tests {
                 start("https://dav.example.com:8443/card/", false),
             ]
         );
-        assert_eq!(p.domains, ["example.com", "fastmail.com"]);
-        // A mail server of its own: it and its domain before the email's.
+        assert!(allows(&p, "https://p01-carddav.fastmail.com/"));
+        assert!(allows(&p, "https://contacts.example.com/"));
+        // A mail server of its own: it first, then the email's domain;
+        // never the mail server's parent.
         let p = plan(
             "alex@example.com",
             Some("mail.example.net"),
@@ -1479,7 +1465,21 @@ mod tests {
             p.starts,
             [
                 start("https://mail.example.net/.well-known/carddav", false),
-                start("https://example.net/.well-known/carddav", false),
+                start("https://example.com/.well-known/carddav", false),
+            ]
+        );
+        assert!(allows(&p, "https://dav.mail.example.net/"));
+        assert!(!allows(&p, "https://example.net/.well-known/carddav"));
+        // The mail server on the email's own domain is tried too, first.
+        let p = plan(
+            "alex@example.com",
+            Some("Mail.Example.com."),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            p.starts,
+            [
+                start("https://mail.example.com/.well-known/carddav", false),
                 start("https://example.com/.well-known/carddav", false),
             ]
         );
@@ -1491,16 +1491,239 @@ mod tests {
                 true
             )]
         );
-        assert_eq!(p.domains, ["gmail.com", "www.googleapis.com"]);
-        // A typed address alone, trusted by its origin only.
+        assert!(!allows(&p, "https://evil.googleapis.com/"));
+        // A typed address alone, trusted with its subdomains, never its
+        // parent nor the mail server.
         let p = plan(
             " https://dav.example.org/b/ ",
             Some("imap.example.com"),
             &srv,
         );
         assert_eq!(p.starts, [start("https://dav.example.org/b/", true)]);
-        assert!(p.domains.is_empty());
+        assert!(allows(&p, "https://dav.example.org:8443/c/"));
+        assert!(allows(&p, "https://p2.dav.example.org/c/"));
+        assert!(!allows(&p, "https://example.org/"));
+        assert!(!allows(&p, "https://imap.example.com/"));
         assert_eq!(plan("", None, &srv), Plan::default());
+    }
+
+    #[test]
+    fn a_mail_server_never_makes_a_public_suffix_trusted() {
+        let none = HashMap::new();
+        for (host, parent) in [
+            ("mail.alice.duckdns.org", "duckdns.org"),
+            ("mail.smith.me.uk", "me.uk"),
+            ("mail.ocn.ne.jp", "ne.jp"),
+            ("nas.synology.me", "synology.me"),
+        ] {
+            let p = plan("alex@example.com", Some(host), &none);
+            assert_eq!(
+                p.starts[0].url,
+                format!("https://{host}/.well-known/carddav")
+            );
+            assert!(allows(&p, &format!("https://{host}/dav/")));
+            assert!(!allows(
+                &p,
+                &format!("https://{parent}/.well-known/carddav")
+            ));
+            assert!(!allows(&p, &format!("https://bob.{parent}/")));
+            assert!(p
+                .starts
+                .iter()
+                .all(|s| !s.url.contains(&format!("//{parent}/"))));
+            // Nor through DNS: an answer pointing to the parent is dropped.
+            let srv = HashMap::from([(host.to_owned(), vec![format!("https://bob.{parent}/")])]);
+            assert_eq!(plan("alex@example.com", Some(host), &srv).starts, p.starts);
+        }
+        // An IP address: its https origin alone.
+        let p = plan("alex@example.com", Some("192.168.1.5"), &none);
+        assert_eq!(p.starts[0].url, "https://192.168.1.5/.well-known/carddav");
+        assert!(allows(&p, "https://192.168.1.5/dav/"));
+        assert!(!allows(&p, "https://192.168.1.5:8443/"));
+        assert!(!allows(&p, "http://192.168.1.5/"));
+        assert!(!allows(&p, "https://1.5/"));
+        let p = plan("alex@example.com", Some("::1"), &none);
+        assert_eq!(p.starts[0].url, "https://[::1]/.well-known/carddav");
+        // A known provider's server typed by the person: the provider is
+        // trusted, as it is from the email.
+        for typed in ["https://contacts.icloud.com/", "contacts.icloud.com"] {
+            let p = plan(typed, None, &none);
+            assert_eq!(
+                p.starts[0],
+                Start {
+                    url: "https://contacts.icloud.com/".into(),
+                    sure: true
+                }
+            );
+            assert!(allows(
+                &p,
+                "https://p42-contacts.icloud.com/123/carddavhome/"
+            ));
+        }
+        // A name in the IDN form or the ASCII one is the same.
+        let p = plan("alex@münchen.example", None, &none);
+        assert_eq!(
+            p.starts,
+            [Start {
+                url: "https://xn--mnchen-3ya.example/.well-known/carddav".into(),
+                sure: false
+            }]
+        );
+        assert!(allows(&p, "https://dav.münchen.example/"));
+        assert!(allows(&p, "https://dav.xn--mnchen-3ya.example/"));
+    }
+
+    /// A CardDAV client whose requests to an iCloud-like provider's
+    /// hosts reach the test servers on this computer.
+    fn on_shards() -> CardDav {
+        CardDav {
+            dav: Dav::for_tests(
+                &basic(),
+                &[
+                    "contacts.icloud.com",
+                    "p42-contacts.icloud.com",
+                    "p43-contacts.icloud.com",
+                ],
+            ),
+        }
+    }
+
+    fn book_at(href: &str, name: &str) -> String {
+        ok(
+            href,
+            &format!("<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype><d:displayname>{name}</d:displayname>"),
+        )
+    }
+
+    #[tokio::test]
+    async fn books_on_another_shard_are_found_listed_and_synced_with_the_trust_kept() {
+        let card_a = card("a", "Ada", "ada@example.com");
+        let (p43, p43_seen) = server(vec![
+            (
+                "REPORT",
+                "/123/books/work/|addressbook-multiget".into(),
+                207,
+                multistatus(&data("/123/books/work/a.vcf", "\"1\"", &card_a)),
+            ),
+            (
+                "REPORT",
+                "/123/books/work/".into(),
+                207,
+                multistatus(&format!(
+                    "{}<d:sync-token>t1</d:sync-token>",
+                    ok("/123/books/work/a.vcf", "<d:getetag>\"1\"</d:getetag>")
+                )),
+            ),
+        ])
+        .await;
+        let p43 = p43.replace("127.0.0.1", "p43-contacts.icloud.com");
+        let work = format!("{p43}/123/books/work/");
+        let (p42, p42_seen) = server(vec![
+            (
+                "PROPFIND",
+                "/123/principal/".into(),
+                207,
+                multistatus(&ok(
+                    "/123/principal/",
+                    "<c:addressbook-home-set><d:href>/123/books/</d:href></c:addressbook-home-set>",
+                )),
+            ),
+            (
+                "PROPFIND",
+                "/123/books/".into(),
+                207,
+                multistatus(&(book_at("/123/books/card/", "Contacts") + &book_at(&work, "Work"))),
+            ),
+            // The account moved to the other shard.
+            ("REPORT", "/123/books/old/".into(), 301, work.clone()),
+        ])
+        .await;
+        let p42 = p42.replace("127.0.0.1", "p42-contacts.icloud.com");
+        let home = format!("{p42}/123/books/");
+        let (front, _) = server(vec![(
+            "PROPFIND",
+            "/".into(),
+            207,
+            multistatus(&ok(
+                "/",
+                &format!("<d:current-user-principal><d:href>{p42}/123/principal/</d:href></d:current-user-principal>"),
+            )),
+        )])
+        .await;
+        let front = format!("{}/", front.replace("127.0.0.1", "contacts.icloud.com"));
+        // Typed by the person: the provider's other shards are trusted.
+        let found = on_shards().discover(&front, None).await.unwrap();
+        assert_eq!(found.home, home);
+        let urls: Vec<&str> = found.books.iter().map(|b| b.url.as_str()).collect();
+        assert_eq!(urls, [format!("{home}card/").as_str(), work.as_str()]);
+        assert!(found.untrusted.is_empty());
+        assert!(found.trust.lines().any(|l| l == "icloud.com"));
+        // A later sync, with the trust kept or (kept before it was) from
+        // the home alone: the same books, and the sign-in follows a
+        // shard move.
+        for trust in [found.trust.as_str(), ""] {
+            let dav = on_shards();
+            dav.trust_saved(&home, trust, None, None);
+            assert_eq!(dav.address_books(&home).await.unwrap().books, found.books);
+            let (cards, _, _) = run(
+                &dav,
+                &format!("{home}old/"),
+                &BookState::default(),
+                &HashMap::new(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(cards.len(), 1);
+        }
+        assert!(bodies(&p43_seen)
+            .iter()
+            .all(|r| r.contains("authorization: Basic ")));
+        assert!(bodies(&p42_seen)
+            .iter()
+            .all(|r| r.contains("authorization: Basic ")));
+        // Without the trust, the book elsewhere is said, not dropped
+        // silently, and a sync that a move takes there is refused as
+        // untrusted, not as a wrong password.
+        let dav = on_shards();
+        let listed = dav.address_books(&home).await.unwrap();
+        assert_eq!(listed.books.len(), 1);
+        assert_eq!(listed.untrusted, std::slice::from_ref(&work));
+        let err = run(
+            &dav,
+            &format!("{home}old/"),
+            &BookState::default(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_after_a_redirect_without_the_sign_in_does_not_stop_discovery() {
+        let (other, _) = elsewhere(vec![("PROPFIND", "/dav/".into(), 401, String::new())]).await;
+        let book = multistatus(&book_at("/books/c/", "Contacts"));
+        let (base, _) = server(vec![
+            ("PROPFIND", "/moved/".into(), 301, format!("{other}/dav/")),
+            ("PROPFIND", "/books/c/".into(), 207, book),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        dav.dav.trust_origin(&base);
+        let start = |path: &str| Start {
+            url: format!("{base}{path}"),
+            sure: true,
+        };
+        let found = dav
+            .discover_among("a", &[start("/moved/"), start("/books/c/")])
+            .await
+            .unwrap();
+        assert_eq!(found.books.len(), 1);
+        let err = dav
+            .discover_among("a", &[start("/moved/")])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
     }
 
     #[tokio::test]
@@ -1580,10 +1803,7 @@ mod tests {
             .discover(&format!("{base}/start/"), None)
             .await
             .unwrap_err();
-        assert!(
-            matches!(&err, CardDavError::Protocol(m) if m.contains("not on a server trusted")),
-            "{err:?}"
-        );
+        assert!(matches!(&err, CardDavError::Untrusted(_)), "{err:?}");
         assert!(other_seen.lock().unwrap().is_empty());
         // A redirect there: followed without the sign-in, and the
         // principal it names there is not asked for at all.
@@ -1591,7 +1811,7 @@ mod tests {
             .discover(&format!("{base}/.well-known/carddav"), None)
             .await
             .unwrap_err();
-        assert!(matches!(err, CardDavError::Protocol(_)), "{err:?}");
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
         let asked = other_seen.lock().unwrap().clone();
         assert_eq!(asked.len(), 1);
         assert!(asked[0].starts_with("PROPFIND /dav/"));

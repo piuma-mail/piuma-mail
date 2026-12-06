@@ -61,12 +61,22 @@ Server answers are parsed with limits; a server cannot make the engine read or w
 folder. Autoconfig answers only fill in a form the user confirms.
 
 Address books (CardDAV, `core/src/carddav.rs`) are read from the user's own server, read only, with
-the account's credentials sent only over https and only to servers trusted for them (`core/src/dav.rs`):
-the address the user typed, a known provider's, or one on the email's or the mail server's domain.
-DNS SRV answers (unauthenticated) count only inside those domains, and a redirect or an href from a
-server that points elsewhere is never followed with the credentials; a card is read only from its
-address book's own server. A sync listing that is cut short never counts as complete, and a
-multiget that leaves cards out fails the sync before its token moves on. Cards
+the account's credentials sent only over https and only to servers trusted for them (`core/src/dav.rs`).
+Calendars (CalDAV, `core/src/calendar.rs`) follow the same rules. Trusted are: the address the user
+typed (its origin, and its host with its subdomains), the email's domain and its subdomains, the mail
+server and its subdomains (an IP address only as its exact origin), and the domains of an explicit
+list of known providers (iCloud's shards, Fastmail, …), also when the user types one of their servers.
+No parent domain is ever trusted by guessing: `mail.alice.duckdns.org` never makes `duckdns.org`
+trusted. Names are compared after IDNA and lowercasing, without the final dot. DNS SRV answers
+(unauthenticated) count only on servers already trusted, and a redirect or an href from a server that
+points elsewhere is never followed with the credentials; a refusal after such a redirect is reported
+as an untrusted server, not a wrong password. What discovery trusted is kept with the calendar or
+address book, so a later refresh trusts the same servers (one kept before that trusts its home, its
+provider and its account's email domain, and the calendars already kept); a calendar or address book
+left out because its server is not trusted is reported and never makes the copy on the device be
+deleted, and a sync answered by a server not trusted is refused. A card is read only from its address
+book's own server, or the trusted one a redirect moved it to. A sync listing that is cut short never
+counts as complete, and a multiget that leaves cards out fails the sync before its token moves on. Cards
 are untrusted input, read by a small parser of our own (`core/src/vcard.rs`): a WebDAV answer is
 capped at 64 MiB, a card at 1 MiB and its photo at 256 KiB, the photo is decoded within the image
 limits and kept as a 96-pixel thumbnail, and a photo given as a link is never fetched, so a card

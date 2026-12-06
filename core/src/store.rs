@@ -1220,7 +1220,10 @@ const MIGRATIONS: &[&str] = &[
         ctag        TEXT,
         synced      INTEGER,
         error       TEXT,
-        error_at    INTEGER
+        error_at    INTEGER,
+        -- The servers its discovery trusted with the sign-in
+        -- (dav::Trusted::to_text), so syncs trust the same ones.
+        trust       TEXT NOT NULL DEFAULT ''
     );
     -- One row per account and address: an address book of no account
     -- (NULL, which UNIQUE would count as always different) too.
@@ -1248,6 +1251,14 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX IF NOT EXISTS contact_email_email ON contact_email (email, pref DESC, card);
     CREATE INDEX IF NOT EXISTS contact_email_pref ON contact_email (pref DESC, card);
     CREATE INDEX IF NOT EXISTS contact_email_card ON contact_email (card);
+    -- The servers a CalDAV account's discovery trusted with the sign-in
+    -- (dav::Trusted::to_text), so refreshes trust the same ones. Each
+    -- device keeps its own, out of the sync space: a source without it
+    -- trusts what its home and account give.
+    CREATE TABLE IF NOT EXISTS calendar_trust (
+        source INTEGER PRIMARY KEY REFERENCES calendar_source(id) ON DELETE CASCADE,
+        trust  TEXT NOT NULL
+    );
 "#,
 ];
 
@@ -1390,6 +1401,9 @@ pub struct AddressBook {
     pub error: Option<String>,
     pub error_at: Option<i64>,
     pub cards: u32,
+    /// The servers its discovery trusted with the sign-in, for
+    /// `CardDav::trust_saved`; empty when not known.
+    pub trust: String,
 }
 
 /// A connected calendar account or feed.
@@ -1407,6 +1421,9 @@ pub struct CalendarSource {
     pub synced: Option<i64>,
     /// How often a feed asks to be read again, in seconds, when it says.
     pub refresh: Option<i64>,
+    /// The servers a CalDAV discovery trusted with the sign-in on this
+    /// device, for `CalDav::trust_saved`; empty when not known.
+    pub trust: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6285,7 +6302,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT b.id, b.account, b.kind, b.home, b.url, b.name, b.username, b.sync_token,
                     b.ctag, b.synced, b.error, b.error_at,
-                    (SELECT COUNT(*) FROM contact_card c WHERE c.book = b.id)
+                    (SELECT COUNT(*) FROM contact_card c WHERE c.book = b.id), b.trust
              FROM address_book b WHERE ?1 IS NULL OR b.account = ?1 ORDER BY b.id",
         )?;
         let rows = stmt.query_map(params![account.map(|a| a.0)], |r| {
@@ -6305,6 +6322,7 @@ impl Store {
                 error: r.get(10)?,
                 error_at: r.get(11)?,
                 cards: r.get(12)?,
+                trust: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -6403,6 +6421,16 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps the servers an address book's discovery trusted
+    /// (`carddav::Found::trust`).
+    pub fn set_address_book_trust(&self, book: i64, trust: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE address_book SET trust = ?2 WHERE id = ?1",
+            params![book, trust],
+        )?;
+        Ok(())
+    }
+
     /// Why an address book can't be read now; the cards already here
     /// stay and are still suggested.
     pub fn set_address_book_error(&self, book: i64, error: &str, at: i64) -> Result<()> {
@@ -6440,7 +6468,8 @@ impl Store {
 
     pub fn calendar_sources(&self) -> Result<Vec<CalendarSource>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, kind, name, url, username, account, synced, every
+            "SELECT id, kind, name, url, username, account, synced, every,
+                    (SELECT trust FROM calendar_trust t WHERE t.source = id)
              FROM calendar_source LEFT JOIN calendar_refresh ON source = id
              ORDER BY id",
         )?;
@@ -6454,6 +6483,7 @@ impl Store {
                 account: r.get::<_, Option<i64>>(5)?.map(AccountId),
                 synced: r.get(6)?,
                 refresh: r.get(7)?,
+                trust: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -6554,6 +6584,17 @@ impl Store {
     }
 
     /// Keeps how often a feed asks to be read again; None forgets it.
+    /// Keeps the servers a CalDAV source's discovery trusted
+    /// (`calendar::Found::trust`), on this device.
+    pub fn set_calendar_trust(&self, source: i64, trust: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO calendar_trust (source, trust) VALUES (?1, ?2)
+             ON CONFLICT (source) DO UPDATE SET trust = excluded.trust",
+            params![source, trust],
+        )?;
+        Ok(())
+    }
+
     pub fn set_calendar_refresh(&self, source: i64, every: Option<i64>) -> Result<()> {
         match every {
             Some(every) => self.conn.execute(
