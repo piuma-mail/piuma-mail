@@ -379,7 +379,7 @@ impl From<JmapError> for EngineError {
 impl From<Pop3Error> for EngineError {
     fn from(e: Pop3Error) -> Self {
         let kind = match &e {
-            Pop3Error::Auth => ErrorKind::WrongPassword,
+            Pop3Error::Auth | Pop3Error::Unsendable => ErrorKind::WrongPassword,
             Pop3Error::Connect { .. }
             | Pop3Error::TimedOut
             | Pop3Error::TokenUnavailable(_)

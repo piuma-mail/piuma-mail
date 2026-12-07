@@ -34,7 +34,7 @@ impl RemoteError {
             self,
             RemoteError::Imap(ImapError::Auth)
                 | RemoteError::Jmap(JmapError::Auth)
-                | RemoteError::Pop3(Pop3Error::Auth)
+                | RemoteError::Pop3(Pop3Error::Auth | Pop3Error::Unsendable)
         )
     }
 
