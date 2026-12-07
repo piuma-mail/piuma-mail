@@ -34,6 +34,19 @@ progress)** these points of section 1 are new and its review checks them:
 
 The other changes (local storage of whole messages, moves, the sync space with older builds,
 retention states, autoconfig, sending, the PR split) are in sections 2 to 8 and are for later PRs.
+A second review of those later sections changed:
+
+- **Whole messages are kept in a separate database, `originals.db`**, next to the main one and
+  keyed by an immutable `message.original_id`, not in a table of the main database: the update
+  backup (`VACUUM INTO`) and `compact()` would copy every original, and a move would rewrite it
+  (section 3, "Whole messages kept here").
+- **`move_local` re-fills the search index's body** for the moved message, inserts with an explicit
+  column list (never `id`) and never touches an original (section 3, "Moves").
+- **Retention**: switching *into* "after N days" from either other choice, and shortening N, restart
+  the count (`pop3_keep_since = now`) with the same confirmation (section 3, "Retention").
+- Smaller points: `AccountCourier` takes an optional store (`remote::send` has none); a device's
+  advertised `schema` is pushed as soon as it rises and merged as a maximum (section 5);
+  `rusqlite`'s `blob` feature; `pop3_seen` is named in the `MESSAGE_CHILDREN` test's exemptions.
 
 ## Goal and limits
 
@@ -84,7 +97,7 @@ becomes a third arm, and most arms are trivial because the server can do almost 
 | `sync_round` | One check (above), then the local inbox scan used by unified views. |
 | `set_seen`, flags, labels, folder create/rename/delete | Local only: applied to the store and **never queued** in `pending_change`. |
 | `move_to` | Local only: `Store::move_local` (section 3, "Moves"). |
-| `raw`, `raw_many`, `attachment` | Read the stored original (`local_original`, section 3) and never open a connection; `attachment` cuts the part out of the original with the existing MIME parser. A too-large placeholder answers "not downloaded", as `Whole::TooLarge` does for export today. |
+| `raw`, `raw_many`, `attachment` | Read the stored original (`originals.db`, section 3) and never open a connection; `attachment` cuts the part out of the original with the existing MIME parser. A too-large placeholder answers "not downloaded", as `Whole::TooLarge` does for export today. |
 | Delete / Erase | Local, plus "delete on the server" marks for the retention rule `when deleted here` (B3), done at the next check. Only **Erase** (Delete forever) and **Empty Trash** mark; moving to Trash, Archive or a folder never does. |
 | `append_draft` | Local only: the draft is kept in the account's local Drafts folder with its original, never uploaded. |
 | `space_notes/put/remove` | Not available: a POP3 account can't hold the sync space (B5). |
@@ -93,13 +106,14 @@ becomes a third arm, and most arms are trivial because the server can do almost 
 
 Callers that read the original before opening a connection (`app/rust/src/api/reply.rs`
 `raw_message` for forward and View source, attachment opening, `transfer.rs` export) first ask
-`Store::local_original` and use it when present, for every account kind; for POP3 it is always
+`Store::original` and use it when present, for every account kind; for POP3 it is always
 present except for placeholders, so no connection is opened. Export of a POP3 account uses the
 local source (as `transfer::Offline` does), never `RemoteSource`.
 
-**Sending and the Sent copy.** `AccountCourier` (`remote.rs`) has no store today. It gains one:
-`AccountCourier::new(account, login, store)` (both callers in `app/rust/src/api/engine.rs` and the
-one in `remote.rs` already hold the store). For POP3:
+**Sending and the Sent copy.** `AccountCourier` (`remote.rs`) has no store today. It gains an
+optional one: `AccountCourier::new(account, login, store: Option<&Mutex<Store>>)`. Both callers in
+`app/rust/src/api/engine.rs` hold the engine's store and pass it; `remote::send` (the check and
+test helper, `remote.rs`) has none and passes `None`, so its signature stays. For POP3:
 
 - `send`: `SmtpConfig::for_account` gets a `Pop3` arm (SMTP settings are the same shape), so the
   `expect("IMAP account")` calls never fire; every `expect("IMAP account")` (5 today) and every
@@ -107,7 +121,9 @@ one in `remote.rs` already hold the store). For POP3:
 - `file`: writes the sent message, with its original, into the account's local Sent through
   `Store::file_local(account, "Sent", raw, message_id)` and returns `Filing::Ours("Sent")`; no new
   `Filing` variant. It is idempotent by `Message-ID` (a crash between filing and
-  `sent_outgoing` files it once), and never fails for network reasons.
+  `sent_outgoing` files it once), and never fails for network reasons. Without a store (only
+  `remote::send`) it returns `Filing::Missing("no local store")`; IMAP and JMAP filing ignore the
+  store and behave as today.
 
 Android's background service runs the same check at the account's interval (the OS may stretch it),
 and notifications use the existing new-mail path.
@@ -139,17 +155,9 @@ ALTER TABLE mailbox ADD COLUMN next_uid INTEGER;            -- set for local = 1
 -- A POP3 email still on the server only (B6 state 5): its LIST size, on the row itself so the
 -- list and MessageSummary read it without a join. NULL for every other message.
 ALTER TABLE message ADD COLUMN server_only_size INTEGER;
-
--- The whole message as received or written, for mail that exists only on this device.
-CREATE TABLE local_original (
-  account INTEGER NOT NULL,
-  mailbox TEXT NOT NULL,
-  uid     INTEGER NOT NULL,
-  size    INTEGER NOT NULL,                -- octets before compression
-  data    BLOB NOT NULL,                   -- raw RFC 822, deflate (flate2)
-  PRIMARY KEY (account, mailbox, uid),
-  FOREIGN KEY (account, mailbox, uid) REFERENCES message(account, mailbox, uid) ON DELETE CASCADE
-);
+-- Its whole message in originals.db (below). Set once, never changed, copied by moves.
+ALTER TABLE message ADD COLUMN original_id INTEGER;
+CREATE INDEX message_original ON message(original_id) WHERE original_id IS NOT NULL;
 
 -- What this device took from the server, so nothing downloads twice.
 CREATE TABLE pop3_seen (
@@ -167,29 +175,73 @@ CREATE INDEX pop3_seen_due ON pop3_seen(account, state, first_seen);
 CREATE INDEX pop3_seen_message ON pop3_seen(account, mailbox, uid);
 ```
 
-### Whole messages kept here (`local_original`)
+### Whole messages kept here (`originals.db`)
 
 Attachments, forward as attachment, View source and mbox export all read the whole message from the
 server today (`remote.raw`/`raw_many`/`attachment`; the `attachment` table holds metadata only). For
-POP3 the server may no longer have it, so the device keeps it:
+POP3 the server may no longer have it, so the device keeps it.
 
-- **What is kept**: every downloaded POP3 message, every message sent from a POP3 account (its Sent
-  copy), every saved draft of a POP3 account, every message imported into a POP3 account's folders.
-  Written in the same transaction as the `message` row (from the private temporary file, with
-  SQLite's incremental blob writing, so a 160 MiB message is never held twice in memory).
+**What is kept**: every downloaded POP3 message, every message sent from a POP3 account (its Sent
+copy), every saved draft of a POP3 account, every message imported into a POP3 account's folders.
+
+**Where: a second SQLite database, `originals.db`**, in the same private folder as the main one
+(`private_files::folder`; the file, its `-wal` and `-shm` get `private_files::database`). Not a table
+of the main database, because the main database is copied whole more often than mail arrives: the
+update backup (`back_up`, `VACUUM INTO`) runs before every migration, `compact()` rewrites the file
+and needs twice its size free, and a 2 GB mailbox of originals would make both slow and likely to
+fail for room. Not loose files either: one file per message means directory scans, a rename dance
+for atomicity and more ways to leave debris. One small schema, written once and never rewritten:
+
+```sql
+-- originals.db, its own user_version and migrations (additive only), auto_vacuum = INCREMENTAL
+-- set when the file is made, WAL like the main database.
+CREATE TABLE original (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a stale reference finds nothing
+  account INTEGER NOT NULL,                  -- for account removal and Storage, no foreign key
+  size    INTEGER NOT NULL,                  -- octets before compression
+  stored  INTEGER NOT NULL,                  -- octets of data
+  made_at INTEGER NOT NULL,                  -- unix s, for the orphan sweep's grace
+  data    BLOB NOT NULL                      -- raw RFC 822, deflate (flate2)
+);
+CREATE INDEX original_account ON original(account);
+```
+
+- **Key**: `message.original_id` points at `original.id`. It is set when the message row is made
+  (or when a placeholder is downloaded) and never changes. A move copies it with the row (section 3,
+  "Moves"), so **moving never reads or writes the blob**; only the main database's small row moves.
+- **Writing** (the order makes a crash leave at most an orphan, never a message without its
+  original): 1. stream the message from the private temporary file into `originals.db` with
+  incremental blob I/O (`zeroblob(stored)`, then `Connection::blob_open`; needs `rusqlite`'s `blob`
+  feature, added in `core/Cargo.toml`), so 160 MiB is never held twice in memory, and commit;
+  2. insert the `message` row with that `original_id` in the main database's transaction. POP3's
+  `DELE` comes only after step 2 has committed (section 6).
+- **Deleting** (Erase, Empty Trash, removing a local folder): the main transaction deletes the
+  `message` rows; after it commits, the same call deletes their `original` rows. A crash in between
+  leaves orphans, which the sweep removes.
+- **Orphan sweep** (in `maintain`, in batches like account removal): `original` rows whose `id` no
+  main `message.original_id` names and whose `made_at` is more than 1 hour old (so a write between
+  its two steps is never swept). The check uses `ATTACH` of the main database read-only from the
+  originals connection, `message_original` keeps it an index lookup per batch.
+- **Consistency check** (same pass, cheap): a `message` whose `original_id` finds no row (e.g. the
+  originals file was lost or restored from an older copy) gets `original_id = NULL` and reads as a
+  placeholder "Original not on this device" (the B6 state 5 row, without Download when the server no
+  longer lists it), never an error loop.
+- **Removing the account** (`start_removing_account`, then `maintain`): messages go in batches as
+  today, then `DELETE FROM original WHERE account = ?` in batches; `PRAGMA incremental_vacuum` gives
+  the room back.
 - **Compression**: deflate via `flate2`, already in the dependency tree through `zip`; added as a
   direct dependency of `core`, no new crate. Mail compresses by roughly a quarter to a half.
-- **Why a table and not files**: it is written and deleted atomically with its message, it moves with
-  it (below), `ON DELETE CASCADE` cleans it up on Erase, Empty Trash and account removal, it is
-  covered by the database's private mode (`private_files.rs`) and its update backup, and there is no
-  second place to keep consistent after a crash.
-- **Cleanup**: Erase and Empty Trash delete the `message` row, the original goes with it. Removing
-  the account (`start_removing_account`, then `maintain` in batches) deletes messages and therefore
-  originals; the freed pages show up in Storage's "free" as today.
-- **Storage accounting**: `AccountStorage` gains `originals: u64` (sum of `octet_length(data)`),
-  shown in Settings › Storage under the account. Nothing in Storage's clean-ups ever drops an
-  original, a body or a message of a local mailbox: it is the only copy. `clear_mailbox` and
-  `drop_renumbered` (UIDVALIDITY changes) refuse a `local = 1` mailbox.
+- **Backups and export.** The update backup covers the main database only: an update never
+  migrates `originals.db` destructively (its migrations are additive and run after the main one), so
+  it needs no copy of its own; if the main database is rolled back to `.before-update`, originals of
+  mail that arrived since become orphans and the main database's `pop3_seen` is rolled back with it,
+  so the messages are downloaded again while the server still has them. The person's own backup of
+  local-only mail is mbox export (B3's "Export these folders"), which reads originals.
+- **Storage accounting**: `AccountStorage` gains `originals: u64` (`SUM(stored)` by account in
+  `originals.db`), shown in Settings › Storage under the account, and the file's free pages count in
+  "free". Nothing in Storage's clean-ups ever drops an original, a body or a message of a local
+  mailbox: it is the only copy. `clear_mailbox` and `drop_renumbered` (UIDVALIDITY changes) refuse
+  a `local = 1` mailbox. `compact()` and `back_up()` are unchanged and never open `originals.db`.
 
 ### Local folders (decision 1)
 
@@ -213,23 +265,38 @@ quiet "On this device" line (B4, alternative A).
 
 Foreign keys are on (`store.rs`, `PRAGMA foreign_keys = ON`) and the tables that hang off a message
 (`message_body`, `attachment`, `attachment_thumb`, `inline_image`, `pec_receipt`, `message_asks`,
-`local_original`, …) reference `message(account, mailbox, uid)` with `ON DELETE CASCADE` and no
+…) reference `message(account, mailbox, uid)` with `ON DELETE CASCADE` and no
 `ON UPDATE`; others hold `(account, mailbox, uid)` with no foreign key (`message_labels`,
 `vault_card`, `preview_stale`, `sender_check`, `attachment_unavailable`, …). So a move is **never an
 `UPDATE` of the message key**. In one transaction, per message:
 
 1. take a new UID from the target's `next_uid`;
-2. `INSERT INTO message SELECT …` the row under `(account, target, new_uid)`, with `folder` set to
-   the target's role (as `folder_role` says);
+2. `INSERT INTO message (account, mailbox, uid, folder, …) SELECT account, target, new_uid,
+   target_role, … FROM message WHERE (account, mailbox, uid) = old`, with an **explicit column
+   list** read once from `pragma_table_info('message')` **leaving out `id`**: on a database that
+   was compacted, `give_messages_an_id` made `id` the `INTEGER PRIMARY KEY`, and the new row must
+   get a new one (the old row still holds the old). `folder` is the target's role (as
+   `folder_role` says); `original_id` and `snooze_until` are copied as they are;
 3. for every table in `MESSAGE_CHILDREN`, `UPDATE … SET mailbox = target, uid = new_uid WHERE
    (account, mailbox, uid) = old` (the new parent exists, so the foreign keys hold);
-4. `UPDATE pop3_seen SET mailbox = target, uid = new_uid WHERE (account, mailbox, uid) = old`
+4. **re-fill the search index's body**: the `message_fts_insert` trigger ran at step 2 while
+   `message_body` still pointed at the old key, so it indexed `''`, and no trigger fires on an
+   `UPDATE` of `message_body` (the old row's index entry goes with it at step 6). So
+   `UPDATE message_fts SET body = (SELECT text FROM message_body WHERE (account, mailbox, uid) =
+   new) WHERE rowid = <new message rowid>` (`last_insert_rowid()` from step 2). The body can't be
+   moved before step 2 instead: `message_body`'s foreign key needs the new parent to exist;
+5. `UPDATE pop3_seen SET mailbox = target, uid = new_uid WHERE (account, mailbox, uid) = old`
    (indexed by `pop3_seen_message`);
-5. `DELETE` the old `message` row, which has no children left.
+6. `DELETE` the old `message` row, which has no children left (`message_fts_delete` drops its index
+   entry).
+
+No step reads or writes an original: it lives in `originals.db` under the unchanged `original_id`.
 
 `MESSAGE_CHILDREN` is one list in `store.rs`; a test reads `sqlite_master` and fails when a table
-with `account`, `mailbox` and `uid` columns is missing from it, so a future table can't be left
-behind. Rows keyed by `Message-ID` (`snooze`, `reply_reminder`) need nothing; `snooze_until` is a
+with `account`, `mailbox` and `uid` columns is neither in it nor in a short `MESSAGE_CHILDREN_EXEMPT`
+list with the reason, so a future table can't be left behind. `pop3_seen` is in the exempt list
+("moved by step 5: its `mailbox`/`uid` are nullable and it outlives the message"), and so is
+`message_fts` if it ever gains those columns (it is keyed by rowid, step 4). Rows keyed by `Message-ID` (`snooze`, `reply_reminder`) need nothing; `snooze_until` is a
 column of `message` and is copied with it. `pop3_seen` moving in the same transaction is what keeps
 "delete when deleted here" pointed at the right server message.
 
@@ -261,15 +328,23 @@ States of a `pop3_seen` row:
 
 - **What gets `DELE`**: rows with `state IN ('stored', 'delete_due')` whose `UIDL` is in this
   session's listing **and** whose `size` equals this session's `LIST` octets, picked by the rule:
-  `days`: `first_seen` (or `pop3_keep_since` if later) older than N days; `deleted`: `delete_due`
-  only; `keep`: none. **Never `too_large`.**
+  `days`: `stored` rows whose `first_seen` (or `pop3_keep_since` if later) is older than N days,
+  plus `delete_due` rows; `deleted`: `delete_due` only; `keep`: none. **Never `too_large`.**
 - **A `UIDL` not listed any more**: `gone_since` is set at the first check that misses it, and the
   row becomes `deleted` (a `stored` message stays in its folder here; that is the point of POP3).
   If it shows up again within 30 days it is not downloaded again.
-- **Switching keep → days**: counting starts at the switch (`pop3_keep_since = now`), so nothing
-  already on the server is deleted in bulk at the next check. The confirmation under the choice says
-  so: "Emails already on the server are deleted 14 days from now, newer ones 14 days after they
-  arrive." Switching to "when I delete it here" applies to what is erased from then on.
+- **Switching into "after N days"**, from "keep" **or** from "when I delete it here": counting
+  starts at the switch (`pop3_keep_since = now`), so nothing already on the server is deleted in
+  bulk at the next check. The confirmation under the choice says so: "Emails already on the server
+  are deleted 14 days from now, newer ones 14 days after they arrive."
+- **Shortening N** while on "after N days" (e.g. 30 → 7) does the same: `pop3_keep_since = now`
+  and the same confirmation with the new number, since otherwise every message between 7 and 30
+  days old would go at the next check. Lengthening N needs nothing (it only deletes later).
+- **Switching to "when I delete it here"** applies to what is erased from then on.
+- **Switching to "keep"** deletes nothing more on the server: pending `delete_due` rows go back to
+  `stored` with `mailbox`/`uid` NULL (the person erased them here, and the server keeps its copy).
+  A later switch into a delete rule doesn't bring them back as `delete_due`; under "after N days"
+  they are `stored` rows like the others, counted from `pop3_keep_since`.
 - **Multi-device**: each device runs the rule on what it downloaded (section 5).
 
 Scale: `pop3_seen` is one short row per message ever downloaded; the existing scale test gains a
@@ -309,8 +384,8 @@ list query with `server_only_size` (no new join, so it stays green).
   brought the row (from the space's device list) when it adds an account here; the account's details
   show "Home came from Anna's MacBook." until dismissed (`arrived_dismissed = 1`). Both columns are
   in `Spec.local` for `account`, so they never sync.
-- `pop3_seen`, `local_original`, local folders and every flag are **not** added to `SYNCED`: they
-  are device state.
+- `pop3_seen`, `originals.db`, `message.original_id`, local folders and every flag are **not**
+  added to `SYNCED`: they are device state.
 - `space_sync::Folder` refuses a POP3 account as the sync mailbox; the picker greys it out (B5), and
   with only POP3 accounts "Turn on sync" is disabled.
 - **Removal from another device.** `space_apply` holds an account's removal today only when it holds
@@ -340,7 +415,14 @@ writing), and `Store::accounts()` then fails the whole list with `UnknownKind("p
    space document untouched, and rows that point at them wait as for a missing reference, which the
    code already does); `Store::accounts()` skips an unknown kind with a log line instead of failing;
    `Device` gains `schema: u32` (`#[serde(default)]`), the highest synced schema the device
-   understands, written by every build from then on.
+   understands, written by every build from then on. Two details make it reliable:
+   - **Pushed when it rises.** `space_sync`'s `pushed` today waits for a table change or
+     `stale_seen` (`TOUCH_EVERY`); it also becomes true when the space's entry for this device
+     has `schema < SCHEMA` (or none), so an updated device advertises itself at its next sync, not
+     hours later, and the gate below opens promptly.
+   - **Merged as a maximum.** Where `open_copies` merges the device lists of several accepted
+     copies (it already takes `last_seen = max`), `schema` is merged the same way (`x.schema =
+     x.schema.max(d.schema)`), so an older copy can't lower it. A device never lowers its own.
 2. **`SCHEMA` 1 → 2** in the POP3 release: the account table gains synced columns. Builds on schema 1
    keep reading what they understand and stop writing (today's `outdated`), as designed.
 3. **Gate**: a POP3 account is written to the space only when every device in the space's list seen
@@ -377,9 +459,10 @@ writing), and `Store::accounts()` then fails the whole list with `UnknownKind("p
 - **Autoconfig.** SRV answers count only for trusted targets, a guessed port 110 only after a
   verified `STLS` (section 4).
 - **Deletion safety.** Nothing is deleted on the server unless the person chose a delete rule;
-  `DELE` only after the body and its original are committed to the database (fsync'd transaction),
-  and an interrupted session deletes nothing (POP3 semantics). Switching to "after N days" never
-  deletes in bulk (section 3).
+  `DELE` only after the original is committed to `originals.db` and the message row (with its
+  `original_id`) to the main database (fsync'd transactions, section 3), and an interrupted session
+  deletes nothing (POP3 semantics). Switching into "after N days" or shortening N never deletes in
+  bulk (section 3).
 - **Local-only mail.** A removal from another device is held while local-only mail exists
   (section 5).
 - **Problem reports** redact POP3 hosts' user names as they do for IMAP; UIDLs are not included.
@@ -395,14 +478,22 @@ writing), and `Store::accounts()` then fails the whole list with `UnknownKind("p
   doesn't extend ours, and no fallback to `PLAIN` after an `[AUTH]` failure.
 - **Store tests**: migration from the previous schema; local folders (with `folder_role` and
   `account_folder`) made for a new POP3 account, from the settings file and from the space;
-  `move_local` keeps every `MESSAGE_CHILDREN` row and `pop3_seen` pointing at the moved message;
-  the `MESSAGE_CHILDREN` completeness test; originals kept for downloaded, sent, drafted and imported
-  mail, gone after Erase, Empty Trash and account removal, counted in `storage()`; "no
-  `pending_change` for POP3"; retention picks (keep, days with `pop3_keep_since`, deleted; never
-  `too_large`; size mismatch skipped); vanished `UIDL` transitions; `hot_lookups_use_an_index`
-  covers the new queries.
+  `move_local` keeps every `MESSAGE_CHILDREN` row and `pop3_seen` pointing at the moved message,
+  and leaves `originals.db` untouched (same `original_id`, file not written); **a body search finds
+  the message after `move_local`**, on a fresh database and on one that went through `compact()`
+  (the `id` column), and the old key finds nothing; the `MESSAGE_CHILDREN` completeness test with
+  its exempt list; originals kept for downloaded, sent, drafted and imported mail, gone after Erase,
+  Empty Trash and account removal, counted in `storage()`; a crash between the two writes (original
+  committed, message not) leaves an orphan the sweep removes only after its grace; a message whose
+  original is missing reads as a placeholder; `back_up()` and `compact()` never touch
+  `originals.db`; the originals file and its `-wal` are private; "no `pending_change` for POP3";
+  retention picks (keep, days with `pop3_keep_since`, deleted; never `too_large`; size mismatch
+  skipped) and the switches (keep → days, deleted → days and N shortened set `pop3_keep_since`;
+  → keep turns `delete_due` back to `stored`); vanished `UIDL` transitions;
+  `hot_lookups_use_an_index` covers the new queries.
 - **Space tests**: an unknown account kind is skipped and `accounts()` still lists the others; a
-  POP3 account isn't written while a device lacks `schema >= 2`; a removal is held with
+  POP3 account isn't written while a device lacks `schema >= 2`; a device whose entry has a lower
+  `schema` pushes at its next sync; merging copies keeps the highest `schema`; a removal is held with
   `local_only`; an arriving POP3 account gets its local folders and `arrived_from`.
 - **Integration against a real server**: `tools/test-pop3-server.sh`, the same pattern as
   `tools/test-imap-server.sh` (Dovecot 2.3 or 2.4 in a `mktemp -d` folder, deleted on exit), with
@@ -429,8 +520,8 @@ interface.
    reachable from the app.
 3. **Engine, older builds** (preparatory, released before PR 4 reaches a release): `space_apply`
    skips unknown account kinds, `accounts()` tolerates them, `Device.schema`. Small, no POP3 code.
-4. **Engine, store and sync**: the migration, `AccountKind::Pop3`, `local_original`, local folders,
-   `move_local`, `Remote::Pop3`, `AccountCourier` with the store, retention, space rules (`SCHEMA` 2,
+4. **Engine, store and sync**: the migration, `AccountKind::Pop3`, `originals.db`, local folders,
+   `move_local`, `Remote::Pop3`, `AccountCourier` with an optional store, retention, space rules (`SCHEMA` 2,
    the gate, held removals), autoconfig. Integration tests against Dovecot.
 5. **App, adding an account**: B1, B2 (bridge `add_pop3_account`, the protocol picker's third
    choice, "Use IMAP instead" / "Use JMAP instead"), B6 states 1 and 6 (no encryption, no UIDL: they
