@@ -1220,7 +1220,10 @@ const MIGRATIONS: &[&str] = &[
         ctag        TEXT,
         synced      INTEGER,
         error       TEXT,
-        error_at    INTEGER
+        error_at    INTEGER,
+        -- The servers its discovery trusted with the sign-in
+        -- (dav::Trusted::to_text), so syncs trust the same ones.
+        trust       TEXT NOT NULL DEFAULT ''
     );
     -- One row per account and address: an address book of no account
     -- (NULL, which UNIQUE would count as always different) too.
@@ -1248,6 +1251,25 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX IF NOT EXISTS contact_email_email ON contact_email (email, pref DESC, card);
     CREATE INDEX IF NOT EXISTS contact_email_pref ON contact_email (pref DESC, card);
     CREATE INDEX IF NOT EXISTS contact_email_card ON contact_email (card);
+    -- The servers a CalDAV account's discovery trusted with the sign-in
+    -- (dav::Trusted::to_text), so refreshes trust the same ones. Each
+    -- device keeps its own, out of the sync space: a source without it
+    -- trusts what its home and account give.
+    CREATE TABLE IF NOT EXISTS calendar_trust (
+        source INTEGER PRIMARY KEY REFERENCES calendar_source(id) ON DELETE CASCADE,
+        trust  TEXT NOT NULL
+    );
+"#,
+    r#"
+    -- Why a calendar source could not be read the last time (a server
+    -- not trusted with the sign-in, a wrong password, no answer), and
+    -- when: what was read before stays. Each device reads its sources,
+    -- so this stays out of the sync space.
+    CREATE TABLE IF NOT EXISTS calendar_error (
+        source INTEGER PRIMARY KEY REFERENCES calendar_source(id) ON DELETE CASCADE,
+        error  TEXT NOT NULL,
+        at     INTEGER NOT NULL
+    );
 "#,
 ];
 
@@ -1390,6 +1412,9 @@ pub struct AddressBook {
     pub error: Option<String>,
     pub error_at: Option<i64>,
     pub cards: u32,
+    /// The servers its discovery trusted with the sign-in, for
+    /// `CardDav::trust_saved`; empty when not known.
+    pub trust: String,
 }
 
 /// A connected calendar account or feed.
@@ -1407,6 +1432,13 @@ pub struct CalendarSource {
     pub synced: Option<i64>,
     /// How often a feed asks to be read again, in seconds, when it says.
     pub refresh: Option<i64>,
+    /// The servers a CalDAV discovery trusted with the sign-in on this
+    /// device, for `CalDav::trust_saved`; empty when not known.
+    pub trust: String,
+    /// Why the last read failed, and when; None after one that worked.
+    /// What was read before stays.
+    pub error: Option<String>,
+    pub error_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6285,7 +6317,7 @@ impl Store {
         let mut stmt = self.conn.prepare(
             "SELECT b.id, b.account, b.kind, b.home, b.url, b.name, b.username, b.sync_token,
                     b.ctag, b.synced, b.error, b.error_at,
-                    (SELECT COUNT(*) FROM contact_card c WHERE c.book = b.id)
+                    (SELECT COUNT(*) FROM contact_card c WHERE c.book = b.id), b.trust
              FROM address_book b WHERE ?1 IS NULL OR b.account = ?1 ORDER BY b.id",
         )?;
         let rows = stmt.query_map(params![account.map(|a| a.0)], |r| {
@@ -6305,6 +6337,7 @@ impl Store {
                 error: r.get(10)?,
                 error_at: r.get(11)?,
                 cards: r.get(12)?,
+                trust: r.get(13)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -6407,6 +6440,16 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps the servers an address book's discovery trusted
+    /// (`carddav::Found::trust`).
+    pub fn set_address_book_trust(&self, book: i64, trust: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE address_book SET trust = ?2 WHERE id = ?1",
+            params![book, trust],
+        )?;
+        Ok(())
+    }
+
     /// Why an address book can't be read now; the cards already here
     /// stay and are still suggested.
     pub fn set_address_book_error(&self, book: i64, error: &str, at: i64) -> Result<()> {
@@ -6444,7 +6487,10 @@ impl Store {
 
     pub fn calendar_sources(&self) -> Result<Vec<CalendarSource>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, kind, name, url, username, account, synced, every
+            "SELECT id, kind, name, url, username, account, synced, every,
+                    (SELECT trust FROM calendar_trust t WHERE t.source = id),
+                    (SELECT error FROM calendar_error e WHERE e.source = id),
+                    (SELECT at FROM calendar_error e WHERE e.source = id)
              FROM calendar_source LEFT JOIN calendar_refresh ON source = id
              ORDER BY id",
         )?;
@@ -6458,6 +6504,9 @@ impl Store {
                 account: r.get::<_, Option<i64>>(5)?.map(AccountId),
                 synced: r.get(6)?,
                 refresh: r.get(7)?,
+                trust: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                error: r.get(9)?,
+                error_at: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -6554,6 +6603,35 @@ impl Store {
             "UPDATE calendar_source SET synced = ?2 WHERE id = ?1",
             params![source, at],
         )?;
+        Ok(())
+    }
+
+    /// Keeps the servers a CalDAV source's discovery trusted
+    /// (`calendar::Found::trust`), on this device.
+    pub fn set_calendar_trust(&self, source: i64, trust: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO calendar_trust (source, trust) VALUES (?1, ?2)
+             ON CONFLICT (source) DO UPDATE SET trust = excluded.trust",
+            params![source, trust],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps why a source could not be read (at `at`, Unix seconds), on
+    /// this device; None, after a read that worked, forgets it. Nothing
+    /// read before is touched.
+    pub fn set_calendar_error(&self, source: i64, error: Option<&str>, at: i64) -> Result<()> {
+        match error {
+            Some(error) => self.conn.execute(
+                "INSERT INTO calendar_error (source, error, at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (source) DO UPDATE SET error = excluded.error, at = excluded.at",
+                params![source, error, at],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM calendar_error WHERE source = ?1",
+                params![source],
+            )?,
+        };
         Ok(())
     }
 
@@ -16305,6 +16383,41 @@ From: <help@bank.example>\r\n\r\nHi";
             (r.value.as_str(), r.matched, r.last_run),
             ("@acme.com", 2, Some(1000))
         );
+    }
+
+    #[test]
+    fn a_calendar_source_keeps_why_it_could_not_be_read() {
+        let mut store = Store::open_in_memory().unwrap();
+        let id = store
+            .add_calendar_source("caldav", "Work", "https://dav.example.com/", "a", None)
+            .unwrap();
+        store
+            .set_calendars(
+                id,
+                &[crate::calendar::RemoteCalendar {
+                    url: "https://dav.example.com/cal/".into(),
+                    name: "Cal".into(),
+                    color: None,
+                    read_only: false,
+                }],
+            )
+            .unwrap();
+        let error = |s: &Store| {
+            let source = &s.calendar_sources().unwrap()[0];
+            (source.error.clone(), source.error_at)
+        };
+        assert_eq!(error(&store), (None, None));
+        store
+            .set_calendar_error(id, Some("not trusted"), 1000)
+            .unwrap();
+        assert_eq!(error(&store), (Some("not trusted".into()), Some(1000)));
+        // Saying so never forgets what was read.
+        assert_eq!(store.calendars().unwrap().len(), 1);
+        store.set_calendar_error(id, None, 2000).unwrap();
+        assert_eq!(error(&store), (None, None));
+        store.set_calendar_error(id, Some("x"), 3000).unwrap();
+        store.delete_calendar_source(id).unwrap();
+        assert!(store.calendar_sources().unwrap().is_empty());
     }
 
     #[test]

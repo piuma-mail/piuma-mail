@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::dav::{
     child, children, ensure_slash, href_in, join, last_segment, ok_prop, parse, Auth, Dav,
-    DavError, DAV,
+    DavError, Service, Start, Trusted, DAV,
 };
 use crate::invite::{self, Invite};
 
@@ -33,6 +33,10 @@ pub enum CalendarError {
     Status { url: String, status: u16 },
     #[error("unexpected answer: {0}")]
     Protocol(String),
+    /// An address outside the servers trusted with the sign-in, or one a
+    /// redirect took the sign-in away from.
+    #[error("{0} is not on a server trusted with the sign-in")]
+    Untrusted(String),
 }
 
 pub type Result<T> = std::result::Result<T, CalendarError>;
@@ -44,9 +48,7 @@ impl From<DavError> for CalendarError {
             DavError::Connect { url, detail } => Self::Connect { url, detail },
             DavError::Certificate(r) => Self::Certificate(r),
             DavError::Protocol(m) => Self::Protocol(m),
-            DavError::Untrusted(url) => {
-                Self::Protocol(format!("{url} is not on a server trusted with the sign-in"))
-            }
+            DavError::Untrusted(url) => Self::Untrusted(url),
         }
     }
 }
@@ -69,6 +71,21 @@ pub struct Found {
     /// Where the calendars live, to look again later.
     pub home: String,
     pub calendars: Vec<RemoteCalendar>,
+    /// Calendars on servers not trusted with the sign-in: left out, to
+    /// say so.
+    pub untrusted: Vec<String>,
+    /// The servers discovery trusted, to keep with the source and give
+    /// back to [`CalDav::trust_saved`] (`dav::Trusted::to_text`).
+    pub trust: String,
+}
+
+/// The calendars in a home.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub calendars: Vec<RemoteCalendar>,
+    /// Calendars on servers not trusted with the sign-in: left out,
+    /// never a reason to forget a calendar kept here.
+    pub untrusted: Vec<String>,
 }
 
 /// Signs in to a CalDAV account.
@@ -76,54 +93,33 @@ pub struct CalDav {
     dav: Dav,
 }
 
-/// Where to start looking for an address: a URL as it is, the servers
-/// big providers use, then the domain's well-known address.
-pub fn starts(address: &str) -> Vec<String> {
-    let address = address.trim();
-    if address.starts_with("https://") || address.starts_with("http://") {
-        return vec![address.to_owned()];
-    }
-    let domain = address
-        .rsplit_once('@')
-        .map_or(address, |(_, d)| d)
-        .trim_end_matches('/')
-        .to_ascii_lowercase();
-    match domain.as_str() {
-        "icloud.com" | "me.com" | "mac.com" => vec!["https://caldav.icloud.com/".into()],
+/// A known provider's CalDAV server for an email domain, and the domain
+/// its servers live on (iCloud keeps calendars on
+/// `pNN-caldav.icloud.com`).
+fn provider(domain: &str) -> Option<(&'static str, &'static str)> {
+    Some(match domain {
+        "icloud.com" | "me.com" | "mac.com" => ("https://caldav.icloud.com/", "icloud.com"),
         "fastmail.com" | "fastmail.fm" | "messagingengine.com" => {
-            vec!["https://caldav.fastmail.com/".into()]
+            ("https://caldav.fastmail.com/", "fastmail.com")
         }
-        "" => vec![],
-        _ => vec![
-            format!("https://{domain}/.well-known/caldav"),
-            format!("https://caldav.{domain}/.well-known/caldav"),
-            format!("https://caldav.{domain}/"),
-        ],
-    }
+        _ => return None,
+    })
 }
 
-/// The domains whose servers may get the sign-in while looking for an
-/// address's calendars: the email's domain and, for a known provider, its
-/// own (iCloud keeps calendars on `pNN-caldav.icloud.com`). A URL typed
-/// by the person is trusted by its origin alone.
-fn trusted_domains(address: &str) -> Vec<String> {
-    let address = address.trim();
-    if address.contains("://") {
-        return Vec::new();
-    }
-    let domain = address
-        .rsplit_once('@')
-        .map_or(address, |(_, d)| d)
-        .trim_end_matches('/')
-        .to_ascii_lowercase();
-    let provider = match domain.as_str() {
-        "icloud.com" | "me.com" | "mac.com" => Some("icloud.com"),
-        "fastmail.com" | "fastmail.fm" | "messagingengine.com" => Some("fastmail.com"),
-        _ => None,
-    };
-    std::iter::once(domain.clone())
-        .chain(provider.map(str::to_owned))
-        .filter(|d| !d.is_empty())
+const SERVICE: Service = Service {
+    well_known: "caldav",
+    provider,
+    subdomain: Some("caldav"),
+};
+
+/// Where to start looking for an address without a mail server: a URL
+/// as it is, the servers big providers use, then the domain's
+/// well-known address and its `caldav.` server.
+pub fn starts(address: &str) -> Vec<String> {
+    crate::dav::plan(&SERVICE, address, None, &Default::default())
+        .starts
+        .into_iter()
+        .map(|s| s.url)
         .collect()
 }
 
@@ -158,26 +154,77 @@ impl CalDav {
     }
 
     /// Finds the calendars of an address: an email address or a server.
-    /// Only the servers of [`starts`], those on the address's domain and a
-    /// known provider's get the password: hrefs and redirects elsewhere
-    /// are not followed with it.
-    pub async fn discover(&self, address: &str) -> Result<Found> {
-        let mut last = CalendarError::NotFound(address.trim().to_owned());
-        for domain in trusted_domains(address) {
-            self.dav.trust_domain(&domain);
+    /// `mail_host` is the account's IMAP (or JMAP) server, tried after
+    /// the known providers. The password only goes to the servers of
+    /// `dav::plan`: hrefs and redirects elsewhere are not followed with it.
+    pub async fn discover(&self, address: &str, mail_host: Option<&str>) -> Result<Found> {
+        let address = address.trim();
+        let plan = crate::dav::plan(&SERVICE, address, mail_host, &Default::default());
+        self.dav.trust(&plan.trusted);
+        let mut found = self.discover_among(address, &plan.starts).await?;
+        // The plan's rules, not whatever else this client was told.
+        found.trust = plan.trusted.to_text();
+        Ok(found)
+    }
+
+    /// Trusts again what discovery trusted for a source kept on this
+    /// device: `trust` as [`Found::trust`] gave it; for one kept without
+    /// it (connected before it was kept, or on another device), what
+    /// discovery trusts for its `home` typed as an address and for the
+    /// account's `email` and `mail_host` (its IMAP or JMAP server, as
+    /// [`Self::discover`] took it). Call [`Self::trust_kept`] for each
+    /// calendar kept too, before [`Self::calendars`].
+    pub fn trust_saved(
+        &self,
+        home: &str,
+        trust: &str,
+        email: Option<&str>,
+        mail_host: Option<&str>,
+    ) {
+        let kept = Trusted::from_text(trust);
+        if kept.is_empty() {
+            let none = Default::default();
+            self.dav
+                .trust(&crate::dav::plan(&SERVICE, home, None, &none).trusted);
+            if let Some(email) = email {
+                self.dav
+                    .trust(&crate::dav::plan(&SERVICE, email, mail_host, &none).trusted);
+            }
+        } else {
+            self.dav.trust(&kept);
         }
-        let starts = starts(address);
-        for start in &starts {
-            self.dav.trust_origin(start);
-        }
+    }
+
+    /// Trusts the server of a calendar kept on this device: one listed
+    /// by a discovery before, so it stays readable and listed.
+    pub fn trust_kept(&self, calendar: &str) {
+        self.dav.trust_origin(calendar);
+    }
+
+    /// Tries the starts in order. A refused sign-in where the plan is
+    /// sure (a provider's server, the address typed) stops the search;
+    /// elsewhere it may be a server that is not this account's, and the
+    /// search goes on, ending on the refusal if nothing else was found.
+    /// A redirect away from the trusted servers is a start that led
+    /// nowhere.
+    async fn discover_among(&self, address: &str, starts: &[Start]) -> Result<Found> {
+        let mut last = CalendarError::NotFound(address.to_owned());
+        let mut refused = false;
         for start in starts {
-            match self.discover_from(&start).await {
+            match self.discover_from(&start.url).await {
                 Ok(found) => return Ok(found),
-                Err(CalendarError::WrongPassword) => return Err(CalendarError::WrongPassword),
+                Err(CalendarError::WrongPassword) if start.sure => {
+                    return Err(CalendarError::WrongPassword)
+                }
+                Err(CalendarError::WrongPassword) => refused = true,
                 Err(e) => last = e,
             }
         }
-        Err(last)
+        Err(if refused {
+            CalendarError::WrongPassword
+        } else {
+            last
+        })
     }
 
     async fn discover_from(&self, start: &str) -> Result<Found> {
@@ -206,18 +253,32 @@ impl CalDav {
             home = href_in(&parse(&body)?, CALDAV, "calendar-home-set").map(|h| join(&at, &h));
         }
         let home = home.ok_or_else(|| CalendarError::NotFound(start.to_owned()))?;
-        let calendars = self.calendars_at(&home).await?;
-        Ok(Found { home, calendars })
+        let listing = self.calendars_at(&home).await?;
+        if listing.calendars.is_empty() {
+            if let Some(url) = listing.untrusted.first() {
+                return Err(CalendarError::Untrusted(url.clone()));
+            }
+        }
+        Ok(Found {
+            home,
+            calendars: listing.calendars,
+            untrusted: listing.untrusted,
+            trust: String::new(),
+        })
     }
 
     /// The calendars in a calendar home, those that hold events. `home`
-    /// is trusted as the caller's: one found by [`Self::discover`].
-    pub async fn calendars(&self, home: &str) -> Result<Vec<RemoteCalendar>> {
+    /// is trusted as the caller's: one found by [`Self::discover`]; call
+    /// [`Self::trust_saved`] and [`Self::trust_kept`] first, so calendars
+    /// on the servers discovery trusted (another shard of the same
+    /// provider) are listed too. A calendar on a server not trusted is in
+    /// [`Listing::untrusted`]: the caller keeps it if it had it.
+    pub async fn calendars(&self, home: &str) -> Result<Listing> {
         self.dav.trust_origin(home);
         self.calendars_at(home).await
     }
 
-    async fn calendars_at(&self, home: &str) -> Result<Vec<RemoteCalendar>> {
+    async fn calendars_at(&self, home: &str) -> Result<Listing> {
         let (at, body) = self
             .dav(
                 "PROPFIND",
@@ -227,7 +288,7 @@ impl CalDav {
             )
             .await?;
         let doc = parse(&body)?;
-        let mut out = Vec::new();
+        let mut out = Listing::default();
         for response in children(doc.root_element(), DAV, "response") {
             let Some(href) = child(response, DAV, "href").and_then(|h| h.text()) else {
                 continue;
@@ -261,8 +322,12 @@ impl CalDav {
                 .and_then(|c| c.text())
                 .and_then(colour);
             let url = join(&at, href.trim());
-            // A calendar on a server not trusted could never be read.
+            // A calendar on a server not trusted could never be read:
+            // said, not listed.
             if !self.dav.allows(&url) {
+                if !out.untrusted.contains(&url) {
+                    out.untrusted.push(url);
+                }
                 continue;
             }
             let name = child(prop, DAV, "displayname")
@@ -271,7 +336,7 @@ impl CalDav {
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| last_segment(&url));
-            out.push(RemoteCalendar {
+            out.calendars.push(RemoteCalendar {
                 url,
                 name,
                 color,
@@ -450,8 +515,6 @@ mod tests {
         assert_eq!(colour("#12"), None);
         assert_eq!(colour("blue"), None);
     }
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
     async fn server(
         routes: Vec<(&'static str, &'static str, u16, String)>,
@@ -492,13 +555,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cross_origin_redirects_strip_authorization_for_the_entire_chain() {
+    async fn a_cross_origin_redirect_is_untrusted_and_never_followed() {
         for change_host in [false, true] {
-            // A different port is a different origin, even on the same host.
-            let (target, target_seen) = server(vec![
-                ("REPORT", "/redirect", 301, "/calendar".into()),
-                ("REPORT", "/calendar", 207, "calendar".into()),
-            ])
+            // A different port is a different origin, even on the same
+            // host. What answers there (a captive portal, a parked
+            // domain: here an empty listing) must never become data.
+            let (target, target_seen) = server(vec![(
+                "REPORT",
+                "/calendar",
+                207,
+                "<d:multistatus xmlns:d=\"DAV:\"/>".into(),
+            )])
             .await;
             let target = if change_host {
                 target.replace("127.0.0.1", "localhost")
@@ -509,73 +576,84 @@ mod tests {
                 "REPORT",
                 "/start",
                 301,
-                format!("{target}/redirect"),
+                format!("{target}/calendar"),
             )])
             .await;
             let dav = CalDav::new("user", "password").unwrap();
             dav.dav.trust_origin(&base);
-            let result = dav
+            let err = dav
                 .dav("REPORT", &format!("{base}/start"), "1", "body")
-                .await;
-            assert_eq!(
-                result.unwrap(),
-                (format!("{target}/calendar"), "calendar".into())
-            );
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
             assert!(seen.lock().unwrap()[0].contains("authorization: Basic "));
-            let requests = target_seen.lock().unwrap();
-            assert_eq!(requests.len(), 2);
-            for request in requests.iter() {
-                assert!(!request.to_ascii_lowercase().contains("authorization:"));
-                assert!(request.starts_with("REPORT "));
-                assert!(request.ends_with("body"));
-            }
+            assert!(target_seen.lock().unwrap().is_empty());
+            // And never as events: a refresh gets the error, not an
+            // empty calendar to replace the kept one with.
+            let err = dav
+                .events(&format!("{base}/start"), 0, 1)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
         }
     }
 
     #[tokio::test]
-    async fn returning_to_the_original_origin_does_not_restore_authorization() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let base = format!("http://127.0.0.1:{port}");
-        let destination = format!("{base}/return");
-        let task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for location in [
-                Some(format!("http://localhost:{port}/redirect")),
-                Some(destination),
-                None,
-            ] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                loop {
-                    let mut chunk = [0; 4096];
-                    let n = socket.read(&mut chunk).await.unwrap();
-                    assert_ne!(n, 0);
-                    request.extend_from_slice(&chunk[..n]);
-                    if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                requests.push(String::from_utf8(request).unwrap());
-                let response = match location {
-                    Some(url) => format!("HTTP/1.1 301 X\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
-                    None => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
-                };
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            requests
-        });
+    async fn a_bounce_back_to_the_original_origin_is_untrusted() {
+        let (base, seen) = server(vec![(
+            "PROPFIND",
+            "/return",
+            207,
+            "<d:multistatus xmlns:d=\"DAV:\"/>".into(),
+        )])
+        .await;
+        let (hop, hop_seen) = server(vec![(
+            "PROPFIND",
+            "/redirect",
+            301,
+            format!("{base}/return"),
+        )])
+        .await;
+        let hop = hop.replace("127.0.0.1", "localhost");
+        let (start, _) = server(vec![("PROPFIND", "/start", 301, format!("{hop}/redirect"))]).await;
         let dav = CalDav::new("user", "password").unwrap();
+        dav.dav.trust_origin(&start);
         dav.dav.trust_origin(&base);
-        let result = dav
-            .dav("PROPFIND", &format!("{base}/start"), "0", "")
-            .await
-            .unwrap();
-        assert_eq!(result, (format!("{base}/return"), String::new()));
-        let requests = task.await.unwrap();
-        assert!(requests[0].contains("authorization: Basic "));
-        assert!(!requests[1].contains("authorization:"));
-        assert!(!requests[2].contains("authorization:"));
+        // A listing that came this way would forget every calendar.
+        let err = dav.calendars(&format!("{start}/start")).await.unwrap_err();
+        assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
+        assert!(hop_seen.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_trusts_the_mail_server_of_an_account_calendar() {
+        // An account calendar kept without its trust (synced from another
+        // device, or from before it was kept): its home on one host under
+        // the mail server, a calendar on a sibling one. Discovery trusted
+        // the mail server's subdomains; the refresh must too.
+        let (cal_server, seen) = server(vec![(
+            "REPORT",
+            "/cal/work/",
+            207,
+            "<d:multistatus xmlns:d=\"DAV:\"/>".into(),
+        )])
+        .await;
+        let work = format!(
+            "{}/cal/work/",
+            cal_server.replace("127.0.0.1", "cal.mail.example.net")
+        );
+        let home = "https://dav.mail.example.net/home/";
+        let hosts = ["cal.mail.example.net"];
+        let without = on(&hosts);
+        without.trust_saved(home, "", Some("alex@example.com"), None);
+        assert!(!without.dav.allows(&work));
+        let with = on(&hosts);
+        with.trust_saved(home, "", Some("alex@example.com"), Some("mail.example.net"));
+        assert!(with.dav.allows(&work));
+        // Listed by the home, it is listed, not left out as untrusted.
+        assert!(with.dav.allows(&work.replace("/cal/work/", "/cal/other/")));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -613,7 +691,7 @@ END:VCALENDAR
         .await;
         let dav = CalDav::new("teo", "secret").unwrap();
         let found = dav
-            .discover(&format!("{base}/.well-known/caldav"))
+            .discover(&format!("{base}/.well-known/caldav"), None)
             .await
             .unwrap();
         assert_eq!(found.home, format!("{base}/cal/teo/"));
@@ -667,17 +745,12 @@ END:VCALENDAR
         );
         let (base, _) = server(vec![("PROPFIND", "/dav/", 207, principal)]).await;
         let dav = CalDav::new("teo", "secret").unwrap();
-        let err = dav.discover(&format!("{base}/dav/")).await.unwrap_err();
-        assert!(
-            matches!(&err, CalendarError::Protocol(m) if m.contains("not on a server trusted")),
-            "{err:?}"
-        );
+        let err = dav
+            .discover(&format!("{base}/dav/"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(&err, CalendarError::Untrusted(_)), "{err:?}");
         assert!(other_seen.lock().unwrap().is_empty());
-        assert_eq!(
-            trusted_domains("Teo@me.com"),
-            ["me.com".to_owned(), "icloud.com".to_owned()]
-        );
-        assert!(trusted_domains("https://cloud.example.com/").is_empty());
     }
 
     #[tokio::test]
@@ -685,7 +758,301 @@ END:VCALENDAR
         let (base, _) = server(vec![("PROPFIND", "/dav/", 401, String::new())]).await;
         let dav = CalDav::new("teo", "nope").unwrap();
         assert!(matches!(
-            dav.discover(&format!("{base}/dav/")).await,
+            dav.discover(&format!("{base}/dav/"), None).await,
+            Err(CalendarError::WrongPassword)
+        ));
+    }
+
+    fn plan(address: &str, mail_host: Option<&str>) -> crate::dav::Plan {
+        crate::dav::plan(&SERVICE, address, mail_host, &Default::default())
+    }
+
+    fn allows(plan: &crate::dav::Plan, url: &str) -> bool {
+        plan.trusted.allows(&Url::parse(url).unwrap())
+    }
+
+    #[test]
+    fn discovery_tries_the_provider_then_the_mail_server_then_guesses() {
+        let start = |url: &str, sure| Start {
+            url: url.into(),
+            sure,
+        };
+        // The mail server first, even on the email's own domain; only
+        // then the domain's guesses, none of them sure.
+        let p = plan("alex@example.com", Some("Mail.Example.com."));
+        assert_eq!(
+            p.starts,
+            [
+                start("https://mail.example.com/.well-known/caldav", false),
+                start("https://example.com/.well-known/caldav", false),
+                start("https://caldav.example.com/.well-known/caldav", false),
+                start("https://caldav.example.com/", false),
+            ]
+        );
+        // A mail server elsewhere: it and its subdomains, never its parent.
+        let p = plan("alex@example.com", Some("mail.alice.example.net"));
+        assert!(allows(
+            &p,
+            "https://mail.alice.example.net/.well-known/caldav"
+        ));
+        assert!(allows(&p, "https://dav.mail.alice.example.net/"));
+        assert!(!allows(&p, "https://alice.example.net/"));
+        assert!(!allows(&p, "https://example.net/"));
+        // iCloud by the email, by the mail server, or typed: the
+        // provider's servers, its shards included.
+        for p in [
+            plan("Alex@me.com", None),
+            plan("alex@example.com", Some("imap.mail.me.com")),
+            plan("https://caldav.icloud.com/", None),
+            plan("caldav.icloud.com", None),
+        ] {
+            assert_eq!(p.starts[0], start("https://caldav.icloud.com/", true));
+            assert!(allows(&p, "https://p42-caldav.icloud.com/123/calendars/"));
+            assert!(!allows(&p, "https://icloud.com.evil.example/"));
+        }
+        assert_eq!(starts("alex@me.com"), ["https://caldav.icloud.com/"]);
+    }
+
+    #[test]
+    fn a_domain_of_one_label_is_never_guessed_on() {
+        // "alice@com" would otherwise try (and trust) caldav.com, a
+        // stranger's server.
+        for address in ["alice@com", "com", "alice@localhost", "COM."] {
+            let p = plan(address, None);
+            assert!(p.starts.is_empty(), "{address}: {:?}", p.starts);
+            assert!(p.trusted.is_empty(), "{address}");
+            assert!(!allows(&p, "https://caldav.com/"));
+            assert!(!allows(&p, "https://com/.well-known/caldav"));
+        }
+        // A mail server of one label (a NAS at home) is still tried, as
+        // its own origin, and nothing guessed beside it.
+        let p = plan("alice@com", Some("nas"));
+        assert_eq!(
+            p.starts,
+            [Start {
+                url: "https://nas/.well-known/caldav".into(),
+                sure: false
+            }]
+        );
+        assert!(!allows(&p, "https://caldav.com/"));
+        // Every start is one the rules trust, never trusted for being one.
+        for p in [
+            plan("alex@example.com", Some("mail.example.net")),
+            plan("alex@me.com", None),
+            plan("https://cloud.example.com/dav", None),
+        ] {
+            for s in &p.starts {
+                assert!(allows(&p, &s.url), "{}", s.url);
+            }
+        }
+    }
+
+    /// A CalDAV client whose requests to these hosts reach the test
+    /// servers on this computer.
+    fn on(hosts: &[&str]) -> CalDav {
+        let auth = Auth::Basic {
+            username: "teo".into(),
+            password: "secret".into(),
+        };
+        CalDav {
+            dav: Dav::for_tests(&auth, hosts),
+        }
+    }
+
+    const SHARDS: [&str; 3] = [
+        "caldav.icloud.com",
+        "p42-caldav.icloud.com",
+        "p43-caldav.icloud.com",
+    ];
+
+    /// An iCloud-like account, each host a server on this computer: the
+    /// typed server names the principal on one shard (p42), whose home
+    /// lists a calendar there and one on another shard (p43).
+    struct Icloud {
+        front: String,
+        home: String,
+        work: String,
+        p42: crate::dav::test_server::Seen,
+        p43: crate::dav::test_server::Seen,
+    }
+
+    async fn icloud() -> Icloud {
+        let ms = |inner: String| {
+            format!(
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{inner}</d:multistatus>"#
+            )
+        };
+        let cal = |href: &str, name: &str| {
+            format!(
+                r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>{name}</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#
+            )
+        };
+        let (p43, p43_seen) = server(vec![
+            ("REPORT", "/123/calendars/work/", 207, ms(String::new())),
+            ("PROPFIND", "/moved/", 207, ms(String::new())),
+        ])
+        .await;
+        let p43 = p43.replace("127.0.0.1", "p43-caldav.icloud.com");
+        let work = format!("{p43}/123/calendars/work/");
+        let (p42, p42_seen) = server(vec![
+            (
+                "PROPFIND",
+                "/123/principal/",
+                207,
+                ms(r#"<d:response><d:href>/123/principal/</d:href><d:propstat><d:prop><c:calendar-home-set><d:href>/123/calendars/</d:href></c:calendar-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#.into()),
+            ),
+            (
+                "PROPFIND",
+                "/123/calendars/",
+                207,
+                ms(cal("/123/calendars/home/", "Home") + &cal(&work, "Work")),
+            ),
+            ("REPORT", "/123/calendars/home/", 207, ms(String::new())),
+            // The account moved to the other shard.
+            ("REPORT", "/123/calendars/old/", 301, format!("{p43}/123/calendars/work/")),
+        ])
+        .await;
+        let p42 = p42.replace("127.0.0.1", "p42-caldav.icloud.com");
+        let (front, _) = server(vec![(
+            "PROPFIND",
+            "/",
+            207,
+            ms(format!(r#"<d:response><d:href>/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>{p42}/123/principal/</d:href></d:current-user-principal></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#)),
+        )])
+        .await;
+        Icloud {
+            front: format!("{}/", front.replace("127.0.0.1", "caldav.icloud.com")),
+            home: format!("{p42}/123/calendars/"),
+            work,
+            p42: p42_seen,
+            p43: p43_seen,
+        }
+    }
+
+    fn signed_in(seen: &crate::dav::test_server::Seen) -> bool {
+        let seen = seen.lock().unwrap();
+        !seen.is_empty()
+            && seen
+                .iter()
+                .all(|r| r.contains("authorization: Basic dGVvOnNlY3JldA=="))
+    }
+
+    #[tokio::test]
+    async fn a_typed_provider_server_finds_calendars_on_its_other_shards() {
+        let i = icloud().await;
+        let found = on(&SHARDS).discover(&i.front, None).await.unwrap();
+        assert_eq!(found.home, i.home);
+        let urls: Vec<&str> = found.calendars.iter().map(|c| c.url.as_str()).collect();
+        assert_eq!(urls, [format!("{}home/", i.home).as_str(), i.work.as_str()]);
+        assert!(found.untrusted.is_empty());
+        assert!(signed_in(&i.p42));
+        // What it trusted is kept, the provider's domain with it.
+        assert!(
+            found.trust.lines().any(|l| l == "icloud.com"),
+            "{}",
+            found.trust
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_trusts_what_discovery_did_and_keeps_old_calendars() {
+        let i = icloud().await;
+        let found = on(&SHARDS).discover(&i.front, None).await.unwrap();
+        // A refresh: a new client, the trust kept with the source.
+        let dav = on(&SHARDS);
+        dav.trust_saved(&i.home, &found.trust, None, None);
+        let listing = dav.calendars(&i.home).await.unwrap();
+        assert_eq!(listing.calendars, found.calendars);
+        dav.events(&i.work, 0, 1).await.unwrap();
+        assert!(signed_in(&i.p43));
+        // A source connected before the trust was kept: its home's
+        // provider is trusted all the same.
+        let dav = on(&SHARDS);
+        dav.trust_saved(&i.home, "", None, None);
+        assert_eq!(dav.calendars(&i.home).await.unwrap(), listing);
+        // And a calendar kept from back then, on a server no rule
+        // trusts, stays listed and readable.
+        let dav = on(&SHARDS);
+        dav.trust_kept(&i.work);
+        let listing = dav.calendars(&i.home).await.unwrap();
+        assert_eq!(listing.calendars.len(), 2);
+        assert!(listing.untrusted.is_empty());
+        // Without any of it, the calendar elsewhere is said, never
+        // silently left out.
+        let dav = on(&SHARDS);
+        let listing = dav.calendars(&i.home).await.unwrap();
+        assert_eq!(listing.calendars.len(), 1);
+        assert_eq!(listing.untrusted, std::slice::from_ref(&i.work));
+    }
+
+    #[tokio::test]
+    async fn a_shard_move_keeps_the_sign_in_only_where_trusted() {
+        let i = icloud().await;
+        let old = i.home.replace("/calendars/", "/calendars/old/");
+        let dav = on(&SHARDS);
+        dav.trust_saved(&i.home, "", None, None);
+        dav.events(&old, 0, 1).await.unwrap();
+        assert!(signed_in(&i.p43));
+        // Not trusted there: the refusal that follows is not a wrong
+        // password.
+        let (p43_refuses, _) = server(vec![("REPORT", "/x/", 401, String::new())]).await;
+        let (start, _) = server(vec![(
+            "REPORT",
+            "/start/",
+            301,
+            format!("{}/x/", p43_refuses.replace("127.0.0.1", "localhost")),
+        )])
+        .await;
+        let dav = on(&[]);
+        let err = dav
+            .events(&format!("{start}/start/"), 0, 1)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_where_discovery_only_guessed_does_not_stop_it() {
+        let (base, _) = server(vec![
+            ("PROPFIND", "/guess/", 401, String::new()),
+            ("PROPFIND", "/none/", 404, String::new()),
+        ])
+        .await;
+        let i = icloud().await;
+        let dav = on(&SHARDS);
+        dav.dav.trust_origin(&base);
+        dav.dav.trust(&plan(&i.front, None).trusted);
+        let start = |url: String, sure| Start { url, sure };
+        let found = dav
+            .discover_among(
+                "a",
+                &[
+                    start(format!("{base}/guess/"), false),
+                    start(i.front.clone(), false),
+                ],
+            )
+            .await;
+        assert_eq!(found.unwrap().calendars.len(), 2);
+        assert!(matches!(
+            dav.discover_among(
+                "a",
+                &[
+                    start(format!("{base}/guess/"), false),
+                    start(format!("{base}/none/"), false)
+                ]
+            )
+            .await,
+            Err(CalendarError::WrongPassword)
+        ));
+        assert!(matches!(
+            dav.discover_among(
+                "a",
+                &[
+                    start(format!("{base}/guess/"), true),
+                    start(i.front.clone(), false)
+                ]
+            )
+            .await,
             Err(CalendarError::WrongPassword)
         ));
     }

@@ -61,12 +61,32 @@ Server answers are parsed with limits; a server cannot make the engine read or w
 folder. Autoconfig answers only fill in a form the user confirms.
 
 Address books (CardDAV, `core/src/carddav.rs`) are read from the user's own server, read only, with
-the account's credentials sent only over https and only to servers trusted for them (`core/src/dav.rs`):
-the address the user typed, a known provider's, or one on the email's or the mail server's domain.
-DNS SRV answers (unauthenticated) count only inside those domains, and a redirect or an href from a
-server that points elsewhere is never followed with the credentials; a card is read only from its
-address book's own server. A sync listing that is cut short never counts as complete, and a
-multiget that leaves cards out fails the sync before its token moves on. Cards
+the account's credentials sent only over https and only to servers trusted for them (`core/src/dav.rs`).
+Calendars (CalDAV, `core/src/calendar.rs`) follow the same rules, with one exception: a calendar
+server the user typed explicitly as an `http://` address keeps working over plain http, at that
+exact origin only (an older setting kept on purpose; nothing found by discovery, a redirect or an
+href ever gets the credentials over http). Trusted are: the address the user typed (its origin, and
+over https its host with its subdomains), the email's domain and its subdomains, the mail server and
+its subdomains (an IP address or a one-label name only as its exact https origin), and the domains of
+an explicit list of known providers (iCloud's shards, Fastmail, …), also when the user types one of
+their servers. Everything but an origin the user typed is https only. No parent domain is ever
+trusted by guessing: `mail.alice.duckdns.org` never makes `duckdns.org` trusted, and an email domain
+of one label (`alice@com`) trusts nothing and is never guessed on (no `caldav.com`). A place discovery
+tries is never trusted for being tried: it must already be trusted by the rules above. Names are
+compared after IDNA and lowercasing, without the final dot. DNS SRV answers (unauthenticated) count
+only on servers already trusted, and an href from a server that points elsewhere is never requested
+with the credentials. A redirect out of the trusted servers is never followed: the request ends there
+as an untrusted server (not a wrong password, nor an answer), even if the chain would come back to a
+trusted one, so a captive portal's page, a parked domain's empty listing or a forged one never
+becomes data and never deletes a calendar, its events or a card. What discovery trusted (by the
+rules, not whatever the client was told later) is kept with the calendar or address book, so a later
+refresh trusts the same servers (one kept before that trusts its home, its provider, its account's
+email domain and mail server, and the calendars already kept); a calendar or address book left out
+because its server is not trusted is reported and never makes the copy on the device be deleted, and
+a refresh that fails, for whatever reason, deletes nothing and is kept on the calendar source for the
+app to report. A card is read only from its address
+book's own server, or the trusted one a redirect moved it to. A sync listing that is cut short never
+counts as complete, and a multiget that leaves cards out fails the sync before its token moves on. Cards
 are untrusted input, read by a small parser of our own (`core/src/vcard.rs`): a WebDAV answer is
 capped at 64 MiB, a card at 1 MiB and its photo at 256 KiB, the photo is decoded within the image
 limits and kept as a 96-pixel thumbnail, and a photo given as a link is never fetched, so a card
