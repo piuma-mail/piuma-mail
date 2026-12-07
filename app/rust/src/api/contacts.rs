@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use flutter_rust_bridge::frb;
-use piuma_core::carddav::{Auth, CardDav, CardDavError, Found};
+use piuma_core::carddav::{Auth, CardDav, CardDavError, Found, RemoteBook};
 use piuma_core::contacts::{ContactWrite, RemoteCard};
 use piuma_core::store::AddressBook;
 use piuma_core::{Account, AccountId, AccountKind, Login};
@@ -79,6 +79,9 @@ pub enum ContactsVia {
 pub enum ContactsProblem {
     /// The server refused the sign-in.
     SignIn,
+    /// An address book is on a server the sign-in is not trusted with
+    /// (another domain than the one discovery found): it is not read.
+    Untrusted,
     /// The server can't be reached, or answered with an error.
     Unreachable,
     Other,
@@ -165,6 +168,7 @@ impl From<CardDavError> for EngineError {
 fn problem_code(e: &CardDavError) -> &'static str {
     match e {
         CardDavError::WrongPassword => "sign-in",
+        CardDavError::Untrusted(_) => "untrusted",
         CardDavError::Connect { .. }
         | CardDavError::Status { .. }
         | CardDavError::Certificate(_)
@@ -176,6 +180,7 @@ fn problem_code(e: &CardDavError) -> &'static str {
 fn problem_of(code: &str) -> ContactsProblem {
     match code {
         "sign-in" => ContactsProblem::SignIn,
+        "untrusted" => ContactsProblem::Untrusted,
         "unreachable" => ContactsProblem::Unreachable,
         _ => ContactsProblem::Other,
     }
@@ -356,7 +361,7 @@ async fn look(account: Account, login: Login) {
     }
     match found {
         Ok(found) => {
-            if keep_books(account.id, &found, "").is_ok() {
+            if keep_found(account.id, &found, "").is_ok() {
                 if let Ok(db) = store() {
                     let _ = db.set_setting(&choice_key(id), "");
                 }
@@ -376,22 +381,50 @@ async fn look(account: Account, login: Login) {
     }
 }
 
-/// Keeps the address books found, in place of those the account had.
-fn keep_books(account: AccountId, found: &Found, username: &str) -> Result<(), EngineError> {
+/// Keeps the address books discovery found, in place of those the
+/// account had, with the servers it trusted (`Found::trust`, given back
+/// to `CardDav::trust_saved` on every later read). Books it left out as
+/// not trusted are said on the first book, not silently dropped.
+fn keep_found(account: AccountId, found: &Found, username: &str) -> Result<(), EngineError> {
+    keep_books(
+        account,
+        &found.home,
+        &found.books,
+        &[],
+        Some(&found.trust),
+        username,
+    )?;
+    if !found.untrusted.is_empty() {
+        let db = store()?;
+        if let Some(first) = db.address_books(Some(account))?.first() {
+            db.set_address_book_error(first.id, "untrusted", now_secs())?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps `books` as the account's address books: those it had and no
+/// longer lists go, with their cards, except those in `untrusted` (left
+/// out of a listing only because their server is not trusted: forgetting
+/// them would delete their cards). `trust`, when given, is kept on each.
+fn keep_books(
+    account: AccountId,
+    home: &str,
+    books: &[RemoteBook],
+    untrusted: &[String],
+    trust: Option<&str>,
+    username: &str,
+) -> Result<(), EngineError> {
     let db = store()?;
     let old = db.address_books(Some(account))?;
-    for b in &found.books {
-        db.add_address_book(
-            Some(account),
-            "carddav",
-            &found.home,
-            &b.url,
-            &b.name,
-            username,
-        )?;
+    for b in books {
+        let id = db.add_address_book(Some(account), "carddav", home, &b.url, &b.name, username)?;
+        if let Some(trust) = trust {
+            db.set_address_book_trust(id, trust)?;
+        }
     }
     for b in old {
-        if !found.books.iter().any(|f| f.url == b.url) {
+        if !books.iter().any(|f| f.url == b.url) && !untrusted.contains(&b.url) {
             db.delete_address_book(b.id)?;
         }
     }
@@ -434,7 +467,7 @@ pub async fn connect_contacts(
     } else {
         credentials::save_key(&contacts_key(account_id), &password)?;
     }
-    keep_books(account.id, &found, &username)?;
+    keep_found(account.id, &found, &username)?;
     store()?.set_setting(&choice_key(account_id), "manual")?;
     spawn_sync(account, login);
     status_now(account_id)
@@ -578,24 +611,41 @@ async fn sync_account(account: &Account, login: &Login) {
             return;
         }
     };
-    // Address books added on the server since come in; those gone go.
+    // The servers its discovery trusted, as it trusted them: another
+    // shard of the same provider stays trusted, nothing else does.
     let home = first.home.clone();
+    let (_, mail_host) = account_sign_in(account);
+    let email = other.is_none().then_some(account.email.as_str());
+    dav.trust_saved(&home, &first.trust, email, mail_host.as_deref());
+    // Address books added on the server since come in; those gone go.
+    // A listing that fails changes nothing: the books kept are read.
     let mut books = books;
+    let mut untrusted = false;
     if !home.is_empty() {
         if let Ok(remote) = dav.address_books(&home).await {
-            if !remote.is_empty() {
-                let found = Found {
-                    home: home.clone(),
-                    books: remote,
-                };
-                if keep_books(account.id, &found, other.as_deref().unwrap_or("")).is_ok() {
+            if !remote.books.is_empty() {
+                let kept = keep_books(
+                    account.id,
+                    &home,
+                    &remote.books,
+                    &remote.untrusted,
+                    None,
+                    other.as_deref().unwrap_or(""),
+                );
+                if kept.is_ok() {
                     if let Ok(b) = store().and_then(|s| Ok(s.address_books(Some(account.id))?)) {
                         books = b;
                     }
                 }
             }
+            // New books on servers not trusted: said, never read.
+            untrusted = remote
+                .untrusted
+                .iter()
+                .any(|u| !books.iter().any(|b| &b.url == u));
         }
     }
+    let mut failed = false;
     let (mut done, mut total) = (0u32, 0u32);
     for book in &books {
         let Ok(known) = store().and_then(|s| Ok(s.contact_etags(book.id)?)) else {
@@ -622,6 +672,7 @@ async fn sync_account(account: &Account, login: &Login) {
             })
             .await;
         if let Err(e) = result {
+            failed = true;
             if let Ok(db) = store() {
                 let _ = db.set_address_book_error(book.id, problem_code(&e), now_secs());
             }
@@ -630,6 +681,11 @@ async fn sync_account(account: &Account, login: &Login) {
                 "contacts",
                 &format!("account {id}: can't read an address book ({e})"),
             );
+        }
+    }
+    if untrusted && !failed {
+        if let (Some(b), Ok(db)) = (books.first(), store()) {
+            let _ = db.set_address_book_error(b.id, "untrusted", now_secs());
         }
     }
 }
@@ -698,6 +754,7 @@ mod tests {
             error: error.map(str::to_owned),
             error_at: error.map(|_| 50),
             cards,
+            trust: String::new(),
         }
     }
 
@@ -750,6 +807,17 @@ mod tests {
         assert_eq!(
             (failed.state, failed.problem, failed.count),
             (ContactsState::Failed, Some(ContactsProblem::SignIn), 412)
+        );
+        // A book on a server not trusted with the sign-in is said.
+        assert_eq!(
+            status_of(&a, &[book(3, Some(40), Some("untrusted"), "")], "", None).problem,
+            Some(ContactsProblem::Untrusted)
+        );
+        assert_eq!(
+            problem_code(&CardDavError::Untrusted(
+                "https://elsewhere.example.net/".into()
+            )),
+            "untrusted"
         );
         // Typed by hand, with the account's sign-in or another one.
         assert_eq!(

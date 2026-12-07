@@ -8357,6 +8357,10 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get contactsUntrusted =>
+      'No se leyó una libreta de direcciones de otro servidor, para proteger tu contraseña';
+
+  @override
   String contactsLastSynced(String problem, String ago) {
     return '$problem · última sincronización $ago';
   }

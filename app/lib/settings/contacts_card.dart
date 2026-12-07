@@ -270,9 +270,11 @@ class _ContactsCardState extends State<ContactsCard> {
             ]),
         ]);
       case ContactsState.failed:
-        final problem = s.problem == ContactsProblem.signIn
-            ? l.contactsCantSignIn(server)
-            : l.contactsCantReach(server);
+        final problem = switch (s.problem) {
+          ContactsProblem.signIn => l.contactsCantSignIn(server),
+          ContactsProblem.untrusted => l.contactsUntrusted,
+          _ => l.contactsCantReach(server),
+        };
         children.addAll([
           const SizedBox(height: 12),
           _StateLine(

@@ -1988,6 +1988,7 @@
   "contactsSheetBody": "Füge die CardDAV-Adresse ein, die dein Anbieter angibt (Nextcloud, Radicale, Baïkal, mailbox.org…).",
   "contactsCantSignIn": "Anmeldung bei {server} nicht möglich",
   "contactsCantReach": "{server} nicht erreichbar",
+  "contactsUntrusted": "Ein Adressbuch auf einem anderen Server wurde nicht gelesen, um dein Passwort zu schützen",
   "contactsLastSynced": "{problem} · zuletzt synchronisiert {ago}",
   "contactsStillSuggested": "{count, plural, =0{Es wurde noch nichts synchronisiert.} =1{Der Kontakt, der schon hier ist, wird weiter vorgeschlagen.} other{Die {count} Kontakte, die schon hier sind, werden weiter vorgeschlagen.}}",
   "contactsWrongPassword": "Falscher Benutzername oder falsches Passwort.",

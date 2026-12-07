@@ -20,11 +20,11 @@ void main() {
         'projects@studio.it',
       );
       expect(
-        (await source.suggestRecipients('lu')).single.email,
+        (await source.suggestRecipients('luca')).single.email,
         'luca@studio.it',
       );
       expect(
-        (await source.suggestRecipients('lu')).single.accountColor,
+        (await source.suggestRecipients('luca')).single.accountColor,
         source.accounts.firstWhere((account) => account.id == 2).color,
       );
     },

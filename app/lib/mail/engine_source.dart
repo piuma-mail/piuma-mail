@@ -2126,6 +2126,7 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
     problem: switch (s.problem) {
       null => null,
       ab.ContactsProblem.signIn => ContactsProblem.signIn,
+      ab.ContactsProblem.untrusted => ContactsProblem.untrusted,
       ab.ContactsProblem.unreachable => ContactsProblem.unreachable,
       ab.ContactsProblem.other => ContactsProblem.other,
     },

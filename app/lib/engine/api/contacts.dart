@@ -8,7 +8,7 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account_sign_in`, `activity`, `after_mail_check`, `auth`, `choice_key`, `domain_of`, `finish`, `forget_account`, `forget_contacts`, `host_of`, `keep_books`, `look`, `problem_code`, `problem_of`, `set_activity`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_of`, `sync_account`, `with_thumbnails`, `write`
+// These functions are ignored because they are not marked as `pub`: `account_sign_in`, `activity`, `after_mail_check`, `auth`, `choice_key`, `domain_of`, `finish`, `forget_account`, `forget_contacts`, `host_of`, `keep_books`, `keep_found`, `look`, `problem_code`, `problem_of`, `set_activity`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_of`, `sync_account`, `with_thumbnails`, `write`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Activity`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
@@ -74,6 +74,10 @@ void rememberContactsPassword({
 enum ContactsProblem {
   /// The server refused the sign-in.
   signIn,
+
+  /// An address book is on a server the sign-in is not trusted with
+  /// (another domain than the one discovery found): it is not read.
+  untrusted,
 
   /// The server can't be reached, or answered with an error.
   unreachable,

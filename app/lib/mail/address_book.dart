@@ -44,7 +44,15 @@ enum ContactsVia {
 }
 
 /// Why the last read failed.
-enum ContactsProblem { signIn, unreachable, other }
+enum ContactsProblem {
+  signIn,
+
+  /// An address book on a server the sign-in isn't trusted with was left
+  /// out, never read.
+  untrusted,
+  unreachable,
+  other,
+}
 
 class ContactsStatus {
   const ContactsStatus({

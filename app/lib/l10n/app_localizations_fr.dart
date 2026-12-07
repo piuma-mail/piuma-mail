@@ -8381,6 +8381,10 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
+  String get contactsUntrusted =>
+      'Un carnet d’adresses sur un autre serveur n’a pas été lu, pour protéger votre mot de passe';
+
+  @override
   String contactsLastSynced(String problem, String ago) {
     return '$problem · dernière synchronisation $ago';
   }

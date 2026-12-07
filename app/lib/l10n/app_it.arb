@@ -1998,6 +1998,7 @@
   "contactsSheetBody": "Incolla l’indirizzo CardDAV che ti dà il tuo provider (Nextcloud, Radicale, Baïkal, mailbox.org…).",
   "contactsCantSignIn": "Impossibile accedere a {server}",
   "contactsCantReach": "{server} non raggiungibile",
+  "contactsUntrusted": "Una rubrica su un altro server non è stata letta, per proteggere la tua password",
   "contactsLastSynced": "{problem} · ultima sincronizzazione {ago}",
   "contactsStillSuggested": "{count, plural, =0{Non è ancora stato sincronizzato nulla.} =1{Il contatto già qui viene ancora suggerito.} other{I {count} contatti già qui vengono ancora suggeriti.}}",
   "contactsWrongPassword": "Nome utente o password errati.",

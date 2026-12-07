@@ -8380,6 +8380,10 @@ class AppLocalizationsIt extends AppLocalizations {
   }
 
   @override
+  String get contactsUntrusted =>
+      'Una rubrica su un altro server non è stata letta, per proteggere la tua password';
+
+  @override
   String contactsLastSynced(String problem, String ago) {
     return '$problem · ultima sincronizzazione $ago';
   }

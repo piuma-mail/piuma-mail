@@ -2652,6 +2652,8 @@
   "@contactsCantSignIn": {"placeholders": {"server": {"type": "String"}}},
   "contactsCantReach": "Can’t reach {server}",
   "@contactsCantReach": {"placeholders": {"server": {"type": "String"}}},
+  "contactsUntrusted": "An address book on another server wasn’t read, to keep your password safe",
+  "@contactsUntrusted": {"description": "Contacts card, failed state: discovery or a sync left out an address book on a server the account's sign-in is not trusted with."},
   "contactsLastSynced": "{problem} · last synced {ago}",
   "@contactsLastSynced": {"placeholders": {"problem": {"type": "String"}, "ago": {"type": "String"}}},
   "contactsStillSuggested": "{count, plural, =0{Nothing was synced yet.} =1{The contact already here is still suggested.} other{The {count} contacts already here are still suggested.}}",

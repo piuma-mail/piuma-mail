@@ -8306,6 +8306,10 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get contactsUntrusted =>
+      'An address book on another server wasn’t read, to keep your password safe';
+
+  @override
   String contactsLastSynced(String problem, String ago) {
     return '$problem · last synced $ago';
   }

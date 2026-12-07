@@ -11998,8 +11998,9 @@ impl SseDecode for crate::api::contacts::ContactsProblem {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
             0 => crate::api::contacts::ContactsProblem::SignIn,
-            1 => crate::api::contacts::ContactsProblem::Unreachable,
-            2 => crate::api::contacts::ContactsProblem::Other,
+            1 => crate::api::contacts::ContactsProblem::Untrusted,
+            2 => crate::api::contacts::ContactsProblem::Unreachable,
+            3 => crate::api::contacts::ContactsProblem::Other,
             _ => unreachable!("Invalid variant for ContactsProblem: {}", inner),
         };
     }
@@ -16911,8 +16912,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::contacts::ContactsProblem {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::SignIn => 0.into_dart(),
-            Self::Unreachable => 1.into_dart(),
-            Self::Other => 2.into_dart(),
+            Self::Untrusted => 1.into_dart(),
+            Self::Unreachable => 2.into_dart(),
+            Self::Other => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -20568,8 +20570,9 @@ impl SseEncode for crate::api::contacts::ContactsProblem {
         <i32>::sse_encode(
             match self {
                 crate::api::contacts::ContactsProblem::SignIn => 0,
-                crate::api::contacts::ContactsProblem::Unreachable => 1,
-                crate::api::contacts::ContactsProblem::Other => 2,
+                crate::api::contacts::ContactsProblem::Untrusted => 1,
+                crate::api::contacts::ContactsProblem::Unreachable => 2,
+                crate::api::contacts::ContactsProblem::Other => 3,
                 _ => {
                     unimplemented!("");
                 }

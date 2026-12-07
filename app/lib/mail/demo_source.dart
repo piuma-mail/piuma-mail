@@ -4643,8 +4643,18 @@ class DemoMailSource extends MailSource {
     final cards = [
       if (contacts.values.any((c) => c.isOn))
         for (final (name, org, email, label) in const [
-          ('Gianni Ferraro', 'Studio Lumen', 'gianni@lumen.it', 'work'),
-          ('Gianni Ferraro', 'Studio Lumen', 'gianni.ferraro@posta.it', 'home'),
+          (
+            'Gianni Ferraro',
+            'Studio Lumen',
+            'gianni@lumen.example.org',
+            'work',
+          ),
+          (
+            'Gianni Ferraro',
+            'Studio Lumen',
+            'gianni.ferraro@example.net',
+            'home',
+          ),
         ])
           if (email.startsWith(t) || words(name) || words(org))
             Contact(name: name, email: email, fromContacts: true, label: label),

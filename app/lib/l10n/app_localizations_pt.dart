@@ -8353,6 +8353,10 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
+  String get contactsUntrusted =>
+      'Uma agenda em outro servidor não foi lida, para proteger sua senha';
+
+  @override
   String contactsLastSynced(String problem, String ago) {
     return '$problem · última sincronização $ago';
   }

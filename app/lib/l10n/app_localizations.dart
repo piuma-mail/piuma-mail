@@ -12028,6 +12028,12 @@ abstract class AppLocalizations {
   /// **'Can’t reach {server}'**
   String contactsCantReach(String server);
 
+  /// Contacts card, failed state: discovery or a sync left out an address book on a server the account's sign-in is not trusted with.
+  ///
+  /// In en, this message translates to:
+  /// **'An address book on another server wasn’t read, to keep your password safe'**
+  String get contactsUntrusted;
+
   /// No description provided for @contactsLastSynced.
   ///
   /// In en, this message translates to:

@@ -297,6 +297,30 @@ void main() {
     );
   });
 
+  testWidgets('a book left out as not trusted is said', (tester) async {
+    final demo = DemoMailSource(now: _now);
+    demo.contacts[_work] = ContactsStatus(
+      state: ContactsState.failed,
+      count: 412,
+      syncedAt: _now.subtract(const Duration(minutes: 4)),
+      server: 'dav.example.com',
+      domain: 'example.com',
+      problem: ContactsProblem.untrusted,
+    );
+    await _account(tester, demo: demo);
+    expect(
+      _inCard(
+        'An address book on another server wasn’t read, to keep your '
+        'password safe · last synced 4 min ago',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      _inCard('The 412 contacts already here are still suggested.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('the first time it is shown, the card looks', (tester) async {
     final demo = DemoMailSource(now: _now);
     demo.contacts[_work] = const ContactsStatus(domain: 'studio.it');
