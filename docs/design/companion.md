@@ -254,10 +254,28 @@ Besides the state, the row records `offer_nonce` and the watermark of the offer:
 (`offer_epoch`, `offered_after_seq`; [NotFound needs authority](#notfound-needs-authority)). No clock
 is involved.
 
-A row leaves `offering` only on an explicit answer: `Accepted` → `handed`; `Declined` → `queued`;
-`NotFound` → `queued` **only** when the answer has authority, else `unknown`. Without an answer it stays
-`offering` (shown as "Handing to your server…"); a manual take-back in that state, with the companion
-unreachable, gives `unknown`, never `queued`.
+**A device has a fresh watermark before it offers.** It does not assume it learnt one at pairing: a
+device that found `companion.url` in the space (another device paired) has never had an answer from that
+companion. So on every (re)connection to the companion, and before it writes `offering` if it has no
+watermark or none from the current connection, it asks for one (`GET /api/handoff/watermark`, signed
+like every device API request, answered with `store_epoch`, `seq` and `pruned_up_to_seq`). Without an
+answer no Offer leaves and the row stays `queued`.
+
+A row leaves `offering` only on an explicit answer: `Accepted` → `handed`; `Declined{EpochChanged}` →
+`unknown` ([below](#the-exchange)); any other `Declined` → `queued`; `NotFound` → `queued` **only** when
+the answer has authority, else `unknown`. Without an answer it stays `offering` (shown as "Handing to
+your server…"); a manual take-back in that state, with the companion unreachable, gives `unknown`, never
+`queued`.
+
+**An Offer is sent once per nonce.** The device never retries `POST Offer` with the same nonce: a
+timeout, a network error or an error status leaves the row `offering`, and the device learns the outcome
+with `Status{nonce}`. A proxy may still replay the request; the companion answers a replay from its
+outbox and history ([The exchange](#the-exchange)). A row offered again (after it went back to `queued`)
+always gets a fresh nonce.
+
+Whenever a row returns to `queued` (`Declined`, `Released`, an authoritative `NotFound`) or becomes
+`refused`, the device clears `owner`, `offer_nonce`, `offer_epoch` and `offered_after_seq`: it is a fresh
+local row. So does any `retry_outgoing` (Send again) of a row, whatever its state.
 
 **A handed row is never settled automatically.** Today `outbox::send` starts with `settle_unknown`
 (`core/src/outbox.rs:326-350`), which asks the server whether an `unknown` message went and, on "no",
@@ -278,8 +296,9 @@ or `owner` names the companion) is excluded from that path on both sides:
   A mirrored `Unknown` thus never makes both sides requeue.
 - `Refused{reason}` is final for the companion: it removes the row from its active outbox and records
   `Refused` in its history in one transaction ([Terminal outcomes on the
-  companion](#terminal-outcomes-on-the-companion)), and the device's row becomes `refused` with `owner`
-  cleared, as after a local refusal: the person edits or sends again from the device.
+  companion](#terminal-outcomes-on-the-companion)), and the device's row becomes `refused` with `owner`,
+  `offer_nonce` and the watermark columns cleared, as after a local refusal: the person edits or sends
+  again from the device.
 
 #### Terminal outcomes on the companion
 
@@ -290,15 +309,21 @@ device, for a message that went). Today these are separate steps or have no hist
 
 - `Store::sent_outgoing` (`core/src/store.rs:6168`) deletes the row, or moves it to `unfiled`;
 - `Store::settle_unknown` with `sent == true` (`store.rs:6243`) deletes it; the caller,
-  `outbox::settle_unknown` (`core/src/outbox.rs:326-350`), returns no ids, so nothing runs `after_sent`
-  (deleting the Drafts copy) or reports `Sent` for it. It returns the ids it settled as sent, and the
-  runtime treats them like a send that just finished;
+  `outbox::settle_unknown` (`core/src/outbox.rs:326-350`), returns nothing, so nothing runs `after_sent`
+  (deleting the Drafts copy) or reports `Sent` for it. It returns a `Vec<outbox::Sent>` (with `saved`
+  and the `message_id`, read before the delete) holding only the rows whose `DELETE` affected exactly
+  one row, and the runtime treats them like a send that just finished. A `was_sent` answer that arrives
+  after the row left by another path (a take-back answered `ReleasedUnknown`) thus deletes nothing,
+  returns nothing and can't overwrite that outcome in the history;
 - the removal of a `Refused` row (`refused_outgoing`, `store.rs:6218`, keeps the row today; on the
   companion a handed row leaves the active outbox, see above).
 
 On the companion each of these, for a row with `handed_from` set, is one transaction: outbox change +
 history record (`Sent{Message-ID}` or `Refused{reason}`) + `seq` bump. A row in `unfiled` or `filing`
 (sent, its Sent copy still to file) answers `Sent` to `Status` and `TooLate{Sent}` to `TakeBack`.
+Writing a nonce's terminal record is idempotent (insert once per nonce, a second write keeps the first
+and raises no `seq`): an `unfiled` row goes through `sent_outgoing` twice, once when sent and once when
+filed.
 
 ### The exchange
 
@@ -319,6 +344,7 @@ sequenceDiagram
   D->>D: row queued, send_at = Tue 08:00
   D->>D: state = offering, offer_nonce = N, watermark (E, S) (committed)
   D->>C: POST Offer{N, E, account global id, Ready, saved, send_at}
+  C->>C: N already known? answer as Status{N} would
   C->>C: E current? else Declined{EpochChanged}
   C->>C: account signed in? else Declined{NeedsSignIn}
   C->>C: insert into its own outbox once per N (queued)
@@ -335,15 +361,25 @@ sequenceDiagram
   signature, S/MIME, PEC options already applied on the device), the account's **global id** from the
   space (local `AccountId`s, `outbox.rs:81`, differ per machine), the saved Drafts copy `(mailbox, uid)`
   and `send_at`. Not the `Draft`: the device keeps it for take-back and editing. It also carries the
-  `store_epoch` the device last saw (learnt at linking, so every Offer names one).
+  row's `offer_epoch` (a device always has a watermark before it offers,
+  [above](#the-rule-one-owner-per-message)).
+- **A replayed Offer** (a proxy retry, a duplicated request) whose nonce the companion already knows,
+  in its outbox or in its history (accepted, reported, refused, released or void), is never processed
+  again: the companion answers what `Status{nonce}` would (`Accepted`, the report such as `Sent`,
+  `Released`, `ReleasedUnknown`, `NotFound` for a void nonce), never `Declined`. This check comes before
+  every other, so a sign-out after the first Offer can't turn its replay into `Declined{NeedsSignIn}`.
 - **Declined** before accepting: the companion checks it can send for that account now (a stored
   password, or an OAuth grant of its own that still refreshes: Google clients in "Testing" lose their
   refresh tokens after 7 days, `CONTRIBUTING.md`). Otherwise it answers `Declined{NeedsSignIn |
-  UnknownAccount | TooLarge | EpochChanged}`, the row returns to `queued` and the device shows why
-  ("Sign in on your server to hand over scheduled mail"). `EpochChanged` answers an Offer that names a
-  `store_epoch` other than the current one: an Offer written before a restore, arriving late (a proxy
-  retry within the signature window), is never accepted by the restored store; the device takes the new
-  epoch and offers again later with a fresh nonce.
+  UnknownAccount | TooLarge}`, the row returns to `queued` and the device shows why ("Sign in on your
+  server to hand over scheduled mail").
+- **`Declined{EpochChanged}`** answers an Offer that names a `store_epoch` other than the current one:
+  an Offer written before a restore, arriving late (a proxy retry within the signature window), is never
+  accepted by the restored store. It does **not** mean the message never went: the old store may have
+  accepted and sent that very nonce before the restore, with its `Accepted` lost, and the restore
+  cleared that history. So the device stores the answer's `store_epoch`, `seq` and `pruned_up_to_seq` as
+  its watermark and moves the `offering` row to `unknown`, never `queued`, keeping `offer_nonce` so
+  `settle_unknown` never requeues it: the person gets the "check Sent" flow.
 - **Status{nonce}**: the device's question for a row in `offering` or `handed` after a restart or a
   lost answer. The companion answers from its outbox and history (`Accepted`, a report, `Released`,
   `ReleasedUnknown` or `NotFound`), always with its `store_epoch`, `seq` and `pruned_up_to_seq`. Before
@@ -354,7 +390,8 @@ sequenceDiagram
   - `Released` if the row was not claimed yet (`queued` or `Waiting`);
   - `ReleasedUnknown` if its row is `unknown` there (it may have gone): the companion gives it back
     rather than keep a row nobody can settle;
-  - `TooLate{Sending | Sent}` while it is being sent, or once sent (`unfiled` and `filing` included).
+  - `TooLate{Sending | Sent}` while it is being sent, or once sent (`unfiled` and `filing` included);
+  - `Refused{reason}` if its history records a refusal: the device applies it as it would the report.
 
   Deleting the row and recording `Released` or `ReleasedUnknown` for its nonce in the history happen in
   **one transaction**, so a retried take-back (or a `Status`) after a lost answer gets the same answer
@@ -363,7 +400,10 @@ sequenceDiagram
   [authority rule](#notfound-needs-authority). On the device, a **handed** row becomes `queued` again
   only after `Released`. After `ReleasedUnknown` it becomes `unknown` (never `queued`), with `owner`
   cleared and `offer_nonce` kept, so `settle_unknown` never requeues it: the person gets the usual
-  "check Sent" flow, with **Send again** or **Delete**.
+  "check Sent" flow, with **Send again** or **Delete**. The same rules hold for a row still `offering`
+  when the take-back is sent (the companion may have accepted it): `Released` → `queued`,
+  `ReleasedUnknown` → `unknown`, `TooLate` → `handed`, `Refused` → `refused`, `NotFound` by the
+  [authority rule](#notfound-needs-authority).
 - **Reports**: `Sent`, `Waiting{reason}` (the server deferred it or can't be reached; the companion
   retries), `Refused{reason}` and `Unknown{reason}` mirror the companion's outcome into the device's
   outbox list, so the person sees the same states as for a local send (`app/rust/src/api/engine.rs:4162`,
@@ -410,8 +450,10 @@ Turning such a `NotFound` into `queued` would send the message twice. So:
   (`offer_epoch`, `offered_after_seq`). Anything the companion ever writes about that nonce has a
   `created_seq` above `offered_after_seq`. `NotFound` therefore counts only if:
   - the answer's `store_epoch` equals the row's `offer_epoch`;
-  - the answer's `seq` is not lower than the highest the device has seen (a lower one means the store
-    went back: it is treated as a new epoch);
+  - the answer's `seq` is not lower than the row's `offered_after_seq` nor than the highest the device
+    has seen under that `store_epoch` (a lower one means the store went back: it is treated as a new
+    epoch). That highest `seq` is never lowered within an epoch: the device resets it only when it adopts
+    a new `store_epoch`;
   - `offered_after_seq` ≥ the answer's `pruned_up_to_seq` (nothing that could be about this nonce was
     pruned).
 
@@ -430,7 +472,9 @@ the companion serves any request:
   `unknown` anyway), so each copy becomes `unknown` with the "check Sent" flow. The restored store can
   neither send a message a device already took back nor resend one it had already sent;
 - move the companion's own rows (from the webmail) that are `queued`, `sending` or `unknown` to
-  `unknown` with the error "restored from backup", marked so that `settle_unknown` never requeues them
+  `unknown` with the error "restored from backup", with `claim` and `claimed_at` cleared (no sender of
+  the restored store holds them, and `Store::retry_outgoing`, `core/src/store.rs:6263-6269`, only takes a
+  row with no claim, while `expire_claims` keeps it), marked so that `settle_unknown` never requeues them
   (like an offered row): they may have gone, or been cancelled, after the backup was taken. The person
   sees them in the webmail's outbox with **Send again** or **Delete**. `refused` rows stay as they are;
   `unfiled` and `filing` rows (already sent) only finish filing.
@@ -447,7 +491,8 @@ store's `seq` is lower than the one in a small marker file it rewrites outside S
 | What happens | Result | Why it is safe |
 |---|---|---|
 | Companion unreachable when the person schedules | Row stays `queued` (no offer leaves); the offer is retried; the device sends it itself if still on at `send_at` | No `offering` row is written until a request can be made |
-| Accepted lost (device off, network cut, timeout) | Row stays `offering`; neither side's local sender takes it on the device; on reconnect the device asks `Status{nonce}` | The companion inserts once per nonce; `offering` is never sent locally |
+| Accepted lost (device off, network cut, timeout) | Row stays `offering`; neither side's local sender takes it on the device; on reconnect the device asks `Status{nonce}`, never re-sends the Offer | The companion inserts once per nonce and answers a replay as `Status` would; `offering` is never sent locally |
+| Accepted lost, then the companion is restored, then the Offer is replayed | `Declined{EpochChanged}`: the row becomes `unknown` with the "check Sent" flow | The old store may have sent it; `EpochChanged` never requeues |
 | Companion answers `NotFound` to an `offering` row | `queued` only with authority (same `store_epoch`, `seq` not lower than seen, `offered_after_seq` ≥ `pruned_up_to_seq`), else `unknown`; the nonce is void on the companion | A late Offer with that nonce is refused; a forgetful companion can't cause a resend ([NotFound needs authority](#notfound-needs-authority)) |
 | Companion answers `NotFound` to a `handed` row (history pruned, restored or downgraded store) | Always `unknown`, with the "check Sent" flow | It accepted the row once and may have sent it |
 | Take-back answer lost, take-back retried | `Released` again | Deletion and the `Released` record are one transaction |
@@ -463,7 +508,7 @@ store's `seq` is lower than the one in a small marker file it rewrites outside S
 | Server refuses (4xx/5xx, bad password) | Same handling as on a device (`Outcome::Waiting` / `Refused`), reported to devices | Same code (`outbox::send_one`) |
 | Clock skew between device and companion | `send_at` is absolute (Unix seconds); the companion uses its own clock; the device shows the time it asked for. The authority of `NotFound` uses no clock at all | NTP on the host is a documented requirement; the watermark is in the companion's `seq` |
 | Companion unlinked with messages handed or offering | Unlinking asks first ("2 scheduled messages are on this server: take them back?"); a forced unlink turns them `unknown` on the device | Never silently dropped |
-| A replayed Offer (network, proxy retry) | The companion keeps the nonces of accepted and void offers; replays are ignored | Nonce + device signature on the request |
+| A replayed Offer (network, proxy retry) | The companion keeps the nonces it has seen; a replay gets the answer `Status` would give, never `Declined` | Nonce + device signature on the request |
 | Two devices take back the same row | Only the device that offered holds the row; other devices don't see handed rows in the first version | Outbox rows are per device today |
 
 ## Webmail
@@ -572,11 +617,10 @@ and the RFC 8058 one-click unsubscribe (`core/src/newsletter.rs`).
 On a server any outbound request a message can steer is a request forgery (SSRF) risk: a message could
 point the companion at a cloud metadata endpoint, the Docker bridge, the home LAN or the Tailscale
 range, and large remote images are also a memory problem. All three therefore go through one shared
-safe client (PR 0.7; tracked privately as GHSA-p6xf-mj8h-6wcg, per `SECURITY.md`), and on the
-companion they stay off until it exists.
+safe client (PR 0.7), and on the companion they stay off until it exists.
 
 **One safe client for every mail-driven fetch** (PR 0.7): a module in `core` that images, pictures and
-the newsletter one-click all go through, on devices and on the companion. It:
+the newsletter one-click all go through on the companion. It:
 
 - resolves the name itself and **pins the connection to the checked address** (no second lookup, so DNS
   rebinding can't swap it);
@@ -1055,7 +1099,7 @@ See [What to change now](#what-to-change-now): PRs 0.1–0.7.
 13. Compose, reply, forward, upload attachments, the companion's own outbox, drafts.
 
 **Phase 5: scheduled send handoff** (needs step 8 and PR 0.4)
-14. Handoff messages (`Offer`, `Accepted`, `Declined`, `Status`, `NotFound`, `TakeBack`, `Released`,
+14. Handoff messages (the watermark `GET`, `Offer`, `Accepted`, `Declined`, `Status`, `NotFound`, `TakeBack`, `Released`,
     `ReleasedUnknown`, `TooLate`, reports) on the device API, in the engine, with property tests for
     "never twice" under every interleaving, lost answers and replays included, and for `NotFound` after pruning, restore and
     rollback; the handoff history with `created_seq` and `pruned_up_to_seq`, the per-companion
@@ -1082,10 +1126,10 @@ the companion never comes.
 | 0.1 | A `Credentials` trait in `core` with the keychain implementation behind it | `app/rust/src/credentials.rs` → `core` trait + bridge impl | The runtime of PR 0.2 needs credentials without the bridge; a server backend becomes a new impl, not a fork |
 | 0.2 | Move the engine runtime (opened store, watcher registry, event sink, sender name) from statics in the bridge into a `piuma_core::runtime::Runtime` type that takes a `Credentials`; the bridge keeps one instance | `app/rust/src/api/engine.rs` (`ENGINE`, `WATCHERS`, `SYNC_SINK`, `outbox_sender`) → `core/src/` | The companion links `piuma-core`, not the FRB crate; also makes watchers testable without the bridge |
 | 0.3 | `Transport` gains an optional `changes()` (default: none); a space can have more than one transport: reads take the union, writes go to all; note ids namespaced per transport and `remove()` sent only to the issuer; the folder is primary, others best-effort; `relocate()` only on the folder | `core/src/space_sync.rs:93`, the pruning at `:634` and `:942` | Keeps the folder the transport of record while allowing a second one; tests with two `Memory` transports |
-| 0.4 | Outbox: an `owner` column (null = this device), `offer_nonce` and `keep_local` columns, and the `offering` and `handed` states. Old builds already read an unknown state as waiting (`State::from_column`) and never claim it (`claim_outgoing`/`due_outgoing` take only `queued`); the real work is giving the new states their own answers in `send_one`'s refusal match (`outbox.rs:216-223`, today they would read as "not yet") and in the bridge's deliver loop (`engine.rs:4241-4271`, today they would wait out the deadline); `Store::settle_unknown` never requeues (`sent == false`) a row with `owner` or `offer_nonce` set (nor one marked "restored from backup"); `outbox::settle_unknown` (`outbox.rs:326-350`) returns the ids it settled as sent so the caller runs `after_sent` for them; `Store::take_outgoing` (`store.rs:6039`) and the bridge's `take_outgoing` (`engine.rs:4357-4369`, today it would answer "already sent") get their own answer for `offering`/`handed` ("on your server: take it back first"); so does the bridge's `retry_outgoing` (`engine.rs:4437-4448`, today the store's refusal reads as "being sent"), and a retry of an offered `unknown` row clears `owner` and `offer_nonce` (a fresh local row); `UNSENT_STATES` (`store.rs:1764`, what account removal waits on) gains `offering` and `handed`. The row columns of the watermark (`offer_epoch`, `offered_after_seq`) land here too, unused until Phase 5; the per-companion watermark and the companion's history tables come with Phase 5 | `core/src/outbox.rs`, `core/src/store.rs` migration, `app/rust/src/api/engine.rs` | A migration now costs less than later; tests that no local sender, settle or take ever moves an `offering` or `handed` row, or an `unknown` one that was offered |
+| 0.4 | Outbox: an `owner` column (null = this device), `offer_nonce` and `keep_local` columns, and the `offering` and `handed` states. Old builds already read an unknown state as waiting (`State::from_column`) and never claim it (`claim_outgoing`/`due_outgoing` take only `queued`); the real work is giving the new states their own answers in `send_one`'s refusal match (`outbox.rs:216-223`, today they would read as "not yet") and in the bridge's deliver loop (`engine.rs:4241-4271`, today they would wait out the deadline); `Store::settle_unknown` never requeues (`sent == false`) a row with `owner` or `offer_nonce` set (nor one marked "restored from backup"); `Store::take_outgoing` (`store.rs:6039`) and the bridge's `take_outgoing` (`engine.rs:4357-4369`, today it would answer "already sent") get their own answer for `offering`/`handed` ("on your server: take it back first"); so does the bridge's `retry_outgoing` (`engine.rs:4437-4448`, today the store's refusal reads as "being sent"), and `Store::retry_outgoing` (any retry, whatever the state) clears `owner`, `offer_nonce`, `offer_epoch`, `offered_after_seq` and the "restored from backup" marker (a fresh local row), as does a refusal; `Store::settle_unknown` with `sent == true` reports whether its `DELETE` removed the row, and `outbox::settle_unknown` returns `Vec<outbox::Sent>` (with `saved` and `message_id`) for those only, so the caller runs `after_sent` for them; `UNSENT_STATES` (`store.rs:1764`, what account removal waits on) gains `offering` and `handed`. The row columns of the watermark (`offer_epoch`, `offered_after_seq`) land here too, unused until Phase 5; the per-companion watermark and the companion's history tables come with Phase 5 | `core/src/outbox.rs`, `core/src/store.rs` migration, `app/rust/src/api/engine.rs` | A migration now costs less than later; tests that no local sender, settle or take ever moves an `offering` or `handed` row, or an `unknown` one that was offered |
 | 0.5 | Membership notices and history: every device keeps a local append-only device directory (id, first-seen name, kind and time); shows a notice when the log gains an `Add`, `Remove` or `Phrase` entry, naming the signer from that directory, with "unlink" from the notice; Settings › Devices & sync lists the log's entries with first-seen times. Mockup first (`CONTRIBUTING.md`). (Replaces the member-roles PR of the first draft, dropped with [D5](#d5-the-companion-is-a-full-member-of-the-sync-space).) | `core/src/space_log.rs` (reading entries and signers), `core/src/store.rs` (directory), `app/lib/settings/sync_page.dart` | The main mitigation for a full-member companion must exist before one joins any space; it also helps today against a lost or stolen device |
 | 0.6 | Start web-readiness of `app/`: conditional imports for the ~22 files using `dart:io`/`dart:ffi`; a minimal `app/web/` scaffold (an `index.html` that loads `flutter_bootstrap.js` as a file, no inline script, built with no service worker) so the build can run; a non-blocking CI job `flutter build web` (Phase 3 step 9 finishes it) | `app/lib/**`, `app/web/`, `.github/workflows/` | Stops new code from adding web blockers; no behaviour change on devices |
-| 0.7 | One safe HTTP client for every fetch a message can cause: images, sender pictures, one-click unsubscribe ([Remote images on the server](#remote-images-on-the-server)): resolve and pin, refuse private and reserved ranges, redirects re-checked per hop, `.no_proxy()` | new module in `core/src/`, `images.rs`, `pictures.rs`, `newsletter.rs` | Also used by the devices (GHSA-p6xf-mj8h-6wcg); required before Phase 3 step 10 |
+| 0.7 | One safe HTTP client for every fetch a message can cause: images, sender pictures, one-click unsubscribe ([Remote images on the server](#remote-images-on-the-server)): resolve and pin, refuse private and reserved ranges, redirects re-checked per hop, `.no_proxy()` | new module in `core/src/`, `images.rs`, `pictures.rs`, `newsletter.rs` | Required before Phase 3 step 10 |
 
 Also, from now on: new code in the bridge stays a thin wrapper over `piuma-core`, so the companion's
 API can wrap the same functions.

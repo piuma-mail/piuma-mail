@@ -275,7 +275,7 @@ with its threat model additions, is in [design/companion.md](design/companion.md
   (IPv4-mapped forms included), re-checks scheme and address at every redirect (at most 5), ignores
   proxy settings, and caps bytes per image and per message and the number of images; without it those
   features stay off on the server. Picture decoding is bounded globally, so large images can't exhaust
-  memory. The devices adopt the same client (design PR 0.7).
+  memory.
 - Scheduled messages handed to the companion are never resent automatically on either side when the
   outcome is uncertain: an answer of "not found" from a companion that may have forgotten (pruned
   history, restore, downgrade) turns the device's copy `unknown`, not queued. Whether "not found" can be
