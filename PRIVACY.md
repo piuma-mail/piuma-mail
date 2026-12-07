@@ -4,7 +4,9 @@
 > was built with under Settings › Help & feedback › Reports and privacy.
 
 Piuma Mail reads and sends your mail directly between your device and your mail servers: no server
-of the project sees your mailbox. The only thing the app can send to the project is a **report** (a
+of the project sees your mailbox. The same goes for your contacts: when you turn them on for an
+account, Piuma reads your address books from your own server (read only, never changing them) and
+keeps a copy on this device, to suggest addresses; it never fetches a contact's photo from a link. The only thing the app can send to the project is a **report** (a
 problem or an idea) that you write and send yourself from Settings › Help & feedback, the report
 sheet, or the line offered after a crash. This notice covers those reports.
 
@@ -29,7 +31,7 @@ Only what you see under "See what's sent" before you send, and nothing on its ow
 
 The log is scrubbed on the device of addresses, account names, server names, subjects, mailbox
 names, search terms, what servers wrote back, quoted text, links, file paths, tokens and the names of
-the people in your mail. Scrubbing is a best effort: check the log under "See what's sent" before
+the people in your mail and in your address books. Scrubbing is a best effort: check the log under "See what's sent" before
 sending, or switch it off.
 
 To limit abuse, the relay also processes your IP address and a random id the app makes when it is
