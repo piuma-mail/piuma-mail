@@ -3862,6 +3862,7 @@ class DemoMailSource extends MailSource {
     if (!contactsGranted) {
       return contacts[accountId] = ContactsStatus(
         state: ContactsState.consentDeclined,
+        server: 'www.googleapis.com',
         domain: s.domain,
         via: ContactsVia.provider,
         provider: s.provider,

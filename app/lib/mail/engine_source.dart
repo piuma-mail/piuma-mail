@@ -2186,8 +2186,14 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
     try {
       final url = await oauth.beginContactsConsent(accountId: accountId);
       await _openSignInPage(url);
-      final s = await oauth.finishContactsConsent(accountId: accountId);
-      await _keepNewSecrets();
+      try {
+        await oauth.signInAgainOauth(accountId: accountId);
+      } finally {
+        // The new sign-in lands in the Keystore before anything else
+        // runs, also when reading the contacts fails or takes long.
+        await _keepNewSecrets();
+      }
+      final s = await ab.syncContacts(accountId: accountId);
       pictures.clear();
       _picturesAfterSync(accountId);
       return _contacts(s);

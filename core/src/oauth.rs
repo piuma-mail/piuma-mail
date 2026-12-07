@@ -769,6 +769,9 @@ struct State {
     unsaved: bool,
     /// The scopes the last token answer granted; None until one said.
     scopes: Option<Vec<String>>,
+    /// Whether a token was asked for to learn the scopes: a provider
+    /// that leaves them out isn't asked again for each question.
+    scopes_asked: bool,
 }
 
 /// An account's sign-in with a provider, for as long as the app runs:
@@ -813,6 +816,7 @@ impl Session {
                 access: None,
                 unsaved: false,
                 scopes: None,
+                scopes_asked: false,
             }),
             on_change: Box::new(on_change),
         }
@@ -852,8 +856,9 @@ impl Session {
             return Ok(None);
         };
         let mut state = self.state.lock().await;
-        if state.scopes.is_none() {
+        if state.scopes.is_none() && !state.scopes_asked {
             self.renew_locked(&mut state).await?;
+            state.scopes_asked = true;
         }
         Ok(Some(
             state

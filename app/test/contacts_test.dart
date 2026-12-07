@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/design/theme.dart';
@@ -248,6 +250,60 @@ void main() {
         findsNothing,
       );
       expect(_inCard('Enter its address'), findsNothing);
+    });
+
+    testWidgets('$where: leaving while Google’s page waits cancels it', (
+      tester,
+    ) async {
+      final demo = _AllowWaits(now: _now)
+        ..contacts[_work] = const ContactsStatus(
+          state: ContactsState.needsConsent,
+          domain: 'gmail.com',
+          via: ContactsVia.provider,
+          provider: 'Google',
+        );
+      await _account(tester, phone: phone, demo: demo);
+      await tester.tap(_inCard('Allow in the browser'));
+      await tester.pump();
+      expect(demo.cancelled, 0);
+      await _done(tester);
+      expect(demo.cancelled, 1);
+    });
+
+    testWidgets('$where: an address typed on a Google account can change, '
+        'and Google is looked for on its own server', (tester) async {
+      final demo = DemoMailSource(now: _now)
+        ..contacts[_work] = ContactsStatus(
+          state: ContactsState.on,
+          count: 12,
+          syncedAt: _now,
+          server: 'dav.example.com',
+          domain: 'example.com',
+          via: ContactsVia.address,
+          provider: 'Google',
+        );
+      await _account(tester, phone: phone, demo: demo);
+      expect(_inCard('Change address'), findsOneWidget);
+      await _done(tester);
+      await _board(
+        tester,
+        phone: phone,
+        dark: false,
+        states: const [
+          ContactsStatus(
+            state: ContactsState.looking,
+            server: 'www.googleapis.com',
+            domain: 'example.com',
+            via: ContactsVia.provider,
+            provider: 'Google',
+          ),
+        ],
+      );
+      expect(
+        _inCard('Looking for an address book on www.googleapis.com…'),
+        findsOneWidget,
+      );
+      await _done(tester);
     });
 
     testWidgets('$where: Microsoft accounts show no card yet', (tester) async {
@@ -757,4 +813,19 @@ class _TurnOnFails extends DemoMailSource {
     contacts[accountId] = ContactsStatus(domain: contacts[accountId]!.domain);
     throw const AddAccountException(AddAccountError.keychain);
   }
+}
+
+/// A demo whose Google page never answers, counting the sign-ins
+/// cancelled.
+class _AllowWaits extends DemoMailSource {
+  _AllowWaits({super.now});
+
+  int cancelled = 0;
+
+  @override
+  Future<ContactsStatus> allowContacts(int accountId) =>
+      Completer<ContactsStatus>().future;
+
+  @override
+  void cancelOAuth() => cancelled++;
 }

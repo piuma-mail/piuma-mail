@@ -8430,7 +8430,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String contactsProviderNeedsOk(String provider) {
-    return '$provider doit donner son accord pour que Piuma puisse lire vos contacts.';
+    return '$provider a besoin de votre accord pour que Piuma puisse lire vos contacts.';
   }
 
   @override

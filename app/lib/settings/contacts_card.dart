@@ -65,6 +65,8 @@ class _ContactsCardState extends State<ContactsCard> {
   @override
   void dispose() {
     _poll?.cancel();
+    // Google's page still waiting: the sign-in it started goes too.
+    if (_allowing) widget.source.cancelOAuth();
     super.dispose();
   }
 
@@ -235,7 +237,7 @@ class _ContactsCardState extends State<ContactsCard> {
     final domain = safeBidi(s.domain);
     final provider = safeBidi(s.provider);
     // Google's own server: no address to change.
-    final ownServer = s.provider.isNotEmpty;
+    final ownServer = s.via == ContactsVia.provider;
 
     String serverLine() => switch (s.via) {
       ContactsVia.provider => l.contactsFromProvider(provider),
@@ -283,7 +285,11 @@ class _ContactsCardState extends State<ContactsCard> {
 
     switch (s.state) {
       case ContactsState.unknown || ContactsState.looking:
-        children.add(_StateLine(busy: true, text: l.contactsLooking(domain)));
+        // Google's own server, not the email's (a Workspace domain).
+        final where = s.provider.isNotEmpty && server.isNotEmpty
+            ? server
+            : domain;
+        children.add(_StateLine(busy: true, text: l.contactsLooking(where)));
       case ContactsState.syncing:
         children.addAll([
           const SizedBox(height: 12),

@@ -262,6 +262,10 @@ fn srv_url(host: &str, port: u16, path: &str) -> String {
 /// Signs in to a CardDAV server.
 pub struct CardDav {
     dav: Dav,
+    /// Set by [`CardDav::trust_provider`]: a provider's token goes to the
+    /// servers trusted already and nowhere else, so an address book or
+    /// home on another server is refused, never trusted as the caller's.
+    strict: std::sync::atomic::AtomicBool,
 }
 
 /// What a WebDAV sync reported. An href is in one list at most: the last
@@ -341,6 +345,7 @@ impl CardDav {
     pub fn new(auth: &Auth, pins: &[crate::tls::Pin]) -> Result<Self> {
         Ok(Self {
             dav: Dav::new(auth, pins)?,
+            strict: Default::default(),
         })
     }
 
@@ -408,12 +413,43 @@ impl CardDav {
     /// was kept with it. False for a provider without one: then nothing
     /// is trusted, and no request is made.
     pub fn trust_provider(&self, provider: &str) -> bool {
+        self.strict
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         match provider_carddav(provider) {
             Some((_, origin)) => {
                 self.dav.trust_origin(origin);
                 true
             }
             None => false,
+        }
+    }
+
+    /// Whether only what is trusted already may be asked
+    /// ([`Self::trust_provider`]).
+    fn strict(&self) -> bool {
+        self.strict.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Trusts the origin of `url`, an address book or home kept with the
+    /// account's own sign-in ("the caller's"), unless this client sends a
+    /// provider's token: then it must be trusted already.
+    fn trust_callers(&self, url: &str) -> Result<()> {
+        if self.strict() {
+            if self.dav.allows(url) {
+                return Ok(());
+            }
+            return Err(CardDavError::Untrusted(url.to_owned()));
+        }
+        self.dav.trust_origin(url);
+        Ok(())
+    }
+
+    /// Trusts an address book home kept with the account's own sign-in
+    /// as [`Self::address_books`] does, also when it isn't listed (it is
+    /// an address book itself). Nothing for a provider's token.
+    pub fn trust_home(&self, home: &str) {
+        if !self.strict() && self.secure(home) {
+            self.dav.trust_origin(home);
         }
     }
 
@@ -522,10 +558,11 @@ impl CardDav {
     /// [`Self::trust_saved`] first, so the books on the servers discovery
     /// trusted (another shard of the same provider) are listed too. A
     /// book on a server not trusted is in [`Books::untrusted`]: the
-    /// caller keeps its copy.
+    /// caller keeps its copy. With a provider's token, a home not trusted
+    /// already is refused (Untrusted) before any request.
     pub async fn address_books(&self, home: &str) -> Result<Books> {
         if self.secure(home) {
-            self.dav.trust_origin(home);
+            self.trust_callers(home)?;
         }
         self.books_at(home, "1").await
     }
@@ -573,8 +610,10 @@ impl CardDav {
     /// device holds (href → etag); `write` keeps what changed, in the
     /// order of [`ContactWrite`], and is called between requests, never
     /// across one, so it may take the store's lock each time. `book` is
-    /// trusted as the caller's (one [`Self::discover`] found); the cards
-    /// read are only those on its server.
+    /// trusted as the caller's (one [`Self::discover`] found), except with
+    /// a provider's token ([`Self::trust_provider`]): then a book on a
+    /// server not trusted already is refused (Untrusted) before any
+    /// request. The cards read are only those on its server.
     pub async fn sync<F>(
         &self,
         book: &str,
@@ -589,7 +628,7 @@ impl CardDav {
         if !self.secure(&book) {
             return Err(CardDavError::Insecure(book));
         }
-        self.dav.trust_origin(&book);
+        self.trust_callers(&book)?;
         let (delta, mut next) = match self
             .sync_collection(&book, state.sync_token.as_deref())
             .await?
@@ -1652,6 +1691,7 @@ mod tests {
                     "p43-contacts.icloud.com",
                 ],
             ),
+            strict: Default::default(),
         }
     }
 
@@ -2280,11 +2320,41 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
         assert!(other_seen.lock().unwrap().is_empty());
-        // Nor is that server trusted after discovery: the app checks
-        // `trusts` before it hands a book to `sync`, which trusts the
-        // book it is given.
+        // Nor is that server trusted after discovery.
         assert!(!dav.trusts(&format!("{other}/dav/")));
         assert!(dav.trusts(&format!("{base}/carddav/")));
+    }
+
+    #[tokio::test]
+    async fn a_provider_token_never_goes_to_a_book_or_home_not_trusted_already() {
+        let path = "/carddav/v1/principals/alex@example.com/lists/default/";
+        let (evil, seen) = server(vec![
+            (
+                "PROPFIND",
+                path.into(),
+                207,
+                multistatus(&book_at(path, "B")),
+            ),
+            ("REPORT", path.into(), 207, multistatus("")),
+        ])
+        .await;
+        let dav = CardDav::new(&bearer(), &[]).unwrap();
+        assert!(dav.trust_provider("google"));
+        let book = format!("{evil}{path}");
+        // Kept in the store, it is still not trusted as the caller's.
+        let err = run(&dav, &book, &BookState::default(), &HashMap::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+        let err = dav.address_books(&book).await.unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+        dav.trust_home(&book);
+        assert!(!dav.trusts(&book));
+        assert!(bodies(&seen).is_empty());
+        // The account's own sign-in still trusts the book it kept.
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let _ = run(&dav, &book, &BookState::default(), &HashMap::new()).await;
+        assert!(!bodies(&seen).is_empty());
     }
 
     #[tokio::test]

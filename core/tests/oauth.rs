@@ -507,6 +507,10 @@ async fn whether_contacts_were_granted_comes_from_the_token_answers() {
     // A provider that never says is taken at its word.
     let s = Session::with_provider(p.clone(), stored("refresh-0"), |_| Ok(()));
     assert_eq!(s.contacts_granted().await.unwrap(), Some(true));
+    // ...and asked once: not a new token at every question.
+    let asked = forms.lock().unwrap().len();
+    assert_eq!(s.contacts_granted().await.unwrap(), Some(true));
+    assert_eq!(forms.lock().unwrap().len(), asked);
     // One without a contacts scope: nothing to ask.
     let (s, _) = session(&base, Mechanism::Xoauth2, "refresh-0");
     let asked = forms.lock().unwrap().len();

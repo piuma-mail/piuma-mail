@@ -8428,7 +8428,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String contactsProviderNeedsOk(String provider) {
-    return '$provider deve darti il suo OK prima che Piuma possa leggere i tuoi contatti.';
+    return '$provider ha bisogno del tuo OK prima che Piuma possa leggere i tuoi contatti.';
   }
 
   @override

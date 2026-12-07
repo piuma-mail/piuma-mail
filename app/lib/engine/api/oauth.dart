@@ -4,7 +4,6 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
-import 'contacts.dart';
 import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -42,7 +41,8 @@ Future<String> beginOauth({
 /// Starts asking an account's provider for its OK to read the contacts
 /// ("Allow in the browser" on the Contacts card), with the client the
 /// account signed in with. Returns the address to open in the browser;
-/// [`finish_contacts_consent`] waits for it. The request asks for the
+/// [`sign_in_again_oauth`] waits for it (the app keeps the new secrets
+/// for the Android Keystore at once, then reads the contacts). The request asks for the
 /// mail scopes too, with the ones already granted (Google's incremental
 /// authorization), so the new sign-in replaces the old one whole.
 Future<String> beginContactsConsent({required PlatformInt64 accountId}) =>
@@ -75,20 +75,10 @@ Future<AccountInfo> addOauthAccount({
   color: color,
 );
 
-/// Finishes the sign-in [`begin_oauth`] started for an account whose
-/// sign-in stopped working, and follows it again.
+/// Finishes the sign-in [`begin_oauth`] (or [`begin_contacts_consent`])
+/// started for an account, and follows it again.
 Future<void> signInAgainOauth({required PlatformInt64 accountId}) =>
     RustLib.instance.api.crateApiOauthSignInAgainOauth(accountId: accountId);
-
-/// Finishes the request [`begin_contacts_consent`] started: the account
-/// signs in again with what the person granted, and its contacts are
-/// looked for (or read) when they granted the contacts scope. Gives
-/// where the contacts stand.
-Future<ContactsStatus> finishContactsConsent({
-  required PlatformInt64 accountId,
-}) => RustLib.instance.api.crateApiOauthFinishContactsConsent(
-  accountId: accountId,
-);
 
 /// Android: the secrets the Keystore doesn't have yet. None when there
 /// are none, or the background service is writing them now. Elsewhere
