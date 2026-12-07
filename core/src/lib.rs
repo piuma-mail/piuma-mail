@@ -50,6 +50,7 @@ pub mod pair_qr;
 pub mod pec;
 pub mod pending;
 pub mod pictures;
+pub mod pop3;
 pub mod preview;
 pub mod private_files;
 pub mod reading;

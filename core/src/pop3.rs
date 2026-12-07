@@ -1,0 +1,1946 @@
+//! POP3 (RFC 1939, 2449, 2595, 5034): a small client for servers that keep
+//! only an inbox. One [`Session`] is one visit to the mailbox: connect,
+//! sign in, list, download, mark for deletion, and [`Session::quit`].
+//!
+//! What the client holds to, whatever the server says:
+//!
+//! - **TLS only.** [`Security::Tls`] is TLS from the first byte (995);
+//!   [`Security::StartTls`] needs `STLS` in the server's `CAPA` and stops
+//!   before any credential when it is missing or refused: an attacker who
+//!   strips it gets nothing, and there is no fallback to plain text.
+//!   [`Security::None`] is refused outside debug and test builds, and even
+//!   there only for a loopback address.
+//! - **The upgrade starts clean.** Bytes the server sent after its `+OK` to
+//!   `STLS` are never read as answers from inside TLS (the connection is
+//!   dropped), and what `CAPA` said before TLS is thrown away.
+//! - **Signing in** picks, among what the server offers: an OAuth token
+//!   (`XOAUTH2`, `OAUTHBEARER`) for accounts that sign in with a provider,
+//!   else `SCRAM-SHA-256`, `PLAIN`, `USER`/`PASS`, and `LOGIN` only when
+//!   nothing else is offered. `APOP` is never used.
+//! - **`UIDL` is required**: the inbox is kept by those ids, so a server
+//!   without them is refused at sign-in ([`Pop3Error::NoUidl`]).
+//! - **Deletions happen only at a clean `QUIT`.** `DELE` marks; a session
+//!   dropped without [`Session::quit`] deletes nothing, as POP3 says.
+//! - **Bounded reading.** Status and listing lines are at most
+//!   [`LINE_MAX`] bytes; listings are read one line at a time and never
+//!   held whole, and can't name a message the mailbox didn't have; a body
+//!   is cut at the limit the caller gives ([`AUTO_DOWNLOAD_MAX`],
+//!   [`MESSAGE_MAX`] at most), whatever `LIST` claimed. Any broken answer
+//!   ends the session: nothing more is sent on it, `QUIT` included.
+//! - **Deadlines**: 15 s to connect, a minute for the whole sign-in, and a
+//!   minute of silence while any answer is awaited (a long download that
+//!   keeps arriving is fine).
+
+use std::fmt;
+use std::net::IpAddr;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+use aws_lc_rs::{hmac, pbkdf2};
+use base64::Engine as _;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use zeroize::Zeroizing;
+
+use crate::auth::{sasl_abort, sasl_initial_base64, sasl_name, Credential, Login};
+use crate::oauth::{Mechanism, TokenError};
+use crate::tls::Pin;
+use crate::watchdog::{Limits, Watched};
+
+pub use crate::model::Security;
+
+/// The longest status or listing line read (RFC 1939 allows 512 bytes;
+/// some servers say more in their greeting or their errors).
+pub const LINE_MAX: usize = 8 * 1024;
+/// Messages up to this size (by `LIST`) are downloaded on their own;
+/// larger ones wait for the person to ask.
+pub const AUTO_DOWNLOAD_MAX: u64 = 25 * 1024 * 1024;
+/// The largest message downloaded at all, even when asked for.
+pub const MESSAGE_MAX: u64 = 200 * 1024 * 1024;
+/// The most a `TOP n 0` (a message's header) may bring back.
+pub const HEADERS_MAX: u64 = 1024 * 1024;
+/// A first download of a big mailbox is cut into sessions of at most this
+/// many messages…
+pub const SESSION_MESSAGES: usize = 500;
+/// …or this long, so progress and deletions are saved often and the
+/// server's lock on the mailbox is let go.
+pub const SESSION_TIME: Duration = Duration::from_secs(10 * 60);
+
+/// The longest command sent (RFC 2449 section 4); a longer `AUTH` sends its
+/// first message after the server's go-ahead instead (RFC 5034 section 4).
+const COMMAND_MAX: usize = 255;
+/// The longest unique-id (RFC 1939 section 7).
+const UIDL_MAX: usize = 70;
+/// Lines of a `CAPA` answer read at most.
+const CAPA_LINES: usize = 100;
+/// What one command may bring back, as the stream counts it: a listing of
+/// a few million messages, or the largest message and its lines around.
+const RESPONSE_BUDGET: u64 = 256 * 1024 * 1024;
+/// SCRAM iterations a server may ask for: above this it would keep the
+/// device busy for seconds.
+const SCRAM_ITERATIONS_MAX: u32 = 1_000_000;
+
+/// How to reach the account's POP3 server.
+#[derive(Clone)]
+pub struct Pop3Config {
+    pub host: String,
+    pub port: u16,
+    pub security: Security,
+    pub username: String,
+    /// The password or OAuth sign-in, and the certificates trusted.
+    pub login: Login,
+}
+
+impl fmt::Debug for Pop3Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pop3Config")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("security", &self.security)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Pop3Error {
+    #[error("could not reach {host}: {source}")]
+    Connect {
+        host: String,
+        source: std::io::Error,
+    },
+    #[error("secure connection failed: {0}")]
+    Tls(String),
+    /// The server's certificate was refused; the person may trust it.
+    #[error("{0}")]
+    Certificate(Box<crate::tls::Refused>),
+    /// The account asks for STARTTLS and the server did not offer it, or
+    /// refused it: nothing else was sent.
+    #[error("the server did not offer a secure connection, so nothing was sent")]
+    NoStartTls,
+    /// A connection without TLS, outside a test with a local server.
+    #[error("POP3 is only used over a secure connection")]
+    Insecure,
+    #[error("the server rejected the user name or password")]
+    Auth,
+    /// The OAuth provider could not give a token just now.
+    #[error("could not get a sign-in token: {0}")]
+    TokenUnavailable(String),
+    /// The server will take the login later (`[SYS/TEMP]`,
+    /// `[LOGIN-DELAY]`, or its words say so).
+    #[error("the server is busy and will not accept the login just now: {0}")]
+    Throttled(String),
+    /// Another client holds the mailbox (`[IN-USE]`): try again later.
+    #[error("another app is reading this mailbox just now: {0}")]
+    InUse(String),
+    /// The server keeps no stable ids for its messages.
+    #[error("the server does not give its messages stable ids (UIDL)")]
+    NoUidl,
+    /// The server offers no way to sign in that the app uses.
+    #[error("the server offers no way to sign in that the app uses")]
+    NoMechanism,
+    #[error("the server stopped answering")]
+    TimedOut,
+    #[error("the message is larger than the app downloads")]
+    TooLarge,
+    #[error("the message is no longer on the server")]
+    Gone,
+    /// `-ERR` to a command, with what the server said.
+    #[error("the server refused: {0}")]
+    Refused(String),
+    /// An answer that is not POP3, or breaks its rules.
+    #[error("POP3: {0}")]
+    Protocol(String),
+    /// The connection closed or failed in the middle, or was given up
+    /// after an earlier broken answer.
+    #[error("the connection was lost: {0}")]
+    Lost(String),
+}
+
+impl Pop3Error {
+    /// The server could not be reached, or is busy for now, rather than
+    /// the login being refused for good.
+    pub fn is_offline(&self) -> bool {
+        matches!(
+            self,
+            Pop3Error::Connect { .. }
+                | Pop3Error::Throttled(_)
+                | Pop3Error::InUse(_)
+                | Pop3Error::TokenUnavailable(_)
+                | Pop3Error::TimedOut
+                | Pop3Error::Lost(_)
+        )
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Pop3Error>;
+
+/// How long the connection waits on the server. [`Timing::default`]
+/// everywhere but in tests, which shorten it.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// To reach one of the server's addresses.
+    pub connect: Duration,
+    /// For the whole of connecting, the greeting, TLS and the login.
+    pub open: Duration,
+    /// Silence allowed while the greeting, TLS or the login is awaited.
+    pub handshake_stall: Duration,
+    /// Silence allowed while any later answer is awaited.
+    pub command_stall: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            connect: Duration::from_secs(15),
+            open: Duration::from_secs(60),
+            handshake_stall: Duration::from_secs(30),
+            command_stall: Duration::from_secs(60),
+        }
+    }
+}
+
+/// How the session signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    /// `XOAUTH2` or `OAUTHBEARER`, with a provider's token.
+    OAuth,
+    ScramSha256,
+    Plain,
+    /// `USER` and `PASS`.
+    User,
+    /// SASL `LOGIN`, only when nothing else is offered.
+    Login,
+}
+
+/// What the server said it can do (`CAPA`, RFC 2449), after TLS and after
+/// signing in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    lines: Vec<String>,
+}
+
+impl Capabilities {
+    fn parse(lines: Vec<String>) -> Self {
+        Capabilities { lines }
+    }
+
+    /// Whether the server named `name` (`UIDL`, `TOP`, `STLS`…).
+    pub fn has(&self, name: &str) -> bool {
+        self.lines.iter().any(|l| {
+            l.split_ascii_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// Whether `SASL` lists `mechanism`.
+    pub fn sasl(&self, mechanism: &str) -> bool {
+        self.lines.iter().any(|l| {
+            let mut words = l.split_ascii_whitespace();
+            words.next().is_some_and(|w| w.eq_ignore_ascii_case("SASL"))
+                && words.any(|m| m.eq_ignore_ascii_case(mechanism))
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+/// The mailbox at a glance (`STAT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub count: u32,
+    /// Bytes, as the server counts them.
+    pub size: u64,
+}
+
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// One answer's first line.
+#[derive(Debug, PartialEq, Eq)]
+enum Reply {
+    Ok(String),
+    Err(String),
+    /// `+ ` during `AUTH`: the server's challenge, still base64.
+    More(String),
+}
+
+/// A connection, with its own reading rules.
+struct Conn<S> {
+    io: BufReader<S>,
+    /// An answer broke: nothing more is sent on this connection.
+    broken: bool,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
+    fn new(stream: S) -> Self {
+        Conn {
+            io: BufReader::with_capacity(LINE_MAX, stream),
+            broken: false,
+        }
+    }
+
+    /// Notes a failure that leaves the connection in an unknown place.
+    fn broke<T>(&mut self, result: Result<T>) -> Result<T> {
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
+    }
+
+    async fn send(&mut self, line: &str) -> Result<()> {
+        if self.broken {
+            return Err(Pop3Error::Lost("given up after a broken answer".to_owned()));
+        }
+        // A user name with a line break would be a second command.
+        if line.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+            return Err(Pop3Error::Protocol(
+                "a command can't hold a line break".to_owned(),
+            ));
+        }
+        let mut data = Zeroizing::new(Vec::with_capacity(line.len() + 2));
+        data.extend_from_slice(line.as_bytes());
+        data.extend_from_slice(b"\r\n");
+        let sent = async {
+            self.io.write_all(&data).await?;
+            self.io.flush().await
+        }
+        .await
+        .map_err(io_error);
+        self.broke(sent)
+    }
+
+    /// One line, without its CRLF (a bare LF is taken too).
+    async fn line(&mut self) -> Result<Vec<u8>> {
+        let read = self.line_now().await;
+        self.broke(read)
+    }
+
+    async fn line_now(&mut self) -> Result<Vec<u8>> {
+        let mut line = Vec::new();
+        loop {
+            let buf = self.io.fill_buf().await.map_err(io_error)?;
+            if buf.is_empty() {
+                return Err(Pop3Error::Lost("the server closed the connection".into()));
+            }
+            let (take, end) = match buf.iter().position(|&b| b == b'\n') {
+                Some(i) => (i, true),
+                None => (buf.len(), false),
+            };
+            if line.len() + take > LINE_MAX {
+                return Err(Pop3Error::Protocol("a line is too long".to_owned()));
+            }
+            line.extend_from_slice(&buf[..take]);
+            self.io.consume(take + usize::from(end));
+            if end {
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Ok(line);
+            }
+        }
+    }
+
+    async fn reply(&mut self) -> Result<Reply> {
+        let line = self.line().await?;
+        let parsed = parse_reply(&line);
+        self.broke(parsed)
+    }
+
+    async fn command(&mut self, line: &str) -> Result<Reply> {
+        self.send(line).await?;
+        self.reply().await
+    }
+
+    /// The lines of a multi-line answer, dot-unstuffed, up to the lone
+    /// `.`; more than `max` of them breaks the connection.
+    async fn listing(
+        &mut self,
+        max: usize,
+        mut each: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let read = async {
+            let mut n = 0usize;
+            loop {
+                let line = self.line_now().await?;
+                if line == b"." {
+                    return Ok(());
+                }
+                n += 1;
+                if n > max {
+                    return Err(Pop3Error::Protocol("a listing is too long".to_owned()));
+                }
+                let line = line.strip_prefix(b".").unwrap_or(&line);
+                each(line)?;
+            }
+        }
+        .await;
+        self.broke(read)
+    }
+
+    /// A message (or its header), dot-unstuffed, with its CRLFs as sent,
+    /// up to `limit` bytes. Lines of any length are taken, a piece at a
+    /// time, so a body is never more than `limit` in memory.
+    async fn body(&mut self, limit: u64) -> Result<Vec<u8>> {
+        let read = self.body_now(limit).await;
+        self.broke(read)
+    }
+
+    async fn body_now(&mut self, limit: u64) -> Result<Vec<u8>> {
+        #[derive(Clone, Copy)]
+        enum At {
+            LineStart,
+            Middle,
+            /// A `.` at the start of a line.
+            Dot,
+            /// `.` and CR at the start of a line.
+            DotCr,
+        }
+        let mut out = Vec::new();
+        let mut at = At::LineStart;
+        loop {
+            let buf = self.io.fill_buf().await.map_err(io_error)?;
+            if buf.is_empty() {
+                return Err(Pop3Error::Lost("the message was cut short".to_owned()));
+            }
+            let mut i = 0;
+            let mut done = false;
+            while i < buf.len() {
+                match at {
+                    At::Middle => match buf[i..].iter().position(|&b| b == b'\n') {
+                        Some(p) => {
+                            out.extend_from_slice(&buf[i..=i + p]);
+                            i += p + 1;
+                            at = At::LineStart;
+                        }
+                        None => {
+                            out.extend_from_slice(&buf[i..]);
+                            i = buf.len();
+                        }
+                    },
+                    At::LineStart => {
+                        if buf[i] == b'.' {
+                            at = At::Dot;
+                            i += 1;
+                        } else {
+                            at = At::Middle;
+                        }
+                    }
+                    At::Dot => match buf[i] {
+                        b'\r' => {
+                            at = At::DotCr;
+                            i += 1;
+                        }
+                        b'\n' => {
+                            i += 1;
+                            done = true;
+                            break;
+                        }
+                        // Not the end: the dot goes (`..` stands for `.`,
+                        // and RFC 1939 section 3 drops it from any other
+                        // line too), what follows is the line's own.
+                        _ => at = At::Middle,
+                    },
+                    At::DotCr => {
+                        if buf[i] == b'\n' {
+                            i += 1;
+                            done = true;
+                            break;
+                        }
+                        // `.` CR and more: not the end, the CR is the
+                        // line's own.
+                        out.push(b'\r');
+                        at = At::Middle;
+                    }
+                }
+                if out.len() as u64 > limit {
+                    return Err(Pop3Error::TooLarge);
+                }
+            }
+            self.io.consume(i);
+            if done {
+                return Ok(out);
+            }
+        }
+    }
+}
+
+fn parse_reply(line: &[u8]) -> Result<Reply> {
+    let text = |rest: &[u8]| String::from_utf8_lossy(rest).trim().to_owned();
+    if let Some(rest) = line.strip_prefix(b"+OK") {
+        if rest.is_empty() || rest[0] == b' ' {
+            return Ok(Reply::Ok(text(rest)));
+        }
+    }
+    if let Some(rest) = line.strip_prefix(b"-ERR") {
+        if rest.is_empty() || rest[0] == b' ' {
+            return Ok(Reply::Err(text(rest)));
+        }
+    }
+    if line == b"+" {
+        return Ok(Reply::More(String::new()));
+    }
+    if let Some(rest) = line.strip_prefix(b"+ ") {
+        return Ok(Reply::More(text(rest)));
+    }
+    Err(Pop3Error::Protocol("an answer that is not POP3".to_owned()))
+}
+
+/// The stream's own failures by name: silence, too much, or a break.
+fn io_error(e: std::io::Error) -> Pop3Error {
+    if crate::watchdog::stalled(&e) {
+        Pop3Error::TimedOut
+    } else if crate::watchdog::overflowed(&e) {
+        Pop3Error::TooLarge
+    } else {
+        Pop3Error::Lost(e.to_string())
+    }
+}
+
+/// The response code at the start of an `-ERR` text (RFC 2449 section 8).
+fn code(text: &str) -> Option<String> {
+    let rest = text.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    Some(rest[..end].to_ascii_uppercase())
+}
+
+/// An `-ERR` to a command, by its response code.
+fn refusal(text: String) -> Pop3Error {
+    match code(&text).as_deref() {
+        Some("IN-USE") => Pop3Error::InUse(text),
+        Some("LOGIN-DELAY" | "SYS/TEMP") => Pop3Error::Throttled(text),
+        Some("AUTH") => Pop3Error::Auth,
+        _ => Pop3Error::Refused(text),
+    }
+}
+
+/// An `-ERR` to a message's number: gone, unless the code says more.
+fn message_refusal(text: String) -> Pop3Error {
+    match code(&text) {
+        Some(_) => refusal(text),
+        None => Pop3Error::Gone,
+    }
+}
+
+/// Words that say another client holds the mailbox.
+const IN_USE: &[&str] = &["in use", "in-use", "locked", "lock "];
+/// Words that say the server will take the login again later.
+const BUSY: &[&str] = &[
+    "throttl",
+    "rate limit",
+    "too many",
+    "try again",
+    "try later",
+    "temporar",
+    "maintenance",
+    "unavailable",
+    "overload",
+    "busy",
+];
+
+/// An `-ERR` to signing in. With a code it says what it is; without one,
+/// a mailbox someone else holds and a busy server are told apart by their
+/// words, and everything else is a refused password.
+fn login_refusal(text: String) -> Pop3Error {
+    if code(&text).is_some() {
+        return refusal(text);
+    }
+    let lowered = text.to_ascii_lowercase();
+    if IN_USE.iter().any(|w| lowered.contains(w)) {
+        Pop3Error::InUse(text)
+    } else if BUSY.iter().any(|w| lowered.contains(w)) {
+        Pop3Error::Throttled(text)
+    } else {
+        Pop3Error::Auth
+    }
+}
+
+fn token_error(e: TokenError) -> Pop3Error {
+    match e {
+        TokenError::Rejected(_) => Pop3Error::Auth,
+        TokenError::Offline(why) => Pop3Error::TokenUnavailable(why),
+    }
+}
+
+/// Plain connections only for a test server on this machine, and only in
+/// debug and test builds.
+fn check_security(cfg: &Pop3Config) -> Result<()> {
+    if cfg.security != Security::None {
+        return Ok(());
+    }
+    let local = cfg.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if local && cfg!(any(test, debug_assertions, feature = "test-support")) {
+        Ok(())
+    } else {
+        Err(Pop3Error::Insecure)
+    }
+}
+
+async fn tls<T>(host: &str, pins: &[Pin], stream: T) -> Result<tokio_rustls::client::TlsStream<T>>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    crate::tls::connect(host, pins, stream)
+        .await
+        .map_err(|f| match f {
+            crate::tls::Failure::Certificate(r) => Pop3Error::Certificate(r),
+            crate::tls::Failure::Stalled => Pop3Error::TimedOut,
+            crate::tls::Failure::Other(e) => Pop3Error::Tls(e),
+        })
+}
+
+/// Connects to the first of the host's addresses that answers, each given
+/// `each` to do so.
+async fn connect(host: &str, port: u16, each: Duration) -> Result<TcpStream> {
+    let failed = |source| Pop3Error::Connect {
+        host: host.to_owned(),
+        source,
+    };
+    let no_answer = || std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer");
+    let addresses: Vec<std::net::SocketAddr> =
+        tokio::time::timeout(each, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| failed(no_answer()))?
+            .map_err(failed)?
+            .collect();
+    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no address");
+    for address in addresses {
+        match tokio::time::timeout(each, TcpStream::connect(address)).await {
+            Ok(Ok(tcp)) => return Ok(tcp),
+            Ok(Err(e)) => last = e,
+            Err(_) => last = no_answer(),
+        }
+    }
+    Err(failed(last))
+}
+
+async fn greeting<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut Conn<S>) -> Result<()> {
+    // An APOP timestamp in it is ignored: APOP is never used.
+    match conn.reply().await? {
+        Reply::Ok(_) => Ok(()),
+        Reply::Err(text) => Err(login_refusal(text)),
+        Reply::More(_) => conn.broke(Err(Pop3Error::Protocol(
+            "a greeting that is not POP3".to_owned(),
+        ))),
+    }
+}
+
+/// `CAPA`; a server that predates it (`-ERR`) can do nothing optional.
+async fn capa<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut Conn<S>) -> Result<Capabilities> {
+    match conn.command("CAPA").await? {
+        Reply::Ok(_) => {
+            let mut lines = Vec::new();
+            conn.listing(CAPA_LINES, |l| {
+                lines.push(String::from_utf8_lossy(l).trim().to_owned());
+                Ok(())
+            })
+            .await?;
+            Ok(Capabilities::parse(lines))
+        }
+        Reply::Err(_) => Ok(Capabilities::default()),
+        Reply::More(_) => conn.broke(Err(unexpected())),
+    }
+}
+
+fn unexpected() -> Pop3Error {
+    Pop3Error::Protocol("an answer out of place".to_owned())
+}
+
+fn b64(data: &[u8]) -> Zeroizing<String> {
+    Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(data))
+}
+
+fn unb64(text: &str) -> Result<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD
+        .decode(text.trim())
+        .map_err(|_| Pop3Error::Protocol("a challenge that is not base64".to_owned()))
+}
+
+/// How a try at one way of signing in ended.
+enum Tried {
+    Done,
+    /// The server refused the mechanism itself, before any secret was
+    /// sent: the next one may be tried.
+    Unsupported,
+}
+
+/// `AUTH mechanism` with its first message: on the same line when it
+/// fits, else after the server's go-ahead. The answer to the first
+/// message comes back (an `-ERR` before it was sent is `Unsupported`).
+async fn auth_begin<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    mechanism: &str,
+    initial: &str,
+) -> Result<std::result::Result<Reply, Tried>> {
+    // An empty first message is "=" (RFC 5034 section 4).
+    let initial = if initial.is_empty() { "=" } else { initial };
+    let line = Zeroizing::new(format!("AUTH {mechanism} {initial}"));
+    if line.len() <= COMMAND_MAX {
+        return Ok(Ok(conn.command(&line).await?));
+    }
+    match conn.command(&format!("AUTH {mechanism}")).await? {
+        Reply::More(_) => Ok(Ok(conn.command(initial).await?)),
+        Reply::Err(_) => Ok(Err(Tried::Unsupported)),
+        Reply::Ok(_) => conn.broke(Err(unexpected())),
+    }
+}
+
+/// The order to try, for a password.
+fn password_methods(caps: &Capabilities, only: Option<Method>) -> Vec<Method> {
+    if let Some(only) = only {
+        return vec![only];
+    }
+    let mut methods = Vec::new();
+    if caps.sasl("SCRAM-SHA-256") {
+        methods.push(Method::ScramSha256);
+    }
+    if caps.sasl("PLAIN") {
+        methods.push(Method::Plain);
+    }
+    // USER is optional, but nearly every server has it, and one that
+    // lists no SASL at all (or no CAPA) has nothing else.
+    if caps.has("USER") || !caps.has("SASL") {
+        methods.push(Method::User);
+    }
+    if methods.is_empty() && caps.sasl("LOGIN") {
+        methods.push(Method::Login);
+    }
+    methods
+}
+
+async fn sign_in<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    cfg: &Pop3Config,
+    caps: &Capabilities,
+    only: Option<Method>,
+) -> Result<Method> {
+    cfg.login
+        .may_send_to(&cfg.host, cfg.security != Security::None)
+        .map_err(Pop3Error::Tls)?;
+    let password = match cfg.login.credential().await.map_err(token_error)? {
+        Credential::Password(password) => password,
+        Credential::Token { mechanism, token } => {
+            let first = oauth(conn, cfg, caps, mechanism, &token).await;
+            if !matches!(first, Err(Pop3Error::Auth)) {
+                return first.map(|()| Method::OAuth);
+            }
+            let Some(renewed) = cfg.login.renew().await else {
+                return Err(Pop3Error::Auth);
+            };
+            let Credential::Token { mechanism, token } = renewed.map_err(token_error)? else {
+                return Err(Pop3Error::Auth);
+            };
+            oauth(conn, cfg, caps, mechanism, &token).await?;
+            return Ok(Method::OAuth);
+        }
+    };
+    for method in password_methods(caps, only) {
+        let tried = match method {
+            Method::ScramSha256 => scram(conn, &cfg.username, &password).await?,
+            Method::Plain => plain(conn, &cfg.username, &password).await?,
+            Method::User => user_pass(conn, &cfg.username, &password).await?,
+            Method::Login => login(conn, &cfg.username, &password).await?,
+            Method::OAuth => Tried::Unsupported,
+        };
+        if let Tried::Done = tried {
+            return Ok(method);
+        }
+    }
+    Err(Pop3Error::NoMechanism)
+}
+
+/// The end of an exchange: `+OK`, or why not.
+fn finished(reply: Reply) -> Result<Tried> {
+    match reply {
+        Reply::Ok(_) => Ok(Tried::Done),
+        Reply::Err(text) => Err(login_refusal(text)),
+        Reply::More(_) => Err(unexpected()),
+    }
+}
+
+async fn oauth<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    cfg: &Pop3Config,
+    caps: &Capabilities,
+    mechanism: Mechanism,
+    token: &str,
+) -> Result<()> {
+    let name = sasl_name(mechanism);
+    if !caps.sasl(name) {
+        return Err(Pop3Error::NoMechanism);
+    }
+    let initial = sasl_initial_base64(mechanism, &cfg.username, token, &cfg.host, cfg.port);
+    let reply = match auth_begin(conn, name, &initial).await? {
+        Ok(reply) => reply,
+        Err(_) => return Err(Pop3Error::NoMechanism),
+    };
+    let reply = match reply {
+        // The server's error report: answered so it ends with -ERR.
+        Reply::More(_) => conn.command(&b64(sasl_abort(mechanism))).await?,
+        other => other,
+    };
+    match reply {
+        Reply::Ok(_) => Ok(()),
+        // A refused token is a refused sign-in, unless the server is busy.
+        Reply::Err(text) => match login_refusal(text) {
+            Pop3Error::Throttled(t) => Err(Pop3Error::Throttled(t)),
+            Pop3Error::InUse(t) => Err(Pop3Error::InUse(t)),
+            _ => Err(Pop3Error::Auth),
+        },
+        Reply::More(_) => conn.broke(Err(unexpected())),
+    }
+}
+
+async fn plain<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    user: &str,
+    password: &str,
+) -> Result<Tried> {
+    // Without the first message on the line, so a refused mechanism is
+    // told apart from a refused password.
+    match conn.command("AUTH PLAIN").await? {
+        Reply::More(_) => {}
+        Reply::Err(_) => return Ok(Tried::Unsupported),
+        Reply::Ok(_) => return conn.broke(Err(unexpected())),
+    }
+    let message = Zeroizing::new(format!("\0{user}\0{password}"));
+    let reply = conn.command(&b64(message.as_bytes())).await?;
+    finished(reply)
+}
+
+async fn user_pass<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    user: &str,
+    password: &str,
+) -> Result<Tried> {
+    match conn.command(&format!("USER {user}")).await? {
+        Reply::Ok(_) => {}
+        Reply::Err(text) => return Err(login_refusal(text)),
+        Reply::More(_) => return conn.broke(Err(unexpected())),
+    }
+    let line = Zeroizing::new(format!("PASS {password}"));
+    let reply = conn.command(&line).await?;
+    finished(reply)
+}
+
+async fn login<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    user: &str,
+    password: &str,
+) -> Result<Tried> {
+    match conn.command("AUTH LOGIN").await? {
+        Reply::More(_) => {}
+        Reply::Err(_) => return Ok(Tried::Unsupported),
+        Reply::Ok(_) => return conn.broke(Err(unexpected())),
+    }
+    match conn.command(&b64(user.as_bytes())).await? {
+        Reply::More(_) => {}
+        other => return finished(other),
+    }
+    let reply = conn.command(&b64(password.as_bytes())).await?;
+    finished(reply)
+}
+
+async fn scram<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Conn<S>,
+    user: &str,
+    password: &str,
+) -> Result<Tried> {
+    let mut nonce = [0u8; 24];
+    getrandom::fill(&mut nonce).expect("the system has randomness");
+    let nonce = base64::engine::general_purpose::STANDARD.encode(nonce);
+    let (first, bare) = scram_first(user, &nonce);
+    // Nothing secret goes in the first message: a refusal here is of the
+    // mechanism (or of an account the server won't name).
+    let reply = match auth_begin(conn, "SCRAM-SHA-256", &b64(first.as_bytes())).await? {
+        Ok(Reply::More(challenge)) => challenge,
+        Ok(Reply::Err(_)) | Err(_) => return Ok(Tried::Unsupported),
+        Ok(Reply::Ok(_)) => return conn.broke(Err(unexpected())),
+    };
+    let server_first = String::from_utf8(unb64(&reply)?)
+        .map_err(|_| Pop3Error::Protocol("a challenge that is not text".to_owned()))?;
+    let step = match scram_final(password, &nonce, &bare, &server_first) {
+        Ok(step) => step,
+        Err(e) => {
+            // Ends the exchange before anything else is said.
+            let _ = conn.command("*").await;
+            return Err(e);
+        }
+    };
+    let server_final = match conn.command(&b64(step.message.as_bytes())).await? {
+        Reply::More(challenge) => unb64(&challenge)?,
+        // A server that says yes without proving it knows the password
+        // is not believed.
+        Reply::Ok(_) => {
+            return conn.broke(Err(Pop3Error::Protocol(
+                "the server did not prove itself".to_owned(),
+            )))
+        }
+        Reply::Err(text) => return Err(login_refusal(text)),
+    };
+    if let Err(e) = scram_verify(&server_final, &step.server_signature) {
+        let _ = conn.command("*").await;
+        return Err(e);
+    }
+    let reply = conn.command("").await?;
+    finished(reply)
+}
+
+/// A name inside a SCRAM message (RFC 5802 section 5.1).
+fn scram_name(user: &str) -> String {
+    user.replace('=', "=3D").replace(',', "=2C")
+}
+
+/// The client's first message, whole and without its GS2 header.
+fn scram_first(user: &str, nonce: &str) -> (String, String) {
+    let bare = format!("n={},r={nonce}", scram_name(user));
+    (format!("n,,{bare}"), bare)
+}
+
+struct ScramStep {
+    /// The client's final message, with its proof.
+    message: Zeroizing<String>,
+    /// What the server must answer with.
+    server_signature: [u8; 32],
+}
+
+fn hmac256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), data);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(tag.as_ref());
+    out
+}
+
+/// The client's final message for the server's first (RFC 5802 and 7677).
+/// The password is used as typed: SASLprep changes only passwords with
+/// unusual spaces or characters, which servers mostly don't normalise
+/// either.
+fn scram_final(
+    password: &str,
+    nonce: &str,
+    client_bare: &str,
+    server_first: &str,
+) -> Result<ScramStep> {
+    let bad = |why: &str| Pop3Error::Protocol(format!("SCRAM: {why}"));
+    let mut combined = None;
+    let mut salt = None;
+    let mut iterations = None;
+    for (i, part) in server_first.split(',').enumerate() {
+        let (key, value) = part
+            .split_once('=')
+            .ok_or_else(|| bad("a broken challenge"))?;
+        match (i, key) {
+            (0, "m") => return Err(bad("an extension the app doesn't know")),
+            (0, "r") => combined = Some(value),
+            (1, "s") => salt = Some(unb64(value)?),
+            (2, "i") => iterations = value.parse::<u32>().ok(),
+            _ => {}
+        }
+    }
+    let combined = combined.ok_or_else(|| bad("no nonce"))?;
+    if combined.len() <= nonce.len() || !combined.starts_with(nonce) {
+        return Err(bad("the server's nonce is not ours"));
+    }
+    let salt = salt
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad("no salt"))?;
+    let iterations = iterations
+        .filter(|&i| i <= SCRAM_ITERATIONS_MAX)
+        .and_then(NonZeroU32::new)
+        .ok_or_else(|| bad("an iteration count out of range"))?;
+    let mut salted = Zeroizing::new([0u8; 32]);
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        iterations,
+        &salt,
+        password.as_bytes(),
+        salted.as_mut(),
+    );
+    let client_key = Zeroizing::new(hmac256(salted.as_ref(), b"Client Key"));
+    let stored_key = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, client_key.as_ref());
+    let without_proof = format!("c=biws,r={combined}");
+    let auth_message = format!("{client_bare},{server_first},{without_proof}");
+    let signature = hmac256(stored_key.as_ref(), auth_message.as_bytes());
+    let proof: Vec<u8> = client_key
+        .iter()
+        .zip(signature.iter())
+        .map(|(a, b)| a ^ b)
+        .collect();
+    let server_key = hmac256(salted.as_ref(), b"Server Key");
+    Ok(ScramStep {
+        message: Zeroizing::new(format!("{without_proof},p={}", b64(&proof).as_str())),
+        server_signature: hmac256(&server_key, auth_message.as_bytes()),
+    })
+}
+
+/// The server's final message must carry the signature only a server that
+/// knows the password can make.
+fn scram_verify(server_final: &[u8], expected: &[u8; 32]) -> Result<()> {
+    let text = std::str::from_utf8(server_final)
+        .map_err(|_| Pop3Error::Protocol("SCRAM: an answer that is not text".to_owned()))?;
+    if text.starts_with("e=") {
+        return Err(Pop3Error::Auth);
+    }
+    let value = text
+        .split(',')
+        .find_map(|p| p.strip_prefix("v="))
+        .ok_or_else(|| Pop3Error::Protocol("SCRAM: no server signature".to_owned()))?;
+    let got = unb64(value)?;
+    if crate::oauth::same(&got, expected) {
+        Ok(())
+    } else {
+        Err(Pop3Error::Protocol(
+            "SCRAM: the server's signature is wrong".to_owned(),
+        ))
+    }
+}
+
+/// A unique-id as RFC 1939 allows it: 1 to 70 printable characters.
+fn valid_uidl(uidl: &str) -> bool {
+    (1..=UIDL_MAX).contains(&uidl.len()) && uidl.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+/// `n value` from a listing or a single answer.
+fn number_and_word(line: &[u8]) -> Option<(u32, &str)> {
+    let text = std::str::from_utf8(line).ok()?;
+    let mut words = text.split_ascii_whitespace();
+    let n = words.next()?.parse().ok()?;
+    let word = words.next()?;
+    Some((n, word))
+}
+
+/// A signed-in visit to the mailbox.
+pub struct Session {
+    conn: Conn<Box<dyn Io>>,
+    caps: Capabilities,
+    method: Method,
+    /// The highest message number of this session: the count at its first
+    /// `STAT` (numbers never change within a session).
+    highest: Option<u32>,
+    limits: Arc<Limits>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("method", &self.method)
+            .field("highest", &self.highest)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Connects, signs in, and checks that the server keeps `UIDL`.
+    pub async fn open(cfg: &Pop3Config) -> Result<Self> {
+        Self::open_with(cfg, Timing::default(), None).await
+    }
+
+    /// [`Self::open`] with other deadlines, and only one way of signing
+    /// in, for tests.
+    #[doc(hidden)]
+    pub async fn open_with(cfg: &Pop3Config, timing: Timing, only: Option<Method>) -> Result<Self> {
+        check_security(cfg)?;
+        tokio::time::timeout(timing.open, async {
+            let tcp = connect(&cfg.host, cfg.port, timing.connect).await?;
+            tcp.set_nodelay(true).ok();
+            crate::watchdog::keep_alive(&tcp);
+            Self::start(tcp, cfg, timing, only).await
+        })
+        .await
+        .unwrap_or(Err(Pop3Error::TimedOut))
+    }
+
+    /// Everything after the connection is made, over any stream.
+    async fn start<S>(
+        stream: S,
+        cfg: &Pop3Config,
+        timing: Timing,
+        only: Option<Method>,
+    ) -> Result<Self>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        check_security(cfg)?;
+        let limits = Limits::new(timing.handshake_stall, RESPONSE_BUDGET);
+        let stream = Watched::new(stream, limits.clone());
+        let pins = &cfg.login.pins;
+        let (mut conn, caps): (Conn<Box<dyn Io>>, Capabilities) = match cfg.security {
+            Security::Tls => {
+                let stream = tls(&cfg.host, pins, stream).await?;
+                let mut conn = Conn::new(Box::new(stream) as Box<dyn Io>);
+                greeting(&mut conn).await?;
+                let caps = capa(&mut conn).await?;
+                (conn, caps)
+            }
+            Security::None => {
+                let mut conn = Conn::new(Box::new(stream) as Box<dyn Io>);
+                greeting(&mut conn).await?;
+                let caps = capa(&mut conn).await?;
+                (conn, caps)
+            }
+            Security::StartTls => {
+                let mut plain = Conn::new(stream);
+                greeting(&mut plain).await?;
+                if !capa(&mut plain).await?.has("STLS") {
+                    return Err(Pop3Error::NoStartTls);
+                }
+                if !matches!(plain.command("STLS").await?, Reply::Ok(_)) {
+                    return Err(Pop3Error::NoStartTls);
+                }
+                // Whatever came after the +OK was sent in the clear, by
+                // the server or someone in the way: never read as
+                // answers from inside TLS.
+                if !plain.io.buffer().is_empty() {
+                    return Err(Pop3Error::Protocol(
+                        "the server sent more before the secure connection began".to_owned(),
+                    ));
+                }
+                let stream = tls(&cfg.host, pins, plain.io.into_inner()).await?;
+                let mut conn = Conn::new(Box::new(stream) as Box<dyn Io>);
+                // What CAPA said before TLS counts for nothing.
+                let caps = capa(&mut conn).await?;
+                (conn, caps)
+            }
+        };
+        let method = sign_in(&mut conn, cfg, &caps, only).await?;
+        // Signing in may change what the server offers (RFC 2449 section 5).
+        let caps = match capa(&mut conn).await? {
+            after if !after.is_empty() => after,
+            _ => caps,
+        };
+        limits.set_stall(timing.command_stall);
+        let mut session = Session {
+            conn,
+            caps,
+            method,
+            highest: None,
+            limits,
+        };
+        session.require_uidl().await?;
+        Ok(session)
+    }
+
+    /// What the server offers, as it said after signing in.
+    pub fn capabilities(&self) -> &Capabilities {
+        &self.caps
+    }
+
+    /// How this session signed in.
+    pub fn method(&self) -> Method {
+        self.method
+    }
+
+    /// Refuses a server without `UIDL`: neither in `CAPA` nor answering
+    /// the command.
+    async fn require_uidl(&mut self) -> Result<()> {
+        if self.caps.has("UIDL") {
+            return Ok(());
+        }
+        let stat = self.stat().await?;
+        if stat.count == 0 {
+            return match self.conn.command("UIDL").await? {
+                Reply::Ok(_) => self.conn.listing(0, |_| Ok(())).await,
+                Reply::Err(_) => Err(Pop3Error::NoUidl),
+                Reply::More(_) => self.conn.broke(Err(unexpected())),
+            };
+        }
+        match self.conn.command("UIDL 1").await? {
+            Reply::Ok(_) => Ok(()),
+            Reply::Err(_) => Err(Pop3Error::NoUidl),
+            Reply::More(_) => self.conn.broke(Err(unexpected())),
+        }
+    }
+
+    /// A one-line command that must say `+OK`; its text comes back.
+    async fn ok(&mut self, line: &str, refused: fn(String) -> Pop3Error) -> Result<String> {
+        match self.conn.command(line).await? {
+            Reply::Ok(text) => Ok(text),
+            Reply::Err(text) => Err(refused(text)),
+            Reply::More(_) => self.conn.broke(Err(unexpected())),
+        }
+    }
+
+    /// How many messages the mailbox holds, and their size (`STAT`).
+    pub async fn stat(&mut self) -> Result<Stat> {
+        let text = self.ok("STAT", refusal).await?;
+        let mut words = text.split_ascii_whitespace();
+        let count = words.next().and_then(|w| w.parse().ok());
+        let size = words.next().and_then(|w| w.parse().ok());
+        let (Some(count), Some(size)) = (count, size) else {
+            return self.conn.broke(Err(Pop3Error::Protocol(
+                "a STAT answer without numbers".into(),
+            )));
+        };
+        self.highest.get_or_insert(count);
+        Ok(Stat { count, size })
+    }
+
+    async fn highest(&mut self) -> Result<u32> {
+        match self.highest {
+            Some(n) => Ok(n),
+            None => Ok(self.stat().await?.count),
+        }
+    }
+
+    /// Reads a listing of `n word` lines, in rising order and only for
+    /// messages this session has.
+    async fn numbered(
+        &mut self,
+        command: &str,
+        mut each: impl FnMut(u32, &str) -> Result<()>,
+    ) -> Result<()> {
+        let highest = self.highest().await?;
+        self.ok(command, refusal).await?;
+        let mut last = 0u32;
+        self.conn
+            .listing(highest as usize, |line| {
+                let (n, word) = number_and_word(line)
+                    .ok_or_else(|| Pop3Error::Protocol("a broken listing line".into()))?;
+                if n <= last || n > highest {
+                    return Err(Pop3Error::Protocol(
+                        "a listing out of order, or of a message the mailbox doesn't have".into(),
+                    ));
+                }
+                last = n;
+                each(n, word)
+            })
+            .await
+    }
+
+    /// Every message's unique-id (`UIDL`), one at a time, oldest first:
+    /// the list is never held whole.
+    pub async fn uidl(&mut self, mut each: impl FnMut(u32, &str)) -> Result<()> {
+        self.numbered("UIDL", |n, uidl| {
+            if !valid_uidl(uidl) {
+                return Err(Pop3Error::Protocol(
+                    "a unique-id RFC 1939 doesn't allow".into(),
+                ));
+            }
+            each(n, uidl);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Every message's size (`LIST`), one at a time, oldest first.
+    pub async fn list(&mut self, mut each: impl FnMut(u32, u64)) -> Result<()> {
+        self.numbered("LIST", |n, size| {
+            let size = size
+                .parse()
+                .map_err(|_| Pop3Error::Protocol("a size that is not a number".into()))?;
+            each(n, size);
+            Ok(())
+        })
+        .await
+    }
+
+    fn check_number(n: u32) -> Result<()> {
+        if n == 0 {
+            return Err(Pop3Error::Gone);
+        }
+        Ok(())
+    }
+
+    /// One message's unique-id.
+    pub async fn uidl_of(&mut self, n: u32) -> Result<String> {
+        Self::check_number(n)?;
+        let text = self.ok(&format!("UIDL {n}"), message_refusal).await?;
+        match number_and_word(text.as_bytes()) {
+            Some((m, uidl)) if m == n && valid_uidl(uidl) => Ok(uidl.to_owned()),
+            _ => self
+                .conn
+                .broke(Err(Pop3Error::Protocol("a broken UIDL answer".into()))),
+        }
+    }
+
+    /// One message's size.
+    pub async fn list_of(&mut self, n: u32) -> Result<u64> {
+        Self::check_number(n)?;
+        let text = self.ok(&format!("LIST {n}"), message_refusal).await?;
+        match number_and_word(text.as_bytes()).map(|(m, s)| (m, s.parse::<u64>())) {
+            Some((m, Ok(size))) if m == n => Ok(size),
+            _ => self
+                .conn
+                .broke(Err(Pop3Error::Protocol("a broken LIST answer".into()))),
+        }
+    }
+
+    /// Message `n`, whole (`RETR`), up to `limit` bytes (never above
+    /// [`MESSAGE_MAX`]). A longer one fails with [`Pop3Error::TooLarge`]
+    /// and ends the session: the rest is never read, and nothing marked
+    /// for deletion is deleted.
+    pub async fn retr(&mut self, n: u32, limit: u64) -> Result<Vec<u8>> {
+        Self::check_number(n)?;
+        self.ok(&format!("RETR {n}"), message_refusal).await?;
+        self.conn.body(limit.min(MESSAGE_MAX)).await
+    }
+
+    /// Message `n`'s header (`TOP n 0`), for one too large to download on
+    /// its own.
+    pub async fn top_headers(&mut self, n: u32) -> Result<Vec<u8>> {
+        Self::check_number(n)?;
+        self.ok(&format!("TOP {n} 0"), message_refusal).await?;
+        self.conn.body(HEADERS_MAX).await
+    }
+
+    /// Marks message `n` for deletion: the server deletes it only at a
+    /// clean [`Self::quit`].
+    pub async fn dele(&mut self, n: u32) -> Result<()> {
+        Self::check_number(n)?;
+        self.ok(&format!("DELE {n}"), message_refusal).await?;
+        Ok(())
+    }
+
+    /// Unmarks every message marked for deletion in this session.
+    pub async fn rset(&mut self) -> Result<()> {
+        self.ok("RSET", refusal).await?;
+        Ok(())
+    }
+
+    pub async fn noop(&mut self) -> Result<()> {
+        self.ok("NOOP", refusal).await?;
+        Ok(())
+    }
+
+    /// Ends the session: the server deletes what was marked, and says so
+    /// with `+OK`. An `-ERR` means some were not deleted (RFC 1939
+    /// section 6). A session given up after a broken answer sends nothing.
+    pub async fn quit(mut self) -> Result<()> {
+        self.ok("QUIT", refusal).await?;
+        Ok(())
+    }
+
+    /// Shortens the silence allowed while an answer is awaited.
+    #[doc(hidden)]
+    pub fn set_command_stall(&self, stall: Duration) {
+        self.limits.set_stall(stall);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio_rustls::rustls::ServerConfig;
+    use tokio_rustls::TlsAcceptor;
+
+    const CERT: &[u8] = include_bytes!("../tests/fixtures/tls/first.der");
+    const KEY: &[u8] = include_bytes!("../tests/fixtures/tls/first.key.der");
+
+    /// What the fake server does with a command.
+    enum Then {
+        Say(String),
+        /// Say this, then start TLS.
+        StartTls(String),
+        /// Close the connection.
+        Hang,
+        /// Say nothing and wait.
+        Silence,
+    }
+
+    fn say(text: &str) -> Then {
+        Then::Say(text.replace('\n', "\r\n"))
+    }
+
+    type Heard = Arc<Mutex<Vec<String>>>;
+
+    fn acceptor() -> TlsAcceptor {
+        crate::tls::use_one_crypto_provider();
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(CERT.to_vec())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(KEY.to_vec())),
+            )
+            .unwrap();
+        TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// A server over an in-memory stream that greets, then answers each
+    /// line with `on`. What it heard is kept.
+    fn fake(
+        tls_first: bool,
+        greeting: &str,
+        mut on: impl FnMut(&str) -> Then + Send + 'static,
+    ) -> (DuplexStream, Heard) {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let heard: Heard = Arc::default();
+        let log = heard.clone();
+        let greeting = format!("{greeting}\r\n");
+        tokio::spawn(async move {
+            let mut stream: Box<dyn Io> = Box::new(server);
+            if tls_first {
+                // A refused certificate ends the handshake: nothing to do.
+                let Ok(tls) = acceptor().accept(stream).await else {
+                    return;
+                };
+                stream = Box::new(tls);
+            }
+            let mut io = BufReader::new(stream);
+            io.write_all(greeting.as_bytes()).await.unwrap();
+            loop {
+                let mut line = String::new();
+                if io.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let line = line.trim_end_matches(['\r', '\n']).to_owned();
+                log.lock().unwrap().push(line.clone());
+                match on(&line) {
+                    Then::Say(text) => {
+                        if io.write_all(text.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                    Then::StartTls(text) => {
+                        io.write_all(text.as_bytes()).await.unwrap();
+                        io.flush().await.unwrap();
+                        let inner = io.into_inner();
+                        let Ok(tls) = acceptor().accept(inner).await else {
+                            return;
+                        };
+                        io = BufReader::new(Box::new(tls) as Box<dyn Io>);
+                    }
+                    Then::Hang => return,
+                    Then::Silence => std::future::pending::<()>().await,
+                }
+            }
+        });
+        (client, heard)
+    }
+
+    fn cfg(security: Security, host: &str) -> Pop3Config {
+        Pop3Config {
+            host: host.into(),
+            port: 995,
+            security,
+            username: "alice".into(),
+            login: Login::password("secret").with_pins(vec![Pin {
+                host: "localhost".into(),
+                sha256: crate::cert::sha256(CERT),
+            }]),
+        }
+    }
+
+    fn plain_cfg() -> Pop3Config {
+        cfg(Security::None, "127.0.0.1")
+    }
+
+    const CAPA: &str = "+OK\nUSER\nUIDL\nTOP\n.\n";
+
+    /// A server that takes USER alice / PASS secret and has `messages`.
+    fn mailbox(messages: &'static [(&'static str, &'static str)]) -> impl FnMut(&str) -> Then {
+        move |line| {
+            let mut words = line.split(' ');
+            let verb = words.next().unwrap_or_default().to_ascii_uppercase();
+            let n: Option<usize> = words.next().and_then(|w| w.parse().ok());
+            let message = n.and_then(|n| messages.get(n.wrapping_sub(1)));
+            match (verb.as_str(), message) {
+                ("CAPA", _) => say("+OK\nUSER\nUIDL\nTOP\n.\n"),
+                ("USER", _) => say("+OK\n"),
+                ("PASS", _) if line == "PASS secret" => say("+OK in\n"),
+                ("PASS", _) => say("-ERR [AUTH] no\n"),
+                ("STAT", _) => {
+                    let size: usize = messages.iter().map(|m| m.1.len()).sum();
+                    say(&format!("+OK {} {size}\n", messages.len()))
+                }
+                ("UIDL", None) if n.is_none() => {
+                    let mut out = "+OK\n".to_owned();
+                    for (i, m) in messages.iter().enumerate() {
+                        out += &format!("{} {}\n", i + 1, m.0);
+                    }
+                    say(&(out + ".\n"))
+                }
+                ("LIST", None) if n.is_none() => {
+                    let mut out = "+OK\n".to_owned();
+                    for (i, m) in messages.iter().enumerate() {
+                        out += &format!("{} {}\n", i + 1, m.1.len());
+                    }
+                    say(&(out + ".\n"))
+                }
+                ("UIDL", Some(m)) => say(&format!("+OK {} {}\n", n.unwrap(), m.0)),
+                ("LIST", Some(m)) => say(&format!("+OK {} {}\n", n.unwrap(), m.1.len())),
+                ("RETR", Some(m)) => Then::Say(format!("+OK\r\n{}\r\n.\r\n", m.1)),
+                ("TOP", Some(m)) => {
+                    let head = m.1.split("\r\n\r\n").next().unwrap();
+                    Then::Say(format!("+OK\r\n{head}\r\n\r\n.\r\n"))
+                }
+                ("DELE", Some(_)) => say("+OK marked\n"),
+                ("RSET", _) | ("NOOP", _) => say("+OK\n"),
+                ("QUIT", _) => say("+OK bye\n"),
+                _ => say("-ERR no such message\n"),
+            }
+        }
+    }
+
+    async fn open(stream: DuplexStream, cfg: &Pop3Config) -> Result<Session> {
+        Session::start(stream, cfg, Timing::default(), None).await
+    }
+
+    #[tokio::test]
+    async fn lists_downloads_and_deletes_only_at_quit() {
+        static MESSAGES: &[(&str, &str)] = &[
+            ("a1", "Subject: one\r\n\r\nfirst\r\n..dot\r\n.\r\nx"),
+            ("b2", "Subject: two\r\n\r\nsecond"),
+        ];
+        // The server stuffs the dots: what the client gets back is the
+        // message as it was.
+        let mut on = mailbox(MESSAGES);
+        let (stream, heard) = fake(false, "+OK ready <1.2@example.org>", move |line| {
+            if line == "RETR 1" {
+                Then::Say(
+                    "+OK\r\nSubject: one\r\n\r\nfirst\r\n....dot\r\n..\r\nx\r\n.\r\n".to_owned(),
+                )
+            } else {
+                on(line)
+            }
+        });
+        let mut s = open(stream, &plain_cfg()).await.unwrap();
+        assert_eq!(s.method(), Method::User);
+        assert!(s.capabilities().has("top"));
+        assert_eq!(s.stat().await.unwrap().count, 2);
+        let mut ids = Vec::new();
+        s.uidl(|n, id| ids.push((n, id.to_owned()))).await.unwrap();
+        assert_eq!(ids, [(1, "a1".to_owned()), (2, "b2".to_owned())]);
+        let mut sizes = Vec::new();
+        s.list(|n, size| sizes.push((n, size))).await.unwrap();
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(s.uidl_of(2).await.unwrap(), "b2");
+        assert_eq!(s.list_of(2).await.unwrap(), MESSAGES[1].1.len() as u64);
+        let body = s.retr(1, AUTO_DOWNLOAD_MAX).await.unwrap();
+        assert_eq!(body, b"Subject: one\r\n\r\nfirst\r\n...dot\r\n.\r\nx\r\n");
+        let head = s.top_headers(2).await.unwrap();
+        assert_eq!(head, b"Subject: two\r\n\r\n");
+        assert!(matches!(s.retr(9, MESSAGE_MAX).await, Err(Pop3Error::Gone)));
+        s.dele(1).await.unwrap();
+        s.noop().await.unwrap();
+        s.quit().await.unwrap();
+        let heard = heard.lock().unwrap().clone();
+        assert!(heard.contains(&"PASS secret".to_owned()));
+        assert!(!heard.iter().any(|l| l.starts_with("APOP")));
+        assert_eq!(heard.last().unwrap(), "QUIT");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_session_never_says_quit() {
+        static MESSAGES: &[(&str, &str)] = &[("a1", "Subject: x\r\n\r\ny")];
+        let (stream, heard) = fake(false, "+OK", mailbox(MESSAGES));
+        let mut s = open(stream, &plain_cfg()).await.unwrap();
+        s.dele(1).await.unwrap();
+        drop(s);
+        tokio::task::yield_now().await;
+        assert!(!heard.lock().unwrap().iter().any(|l| l == "QUIT"));
+    }
+
+    #[tokio::test]
+    async fn plain_text_is_refused_for_real_servers() {
+        let (stream, heard) = fake(false, "+OK", mailbox(&[]));
+        let e = open(stream, &cfg(Security::None, "pop.example.com"))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Pop3Error::Insecure));
+        assert!(heard.lock().unwrap().is_empty());
+        let e = Session::open(&cfg(Security::None, "pop.example.com"))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Pop3Error::Insecure));
+    }
+
+    #[tokio::test]
+    async fn starttls_missing_from_capa_sends_nothing_more() {
+        let (stream, heard) = fake(false, "+OK", |line| match line {
+            "CAPA" => say("+OK\nUSER\nUIDL\n.\n"),
+            _ => say("+OK\n"),
+        });
+        let e = open(stream, &cfg(Security::StartTls, "localhost"))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Pop3Error::NoStartTls));
+        assert_eq!(*heard.lock().unwrap(), ["CAPA"]);
+    }
+
+    #[tokio::test]
+    async fn starttls_refused_sends_nothing_more() {
+        let (stream, heard) = fake(false, "+OK", |line| match line {
+            "CAPA" => say("+OK\nSTLS\nUSER\n.\n"),
+            "STLS" => say("-ERR not today\n"),
+            _ => say("+OK\n"),
+        });
+        let e = open(stream, &cfg(Security::StartTls, "localhost"))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Pop3Error::NoStartTls));
+        assert_eq!(*heard.lock().unwrap(), ["CAPA", "STLS"]);
+    }
+
+    #[tokio::test]
+    async fn bytes_after_the_stls_ok_end_the_connection() {
+        let (stream, heard) = fake(false, "+OK", |line| match line {
+            "CAPA" => say("+OK\nSTLS\nUSER\n.\n"),
+            "STLS" => say("+OK go\n+OK injected\n"),
+            _ => say("+OK\n"),
+        });
+        let e = open(stream, &cfg(Security::StartTls, "localhost"))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Pop3Error::Protocol(_)), "{e:?}");
+        assert_eq!(*heard.lock().unwrap(), ["CAPA", "STLS"]);
+    }
+
+    #[tokio::test]
+    async fn starttls_upgrades_and_forgets_what_capa_said_before() {
+        let mut secure = false;
+        let (stream, heard) = fake(false, "+OK", move |line| match line {
+            // Before TLS it offers only USER; inside, only PLAIN.
+            "CAPA" if !secure => say("+OK\nSTLS\nUSER\nUIDL\n.\n"),
+            "CAPA" => say("+OK\nSASL PLAIN\nUIDL\n.\n"),
+            "STLS" => {
+                secure = true;
+                Then::StartTls("+OK begin\r\n".into())
+            }
+            "AUTH PLAIN" => say("+ \n"),
+            l if l == b64(b"\0alice\0secret").as_str() => say("+OK in\n"),
+            _ => say("-ERR\n"),
+        });
+        let s = open(stream, &cfg(Security::StartTls, "localhost"))
+            .await
+            .unwrap();
+        assert_eq!(s.method(), Method::Plain);
+        assert!(!heard.lock().unwrap().iter().any(|l| l.starts_with("USER")));
+    }
+
+    #[tokio::test]
+    async fn implicit_tls_checks_the_certificate() {
+        let (stream, _) = fake(true, "+OK", mailbox(&[]));
+        let s = open(stream, &cfg(Security::Tls, "localhost"))
+            .await
+            .unwrap();
+        assert_eq!(s.method(), Method::User);
+
+        // Without the pin the certificate is refused, for the person to
+        // look at, and nothing is sent.
+        let (stream, heard) = fake(true, "+OK", mailbox(&[]));
+        let mut untrusted = cfg(Security::Tls, "localhost");
+        untrusted.login = Login::password("secret");
+        let e = open(stream, &untrusted).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::Certificate(_)), "{e:?}");
+        assert!(heard.lock().unwrap().is_empty());
+    }
+
+    /// The server side of SCRAM-SHA-256, for the password "secret".
+    fn scram_server(proof_ok: bool, sign_right: bool) -> impl FnMut(&str) -> Then {
+        let mut client_bare = String::new();
+        let mut server_first = String::new();
+        let salt = b"pepper-salt";
+        move |line| {
+            if line == "CAPA" {
+                return say("+OK\nSASL SCRAM-SHA-256 PLAIN\nUSER\nUIDL\n.\n");
+            }
+            if let Some(first) = line.strip_prefix("AUTH SCRAM-SHA-256 ") {
+                let first = String::from_utf8(unb64(first).unwrap()).unwrap();
+                client_bare = first.strip_prefix("n,,").unwrap().to_owned();
+                let nonce = client_bare.split(",r=").nth(1).unwrap();
+                server_first = format!("r={nonce}server,s={},i=4096", b64(salt).as_str());
+                return Then::Say(format!("+ {}\r\n", b64(server_first.as_bytes()).as_str()));
+            }
+            if line.is_empty() {
+                return say("+OK signed in\n");
+            }
+            if line == "*" {
+                return say("-ERR cancelled\n");
+            }
+            if !server_first.is_empty() {
+                let last = String::from_utf8(unb64(line).unwrap()).unwrap();
+                let (without, proof) = last.rsplit_once(",p=").unwrap();
+                let nonce = &client_bare.split(",r=").nth(1).unwrap();
+                let step = scram_final("secret", nonce, &client_bare, &server_first).unwrap();
+                let expected = step
+                    .message
+                    .as_str()
+                    .rsplit_once(",p=")
+                    .unwrap()
+                    .1
+                    .to_owned();
+                assert!(without.starts_with("c=biws,r="));
+                server_first.clear();
+                if !proof_ok || proof != expected {
+                    return say("-ERR [AUTH] Authentication failed\n");
+                }
+                let mut signature = step.server_signature;
+                if !sign_right {
+                    signature[0] ^= 1;
+                }
+                let last = format!("v={}", b64(&signature).as_str());
+                return Then::Say(format!("+ {}\r\n", b64(last.as_bytes()).as_str()));
+            }
+            say("-ERR\n")
+        }
+    }
+
+    #[tokio::test]
+    async fn scram_comes_first_and_the_server_must_prove_itself() {
+        let (stream, heard) = fake(false, "+OK", scram_server(true, true));
+        let s = open(stream, &plain_cfg()).await.unwrap();
+        assert_eq!(s.method(), Method::ScramSha256);
+        assert!(!heard.lock().unwrap().iter().any(|l| l.contains("secret")));
+
+        let (stream, _) = fake(false, "+OK", scram_server(false, true));
+        let e = open(stream, &plain_cfg()).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::Auth), "{e:?}");
+
+        let (stream, heard) = fake(false, "+OK", scram_server(true, false));
+        let e = open(stream, &plain_cfg()).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::Protocol(_)), "{e:?}");
+        assert_eq!(heard.lock().unwrap().last().unwrap(), "*");
+    }
+
+    #[test]
+    fn scram_matches_rfc_7677() {
+        let nonce = "rOprNGfwEbeRWgbNEkqO";
+        let (first, bare) = scram_first("user", nonce);
+        assert_eq!(first, "n,,n=user,r=rOprNGfwEbeRWgbNEkqO");
+        let server_first =
+            "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
+        let step = scram_final("pencil", nonce, &bare, server_first).unwrap();
+        assert_eq!(
+            step.message.as_str(),
+            "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,\
+             p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+        );
+        scram_verify(
+            b"v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=",
+            &step.server_signature,
+        )
+        .unwrap();
+        assert!(matches!(
+            scram_verify(b"e=invalid-proof", &step.server_signature),
+            Err(Pop3Error::Auth)
+        ));
+        // A nonce that isn't ours, or a server asking for too much work.
+        assert!(scram_final("pencil", nonce, &bare, "r=other,s=AAAA,i=4096").is_err());
+        assert!(scram_final(
+            "pencil",
+            nonce,
+            &bare,
+            "r=rOprNGfwEbeRWgbNEkqOx,s=AAAA,i=999999999"
+        )
+        .is_err());
+        assert_eq!(scram_name("a=b,c"), "a=3Db=2Cc");
+    }
+
+    #[tokio::test]
+    async fn a_refused_mechanism_falls_back_before_any_secret() {
+        let (stream, heard) = fake(false, "+OK", |line| match line {
+            "CAPA" => say("+OK\nSASL SCRAM-SHA-256 PLAIN\nUIDL\n.\n"),
+            l if l.starts_with("AUTH SCRAM-SHA-256") => say("-ERR not for you\n"),
+            "AUTH PLAIN" => say("+\n"),
+            l if l == b64(b"\0alice\0secret").as_str() => say("+OK\n"),
+            _ => say("-ERR\n"),
+        });
+        let s = open(stream, &plain_cfg()).await.unwrap();
+        assert_eq!(s.method(), Method::Plain);
+        assert_eq!(heard.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn login_only_when_nothing_else_is_offered() {
+        let caps = Capabilities::parse(vec!["SASL LOGIN".into(), "UIDL".into()]);
+        assert_eq!(password_methods(&caps, None), [Method::Login]);
+        let caps = Capabilities::parse(vec!["SASL LOGIN PLAIN".into()]);
+        assert_eq!(password_methods(&caps, None), [Method::Plain]);
+        assert_eq!(
+            password_methods(&Capabilities::default(), None),
+            [Method::User]
+        );
+
+        let user = b64(b"alice");
+        let pass = b64(b"secret");
+        let (stream, _) = fake(false, "+OK", move |line| match line {
+            "CAPA" => say("+OK\nSASL LOGIN\nUIDL\n.\n"),
+            "AUTH LOGIN" => say("+ VXNlcm5hbWU6\n"),
+            l if l == user.as_str() => say("+ UGFzc3dvcmQ6\n"),
+            l if l == pass.as_str() => say("+OK\n"),
+            _ => say("-ERR\n"),
+        });
+        assert_eq!(
+            open(stream, &plain_cfg()).await.unwrap().method(),
+            Method::Login
+        );
+    }
+
+    #[tokio::test]
+    async fn sign_in_refusals_keep_their_meaning() {
+        for (answer, check) in [
+            ("-ERR [IN-USE] locked", "in use"),
+            ("-ERR [SYS/TEMP] later", "busy"),
+            ("-ERR [LOGIN-DELAY] wait", "busy"),
+            ("-ERR [AUTH] bad", "auth"),
+            ("-ERR maildrop already locked", "in use"),
+            ("-ERR Too many connections, try again", "busy"),
+            ("-ERR invalid password", "auth"),
+        ] {
+            let answer = format!("{answer}\n");
+            let (stream, _) = fake(false, "+OK", move |line| match line {
+                "CAPA" => say("+OK\nUSER\nUIDL\n.\n"),
+                "USER alice" => say("+OK\n"),
+                _ => say(&answer),
+            });
+            let e = open(stream, &plain_cfg()).await.unwrap_err();
+            // Only a refused password is for good.
+            assert_eq!(e.is_offline(), check != "auth");
+            let got = match e {
+                Pop3Error::InUse(_) => "in use",
+                Pop3Error::Throttled(_) => "busy",
+                Pop3Error::Auth => "auth",
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(got, check);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_without_uidl_is_refused() {
+        let (stream, _) = fake(false, "+OK", |line| match line {
+            "CAPA" => say("+OK\nUSER\n.\n"),
+            "USER alice" | "PASS secret" => say("+OK\n"),
+            "STAT" => say("+OK 1 10\n"),
+            _ => say("-ERR unknown command\n"),
+        });
+        assert!(matches!(
+            open(stream, &plain_cfg()).await.unwrap_err(),
+            Pop3Error::NoUidl
+        ));
+
+        // No CAPA at all, but UIDL answers: fine.
+        let (stream, _) = fake(false, "+OK", |line| match line {
+            "USER alice" | "PASS secret" => say("+OK\n"),
+            "STAT" => say("+OK 0 0\n"),
+            "UIDL" => say("+OK\n.\n"),
+            _ => say("-ERR unknown command\n"),
+        });
+        open(stream, &plain_cfg()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_user_name_with_a_line_break_is_never_sent() {
+        let (stream, heard) = fake(false, "+OK", mailbox(&[]));
+        let mut cfg = plain_cfg();
+        cfg.username = "alice\r\nDELE 1".into();
+        let e = open(stream, &cfg).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::Protocol(_)), "{e:?}");
+        assert!(!heard.lock().unwrap().iter().any(|l| l.starts_with("DELE")));
+    }
+
+    #[tokio::test]
+    async fn listings_cannot_run_away() {
+        // A number above the mailbox's, out of order, repeated without
+        // end, or a unique-id RFC 1939 doesn't allow.
+        for listing in [
+            "+OK\n1 a\n3 c\n.\n",
+            "+OK\n2 b\n1 a\n.\n",
+            "+OK\n1 a\n2 b\n2 b\n2 b\n",
+            "+OK\n1 bad\u{7f}id\n.\n",
+        ] {
+            let listing = listing.to_owned();
+            let (stream, _) = fake(false, "+OK", move |line| match line {
+                "CAPA" => say(CAPA),
+                "USER alice" | "PASS secret" => say("+OK\n"),
+                "STAT" => say("+OK 2 20\n"),
+                "UIDL" => say(&listing),
+                _ => say("+OK\n"),
+            });
+            let mut s = open(stream, &plain_cfg()).await.unwrap();
+            let e = s.uidl(|_, _| {}).await.unwrap_err();
+            assert!(matches!(e, Pop3Error::Protocol(_)), "{e:?}");
+            // The session is given up: nothing more is sent, QUIT included.
+            assert!(matches!(s.quit().await, Err(Pop3Error::Lost(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn over_long_lines_and_bodies_end_the_session() {
+        let long = format!("+OK {}\r\n", "x".repeat(LINE_MAX + 10));
+        let (stream, _) = fake(false, "+OK", move |line| match line {
+            "CAPA" => say(CAPA),
+            "USER alice" | "PASS secret" => say("+OK\n"),
+            "NOOP" => Then::Say(long.clone()),
+            // One line of 2 MB, never ended.
+            "RETR 1" => Then::Say(format!("+OK\r\n{}", "y".repeat(2 << 20))),
+            _ => say("+OK 1 10\n"),
+        });
+        let mut s = open(stream, &plain_cfg()).await.unwrap();
+        assert!(matches!(s.noop().await, Err(Pop3Error::Protocol(_))));
+
+        let (stream, _) = fake(false, "+OK", move |line| match line {
+            "CAPA" => say(CAPA),
+            "USER alice" | "PASS secret" => say("+OK\n"),
+            "RETR 1" => Then::Say(format!("+OK\r\n{}", "y".repeat(2 << 20))),
+            _ => say("+OK 1 10\n"),
+        });
+        let mut s = open(stream, &plain_cfg()).await.unwrap();
+        assert!(matches!(
+            s.retr(1, 1024 * 1024).await,
+            Err(Pop3Error::TooLarge)
+        ));
+        assert!(matches!(s.noop().await, Err(Pop3Error::Lost(_))));
+    }
+
+    #[tokio::test]
+    async fn a_hang_up_mid_body_is_lost() {
+        let (stream, _) = fake(false, "+OK", |line| match line {
+            "CAPA" => say(CAPA),
+            "USER alice" | "PASS secret" => say("+OK\n"),
+            "RETR 1" => Then::Hang,
+            _ => say("+OK 1 10\n"),
+        });
+        let mut s = open(stream, &plain_cfg()).await.unwrap();
+        assert!(matches!(
+            s.retr(1, MESSAGE_MAX).await,
+            Err(Pop3Error::Lost(_))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_times_out() {
+        let (stream, _) = fake(false, "+OK", |line| match line {
+            "CAPA" => say(CAPA),
+            "USER alice" | "PASS secret" => say("+OK\n"),
+            "NOOP" => Then::Silence,
+            _ => say("+OK 1 10\n"),
+        });
+        let mut s = open(stream, &plain_cfg()).await.unwrap();
+        assert!(matches!(s.noop().await, Err(Pop3Error::TimedOut)));
+
+        // A greeting that never comes.
+        let (client, _server) = tokio::io::duplex(1024);
+        let e = Session::start(client, &plain_cfg(), Timing::default(), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Pop3Error::TimedOut), "{e:?}");
+    }
+
+    #[test]
+    fn answers_and_codes_are_read_strictly() {
+        assert_eq!(parse_reply(b"+OK").unwrap(), Reply::Ok(String::new()));
+        assert_eq!(parse_reply(b"+OK 2 30").unwrap(), Reply::Ok("2 30".into()));
+        assert_eq!(parse_reply(b"-ERR no").unwrap(), Reply::Err("no".into()));
+        assert_eq!(parse_reply(b"+ abc").unwrap(), Reply::More("abc".into()));
+        assert!(parse_reply(b"+OKAY").is_err());
+        assert!(parse_reply(b"* OK").is_err());
+        assert!(parse_reply(b"").is_err());
+        assert!(matches!(message_refusal("no such".into()), Pop3Error::Gone));
+        assert!(matches!(
+            message_refusal("[IN-USE] x".into()),
+            Pop3Error::InUse(_)
+        ));
+        assert!(valid_uidl("00000001abcd"));
+        assert!(!valid_uidl(""));
+        assert!(!valid_uidl(&"x".repeat(71)));
+        assert!(!valid_uidl("a b"));
+    }
+}

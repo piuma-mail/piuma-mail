@@ -19,6 +19,7 @@ use piuma_core::outbox::{self, Outgoing};
 use piuma_core::pending::{
     Change, ARCHIVE_READ_NEWSLETTERS, ARCHIVE_UNOPENED_NEWSLETTERS, UNOPENED_ARCHIVED,
 };
+use piuma_core::pop3::Pop3Error;
 use piuma_core::remote::{self, Remote, RemoteError};
 use piuma_core::rich;
 use piuma_core::rules;
@@ -375,11 +376,30 @@ impl From<JmapError> for EngineError {
     }
 }
 
+impl From<Pop3Error> for EngineError {
+    fn from(e: Pop3Error) -> Self {
+        let kind = match &e {
+            Pop3Error::Auth => ErrorKind::WrongPassword,
+            Pop3Error::Connect { .. }
+            | Pop3Error::TimedOut
+            | Pop3Error::TokenUnavailable(_)
+            | Pop3Error::Lost(_) => ErrorKind::Unreachable,
+            Pop3Error::Tls(_) | Pop3Error::NoStartTls | Pop3Error::Insecure => {
+                ErrorKind::InsecureConnection
+            }
+            Pop3Error::Certificate(r) => return certificate_error(r),
+            _ => ErrorKind::Other,
+        };
+        EngineError::new(kind, e.to_string())
+    }
+}
+
 impl From<RemoteError> for EngineError {
     fn from(e: RemoteError) -> Self {
         match e {
             RemoteError::Imap(e) => e.into(),
             RemoteError::Jmap(e) => e.into(),
+            RemoteError::Pop3(e) => e.into(),
             RemoteError::Store(e) => e.into(),
         }
     }
