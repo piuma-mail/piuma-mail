@@ -278,8 +278,11 @@ with its threat model additions, is in [design/companion.md](design/companion.md
   memory. The devices adopt the same client (design PR 0.7).
 - Scheduled messages handed to the companion are never resent automatically on either side when the
   outcome is uncertain: an answer of "not found" from a companion that may have forgotten (pruned
-  history, restore, downgrade) turns the device's copy `unknown`, not queued. A raw rollback of its
-  volume by the host is a residual risk.
+  history, restore, downgrade) turns the device's copy `unknown`, not queued. Whether "not found" can be
+  trusted is decided by the companion's own sequence numbers, not by comparing clocks. A restore (or
+  downgrade) drops the handed messages and handoff history it brought back and marks the companion's
+  own pending messages as possibly sent, in one step, so a backup never sends anything twice by itself.
+  A raw rollback of its volume by the host is a residual risk.
 - It will join the device-sync space as a full member, like a device: a compromised companion could
   approve a device, remove others or replace the recovery phrase. The design limits this with notices
   of membership changes on every device, a visible membership history, revocation from any device and
