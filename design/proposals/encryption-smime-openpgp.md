@@ -1,8 +1,8 @@
 # Signing and encryption (S/MIME and OpenPGP): technical plan
 
 Companion to [encryption-smime-openpgp.html](encryption-smime-openpgp.html) (boards E1 to E10).
-**To approve**: nothing is built, every board is *Mockup only*, and the open decisions at the end
-need Matteo's answer before the first app PR.
+**Approved by Matteo on December 7, 2026** (decisions at the end); nothing is built yet, and the
+boards stay *Mockup only* until the app PRs.
 
 ## Goal and limits
 
@@ -35,7 +35,7 @@ MPL-2.0, so the app store permission can apply to the whole program. `openssl`, 
 | Used by | Delta Chat (in production on millions of devices, with Autocrypt), independently audited (Include Security, 2019) | Thunderbird's experimental backend, `sq` |
 | What we write ourselves | Certificate store, TOFU, Autocrypt peer state, WKD | Same: Sequoia's cert-d and policy layers would still need adapting |
 
-**Recommendation: rPGP.** Sequoia is the more complete library, but its license rules it out unless
+**Chosen: rPGP** (decision 1). Sequoia is the more complete library, but its license rules it out unless
 the project changes its policy. RSA in rPGP goes through the `rsa` crate, which carries
 RUSTSEC-2023-0071 (Marvin: timing of RSA *decryption*). Mitigation: new keys made in Piuma are
 Ed25519/X25519 (no RSA decryption at all); for imported RSA keys, decrypt the session key with
@@ -50,7 +50,7 @@ aws-lc-rs (constant time) through rPGP's session-key hook, or accept the advisor
 | Signature and key arithmetic | **aws-lc-rs** (already shipped) | RSA PKCS #1 v1.5 and PSS, ECDSA P-256/P-384, RSA-OAEP decryption, ECDH. RSA PKCS #1 v1.5 *decryption* (still what most S/MIME mail uses for key transport) must be confirmed in the aws-lc-rs API during the spike; never via the `rsa` crate (Marvin). |
 | Content encryption | `aes` + `cbc` (read: AES-CBC, legacy 3DES read-only), `aes-gcm` (AuthEnvelopedData, RFC 5083/5084) | Write AES-256-GCM AuthEnvelopedData when every recipient's certificate advertises it (S/MIME Capabilities), else AES-256-CBC (RFC 8551 still requires CBC support). |
 | Certificate chains | `rustls-webpki` (already shipped) with the `emailProtection` EKU, plus our own checks of the rfc822Name SAN | If webpki's custom-EKU path doesn't fit, `smime.rs` already walks chains for PEC. |
-| Trust anchors | Mozilla's roots with the **email** trust bit (CCADB), built in like `webpki-roots` for TLS; plus certificates the person marks trusted | The system stores mix TLS and email trust inconsistently across platforms (open decision 10). |
+| Trust anchors | Mozilla's roots with the **email** trust bit (CCADB), built in like `webpki-roots` for TLS; plus certificates the person marks trusted | The system stores mix TLS and email trust inconsistently across platforms (decision 10: built-in roots plus marked certificates). |
 | PKCS #12 import | RustCrypto `pkcs12` + `pbkdf2`/`des`/`rc2` for legacy files | Maturity to check in the spike; a small hand-written PFX reader on top of `der` is the fallback. Only import: we export new `.p12` with AES-256-CBC + PBKDF2. |
 
 New crates must each pass `cargo deny check` and `tools/gen_rust_licenses.py`; none needs a new
@@ -99,7 +99,7 @@ through the app), never in the database. Secret keys are bigger than passwords: 
 Manager caps a credential blob at 2,560 bytes, which an RSA-4096 key with its certificate chain
 exceeds.
 
-**Recommended (decision 9, option A): wrap key in the keychain, sealed blobs in the database.**
+**Chosen (decision 9, option A): wrap key in the keychain, sealed blobs in the database.**
 
 - One random 256-bit *key-wrapping key* per device, in the keychain entry `piuma.keys.wrap`.
 - Each secret key (OpenPGP transferable secret key, or PKCS #8 + certificate chain) is stored in a
@@ -110,8 +110,9 @@ exceeds.
   (`zeroize` on drop) until the app quits or the app lock locks.
 - Removing a key overwrites and deletes its row; removing the wrapping key makes every blob
   unreadable (used by "remove Piuma's data").
-- Option B (each key whole in the keychain) works on macOS, Linux and Android but not on Windows for
-  large keys; option C (passphrase every time) is the opt-in above, not the default.
+- Not chosen: option B (each key whole in the keychain) works on macOS, Linux and Android but not
+  on Windows for large keys; option C (passphrase every time) remains possible through the optional
+  passphrase above, never as the default.
 
 New tables (one migration):
 
@@ -170,7 +171,8 @@ CREATE TABLE crypto_result (       -- what was found when a message was first ch
 - **Signer vs From.** Green only if the signing key or certificate names the `From` address
   (E1 state 3b otherwise).
 - **Revocation.** OpenPGP revocation signatures are honoured from any source. S/MIME OCSP/CRL is not
-  fetched by default (decision 11): it would tell the CA, at the moment of reading, who wrote to you.
+  fetched (decision 11): it would tell the CA, at the moment of reading, who wrote to you. The
+  certificate's expiry is shown instead.
 - **Never weaker than today.** DKIM/DMARC, impostor and sender warnings keep running on the outer
   message; an encrypted-but-unsigned email gets no extra trust.
 
@@ -195,7 +197,7 @@ CREATE TABLE crypto_result (       -- what was found when a message was first ch
 
 ## 6. Search, previews, notifications, watch, Vault (E9)
 
-Recommended (decision 7, option A): **no decrypted text is ever written to the database.**
+Chosen (decision 7, option A): **no decrypted text is ever written to the database.**
 
 - The list preview is "Encrypted message"; the subject is the outer one (`...` with header
   protection).
@@ -206,12 +208,12 @@ Recommended (decision 7, option A): **no decrypted text is ever written to the d
 - The Vault scanner (`vault.rs`), "In brief", translation and on-device AI skip encrypted mail; the
   open reader can still run translation or "In brief" on request, in memory.
 - In-app reports never attach encrypted mail, keys or decrypted text.
-- Option B adds a per-device switch that indexes decrypted text like any mail, with a plain warning
-  that the database is not separately encrypted.
+- Option B (a per-device switch that indexes decrypted text like any mail) is not chosen, and no PR
+  builds it.
 
 ## 7. The sync space and other devices (E10)
 
-Recommended (decision 5, option A):
+Chosen (decision 5, option A):
 
 - Sync (space tables, merged like other settings): `crypto_peer_key` rows (public data and
   decisions), the account switches of E6, the Finding keys settings.
@@ -261,7 +263,8 @@ To add to `docs/threat-model.md` in PR 1 (the first PR that moves a trust bounda
 - **Notifications and the watch:** never show decrypted content, regardless of the app lock.
 - **Accepted residual risks:** a person who imports an untrusted key and ignores E1 state 4;
   metadata (sender, recipients, date, size, outer subject when not protected) stays visible to
-  servers; the database is not separately encrypted, so option B of E9 is weaker by design.
+  servers; the database is not separately encrypted (which is why E9's option B, keeping
+  decrypted text for search, was not chosen).
 
 ## 9. Tests
 
@@ -307,36 +310,37 @@ Each PR ships phone and desktop together (project rule), with goldens.
 6. **Autocrypt.** Header out and in, peer state, Gossip, Setup Message import.
 7. **Lookups.** Settings › Privacy & security › Finding keys, WKD and keys.openpgp.org on tap (E5).
 8. **Devices.** Public keys and decisions in the sync space; copy a key between linked devices (E10).
-9. *(Only if decision 7 is B)* the per-device search switch.
 
 PRs 1 and 2 are the security-critical ones: Antigravity review at high, plus a second read of the
 EFAIL and storage parts.
 
-## Open decisions
+## Decisions (2026-12-07)
 
-Each with options; the first is recommended.
+Matteo approved the mockup and chose the recommended option every time:
 
-1. **OpenPGP library.** A: rPGP (permissive, pure Rust, Delta Chat). B: Sequoia (needs a license
-   policy change in `deny.toml` and a look at the app store permission). C: OpenPGP later, S/MIME
-   only for now.
-2. **Order of work.** A: read both kinds first (PRs 1-2), then write. B: OpenPGP end to end first.
-   C: S/MIME end to end first (PEC users and companies).
-3. **Compose control.** A: two toggles by Send, Encrypt automatic when possible (E3). B: one shield
-   menu with every option (E4).
-4. **Making keys in Piuma.** A: yes, Ed25519/X25519 v4 (v6 later), 2 years, backup right after.
-   B: import only (people bring keys from elsewhere).
-5. **Secret keys and other devices.** A: device only, explicit "Copy to another device" with a
-   code. B: optional switch to keep secret keys in the sync space. C: backup files only.
-6. **Key lookups.** A: learn from mail automatically; WKD and keys.openpgp.org only on tap.
-   B: WKD automatic for new recipients, keyserver on tap. C: no lookups at all.
-7. **Search of encrypted mail.** A: nothing decrypted is stored. B: opt-in per-device index.
-8. **Bcc while encrypting.** A: a separate encrypted copy for each Bcc recipient. B: Bcc is not
-   allowed while Encrypt is on.
-9. **Where secret keys are kept.** A: wrap key in the keychain, sealed blobs in the database, optional
-   passphrase. B: each key whole in the keychain (doesn't fit Windows for large keys). C: passphrase
-   always required.
-10. **S/MIME trust anchors.** A: built-in Mozilla email roots plus certificates the person marks
-    trusted. B: the system's certificate store. C: both.
-11. **S/MIME revocation checks.** A: none online; expiry shown and results kept. B: ask once, then
-    check OCSP/CRL. C: always check.
-12. **Subject of encrypted mail.** A: protected (`...` outside, RFC 9788). B: left in the clear.
+1. **OpenPGP library**: **rPGP** (`pgp`, MIT OR Apache-2.0, pure Rust). Sequoia (LGPL, outside the
+   `deny.toml` allow list) and "S/MIME only for now" are not chosen.
+2. **Order of work**: **read both kinds first** (PRs 1-2: verify and decrypt, S/MIME and OpenPGP
+   together), **then write** (key management in PR 3, signing and encrypting in PRs 4-5). OpenPGP-first and S/MIME-first are not chosen.
+3. **Compose control** (E3/E4): **A**, two toggles next to Send; *Encrypt* turns itself on when every
+   recipient has a key and the account says "Encrypt when possible", and always on replies to
+   encrypted mail. B (one shield menu) is not chosen; it stays on E4, dimmed.
+4. **Making keys in Piuma** (E7): **yes**, OpenPGP Ed25519/X25519 (v4; v6 later), expiring in 2 years,
+   with the backup offered right after. Import stays available.
+5. **Secret keys and other devices** (E10): **A**, secret keys stay on the device; copying one to
+   another linked device happens only on purpose, confirmed with a code on both screens. B (keys in
+   the sync space, dimmed on E10) and C (backup files only) are not chosen.
+6. **Key lookups** (E5): **A**, recipients' keys are learned from mail automatically (signed mail,
+   Autocrypt, Gossip); WKD and keys.openpgp.org are asked only when the person taps *Look for a key*.
+7. **Search of encrypted mail** (E9): **A**, no decrypted text is stored; search finds encrypted
+   mail by sender, date and outer subject. B (opt-in index, dimmed on E9) is not chosen, so there is
+   no PR for it.
+8. **Bcc while encrypting** (E4): **a separate encrypted copy for each Bcc recipient**, encrypted to
+   that recipient and the sender only.
+9. **Where secret keys are kept** (section 3): **A**, a wrapping key in the OS keychain, keys sealed
+   in the database, optional passphrase per key.
+10. **S/MIME trust anchors**: **Mozilla's roots trusted for email, built in, plus certificates the
+    person marks trusted**. The system's store is not used.
+11. **S/MIME revocation checks**: **no OCSP or CRL requests**; the certificate's expiry is shown and
+    results are kept.
+12. **Subject of encrypted mail**: **protected** (`...` outside, real subject inside, RFC 9788).
