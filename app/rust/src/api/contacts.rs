@@ -38,8 +38,9 @@ fn choice_key(account: i64) -> String {
 }
 
 /// The keychain entry of an address book's own sign-in ("Use another
-/// sign-in"); the account's own is used otherwise.
-pub fn contacts_key(account: i64) -> String {
+/// sign-in"); the account's own is used otherwise. Only touched with the
+/// store held, so it always goes with the address books kept.
+pub(crate) fn contacts_key(account: i64) -> String {
     format!("contacts-{account}")
 }
 
@@ -585,7 +586,9 @@ fn typed_address(typed: &str) -> Result<String, EngineError> {
             format!("{address} is not a secure (https) address"),
         ));
     }
-    Ok(address)
+    // As the URL says it (host lowercased, no default port, no empty
+    // user info), so it compares with what the server lists.
+    Ok(url.into())
 }
 
 /// The sign-in for an address typed by the person: `other` when given,
@@ -635,30 +638,59 @@ pub async fn connect_contacts(
     let found = CardDav::new(&auth, &login.pins)?
         .discover(&url, mail_host.as_deref())
         .await?;
-    let changed = || EngineError::new(ErrorKind::Other, "contacts changed meanwhile");
-    if !ticket.current() {
-        return Err(changed());
-    }
-    let username = match &other {
-        Some(s) => {
-            credentials::save_key(&contacts_key(account_id), &s.password)?;
-            s.username.trim()
-        }
-        None => {
-            credentials::forget_key(&contacts_key(account_id));
-            ""
-        }
-    };
-    {
-        let db = ticket.store().ok_or_else(changed)?;
-        keep_found(&db, account.id, &found, username)?;
-        db.set_setting(&choice_key(account_id), "manual")?;
-        // A look or a sync started while this one connected (of what the
-        // account had before) writes nothing either.
-        move_on(account_id);
-    }
+    keep_connected(ticket, &found, other.as_ref())?;
     spawn_sync(account, login);
     status_now(account_id)
+}
+
+/// Keeps the address books found at an address typed by the person, and
+/// the sign-in of their own, while `ticket` still counts. The keychain
+/// changes with the store held, as everything else that touches the
+/// address book's password does: the new password before the books that
+/// need it, the old one forgotten only once the books no longer do, and
+/// what was there before put back when keeping them fails.
+fn keep_connected(
+    ticket: Ticket,
+    found: &Found,
+    other: Option<&ContactsSignIn>,
+) -> Result<(), EngineError> {
+    let account = AccountId(ticket.account);
+    let db = ticket
+        .store()
+        .ok_or_else(|| EngineError::new(ErrorKind::Other, "contacts changed meanwhile"))?;
+    let key = contacts_key(account.0);
+    let username = match other {
+        Some(s) => s.username.trim(),
+        None => "",
+    };
+    let before = match other {
+        Some(s) => {
+            let before = credentials::load_key(&key).ok();
+            credentials::save_key(&key, &s.password)?;
+            before
+        }
+        None => None,
+    };
+    let kept = keep_found(&db, account, found, username)
+        .and_then(|()| Ok(db.set_setting(&choice_key(account.0), "manual")?));
+    if let Err(e) = kept {
+        if other.is_some() {
+            match before {
+                Some(p) => {
+                    let _ = credentials::save_key(&key, &p);
+                }
+                None => credentials::forget_key(&key),
+            }
+        }
+        return Err(e);
+    }
+    // A look or a sync started while this one connected (of what the
+    // account had before) writes nothing either.
+    move_on(account.0);
+    if other.is_none() {
+        credentials::forget_key(&key);
+    }
+    Ok(())
 }
 
 /// Turns an account's contacts on (looking for its address book again)
@@ -669,20 +701,34 @@ pub async fn set_contacts_on(
     enabled: bool,
 ) -> Result<ContactsStatus, EngineError> {
     if enabled {
+        // Signed in first: an account that can't look stays off, not
+        // "never looked for" with nothing looking.
+        let (account, login) = signed_in(account_id)?;
         store()?.set_setting(&choice_key(account_id), "")?;
-        return look_for_contacts(account_id).await;
+        look(account, login).await;
+        return status_now(account_id);
     }
-    // Off first: a look or a sync can't keep anything from here on.
-    store()?.set_setting(&choice_key(account_id), "off")?;
-    forget_contacts(account_id)?;
+    {
+        // Off first, then everything else with the store still held: a
+        // look, a sync or turning them on again can't keep anything in
+        // between.
+        let db = store()?;
+        db.set_setting(&choice_key(account_id), "off")?;
+        forget_held(&db, account_id)?;
+    }
     status_now(account_id)
 }
 
 /// Deletes an account's contacts and their sign-in from this device. A
 /// look or a sync on its way writes nothing after.
 pub(crate) fn forget_contacts(account_id: i64) -> Result<(), EngineError> {
+    forget_held(&*store()?, account_id)
+}
+
+/// As [forget_contacts], with the store held.
+fn forget_held(db: &Store, account_id: i64) -> Result<(), EngineError> {
     move_on(account_id);
-    store()?.delete_address_books(AccountId(account_id))?;
+    db.delete_address_books(AccountId(account_id))?;
     credentials::forget_key(&contacts_key(account_id));
     Ok(())
 }
@@ -903,6 +949,10 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
             .sync(&book.url, &book.state, &known, |w| {
                 match w {
                     ContactWrite::Planned(n) => {
+                        // Stops before the cards are fetched.
+                        if !ticket.current() {
+                            return Err("contacts changed meanwhile".to_owned());
+                        }
                         total = total.saturating_add(n as u32);
                         busy.set(Activity::Syncing { done, total });
                         return Ok(());
@@ -1154,6 +1204,15 @@ mod tests {
             typed_address(" dav.example.com/alex/ ").unwrap(),
             "https://dav.example.com/alex/"
         );
+        // As the server would list it: compares with what it lists.
+        assert_eq!(
+            typed_address("https://DAV.Example.com:443/alex/").unwrap(),
+            "https://dav.example.com/alex/"
+        );
+        assert_eq!(
+            typed_address("https://@dav.example.com").unwrap(),
+            "https://dav.example.com/"
+        );
         for typed in [
             "https://alex:secret@dav.example.com/",
             "https://alex@dav.example.com/",
@@ -1217,6 +1276,82 @@ mod tests {
         );
         assert!(books_of(&a).is_empty());
         assert!(credentials::load_key(&contacts_key(a.id.0)).is_err());
+    }
+
+    fn other(username: &str, password: &str) -> ContactsSignIn {
+        ContactsSignIn {
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    fn key_of(a: &Account) -> Option<String> {
+        credentials::load_key(&contacts_key(a.id.0)).ok()
+    }
+
+    #[test]
+    fn a_connection_keeps_its_password_only_with_its_books() {
+        open();
+        let a = added("connect.keychain@example.com");
+        let id = a.id.0;
+        let typed = found(&["https://contacts.example.org/alex/"], "");
+
+        // Its own sign-in: the password and the books, together.
+        keep_connected(move_on(id), &typed, Some(&other(" alex2 ", "one"))).unwrap();
+        assert_eq!(key_of(&a).as_deref(), Some("one"));
+        assert_eq!(books_of(&a)[0].username, "alex2");
+
+        // Turned off while a second connection was on its way: it keeps
+        // nothing, and leaves no password behind.
+        let ticket = move_on(id);
+        block_on(set_contacts_on(id, false)).unwrap();
+        assert_eq!(key_of(&a), None);
+        assert!(keep_connected(ticket, &typed, Some(&other("alex3", "two"))).is_err());
+        assert_eq!(key_of(&a), None);
+        assert!(books_of(&a).is_empty());
+
+        // Overtaken by another connection: the one kept, and its
+        // password, stay.
+        store().unwrap().set_setting(&choice_key(id), "").unwrap();
+        let late = move_on(id);
+        keep_connected(move_on(id), &typed, Some(&other("alex2", "one"))).unwrap();
+        assert!(keep_connected(late, &typed, None).is_err());
+        assert!(keep_connected(late, &typed, Some(&other("alex4", "three"))).is_err());
+        assert_eq!(key_of(&a).as_deref(), Some("one"));
+        assert_eq!(books_of(&a)[0].username, "alex2");
+
+        // The account's sign-in instead: the old password goes once the
+        // books no longer need it.
+        keep_connected(move_on(id), &typed, None).unwrap();
+        assert_eq!(key_of(&a), None);
+        assert_eq!(books_of(&a)[0].username, "");
+    }
+
+    #[test]
+    fn turned_off_everything_goes_at_once() {
+        open();
+        let a = added("off.at.once@example.com");
+        let id = a.id.0;
+        let typed = found(&["https://contacts.example.org/alex/"], "");
+        keep_connected(move_on(id), &typed, Some(&other("alex2", "one"))).unwrap();
+        let before = move_on(id);
+        block_on(set_contacts_on(id, false)).unwrap();
+        // What was on its way before counts no more, and nothing is left.
+        assert!(!before.current());
+        assert!(books_of(&a).is_empty());
+        assert_eq!(key_of(&a), None);
+        assert_eq!(contacts_status(id).unwrap().state, ContactsState::Off);
+    }
+
+    #[test]
+    fn turned_back_on_without_a_sign_in_it_stays_off() {
+        open();
+        // No password kept for the account: it can't look.
+        let a = added("on.unreadable@example.com");
+        let id = a.id.0;
+        block_on(set_contacts_on(id, false)).unwrap();
+        assert!(block_on(set_contacts_on(id, true)).is_err());
+        assert_eq!(contacts_status(id).unwrap().state, ContactsState::Off);
     }
 
     #[test]

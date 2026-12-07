@@ -2144,7 +2144,9 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
   @override
   Future<ContactsStatus> lookForContacts(int accountId) async {
     if (accountOAuth(accountId) != null) return ContactsStatus.unavailable;
-    return _contacts(await ab.lookForContacts(accountId: accountId));
+    final s = _contacts(await ab.lookForContacts(accountId: accountId));
+    _picturesAfterSync(accountId);
+    return s;
   }
 
   @override
@@ -2152,7 +2154,9 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
     final s = _contacts(
       await ab.setContactsOn(accountId: accountId, enabled: on),
     );
-    if (!on) {
+    if (on) {
+      _picturesAfterSync(accountId);
+    } else {
       await AndroidPasswords.forgetKey('contacts-$accountId');
       pictures.clear();
     }

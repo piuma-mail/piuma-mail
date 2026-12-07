@@ -8,15 +8,10 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account_sign_in`, `activities`, `activity`, `after_mail_check`, `auth`, `choice_and_books`, `choice_key`, `current`, `domain_of`, `due`, `forget_account`, `forget_contacts`, `host_of`, `keep_books`, `keep_found`, `keep_looked`, `look`, `move_on`, `now`, `problem_code`, `problem_of`, `same_collection`, `set`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_of`, `store`, `sync_account`, `typed_address`, `typed_sign_in`, `write`
+// These functions are ignored because they are not marked as `pub`: `account_sign_in`, `activities`, `activity`, `after_mail_check`, `auth`, `choice_and_books`, `choice_key`, `contacts_key`, `current`, `domain_of`, `due`, `forget_account`, `forget_contacts`, `forget_held`, `host_of`, `keep_books`, `keep_connected`, `keep_found`, `keep_looked`, `look`, `move_on`, `problem_code`, `problem_of`, `same_collection`, `set`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_of`, `store`, `sync_account`, `typed_address`, `typed_sign_in`, `write`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Activities`, `Activity`, `Busy`, `Due`, `Ticket`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
-
-/// The keychain entry of an address book's own sign-in ("Use another
-/// sign-in"); the account's own is used otherwise.
-Future<String> contactsKey({required PlatformInt64 account}) =>
-    RustLib.instance.api.crateApiContactsContactsKey(account: account);
 
 /// Where an account's contacts stand.
 ContactsStatus contactsStatus({required PlatformInt64 accountId}) =>

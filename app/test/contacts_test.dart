@@ -364,6 +364,34 @@ void main() {
     );
   });
 
+  testWidgets('turned back on, a look that fails leaves the address to type', (
+    tester,
+  ) async {
+    final demo = _TurnOnFails(now: _now);
+    demo.contacts[_work] = const ContactsStatus(
+      state: ContactsState.off,
+      domain: 'studio.it',
+    );
+    await _account(tester, demo: demo);
+    await tester.tap(
+      find.descendant(of: _card, matching: find.byType(PiumaSwitch)),
+    );
+    await _wait(tester);
+    // Not a spinner for ever: the address can be typed instead.
+    expect(_inCard('Looking for an address book on studio.it…'), findsNothing);
+    expect(
+      _inCard(
+        'No address book found for studio.it. If your provider has one, '
+        'paste its address.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: _card, matching: find.byType(TextField)),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('desktop: Change address opens the field in the card', (
     tester,
   ) async {
@@ -559,4 +587,17 @@ class _LookFails extends DemoMailSource {
   @override
   Future<ContactsStatus> lookForContacts(int accountId) async =>
       throw const AddAccountException(AddAccountError.keychain);
+}
+
+/// A demo where turning contacts back on clears "off", then can't look
+/// (the account's password unreadable).
+class _TurnOnFails extends DemoMailSource {
+  _TurnOnFails({super.now});
+
+  @override
+  Future<ContactsStatus> setContactsOn(int accountId, bool on) async {
+    if (!on) return super.setContactsOn(accountId, on);
+    contacts[accountId] = ContactsStatus(domain: contacts[accountId]!.domain);
+    throw const AddAccountException(AddAccountError.keychain);
+  }
 }

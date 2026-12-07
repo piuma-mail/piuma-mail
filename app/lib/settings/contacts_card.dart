@@ -71,10 +71,20 @@ class _ContactsCardState extends State<ContactsCard> {
       return;
     }
     // First time shown: look for it now, the card saying so.
+    await _look(s, () => widget.source.lookForContacts(_id));
+  }
+
+  /// Looks for the address book with `ask`, the card saying so. When
+  /// looking couldn't even start (the account's password unreadable,
+  /// say), not a spinner for ever: the address can be typed instead.
+  Future<void> _look(
+    ContactsStatus s,
+    Future<ContactsStatus> Function() ask,
+  ) async {
     var failed = false;
     await _run(s.copyWith(state: ContactsState.looking), () async {
       try {
-        return await widget.source.lookForContacts(_id);
+        return await ask();
       } catch (_) {
         failed = true;
         rethrow;
@@ -82,8 +92,6 @@ class _ContactsCardState extends State<ContactsCard> {
     });
     final now = _status;
     if (!mounted || now == null) return;
-    // Looking couldn't even start (the account's password unreadable,
-    // say): not a spinner for ever, the address can be typed instead.
     if (now.state == ContactsState.unknown ||
         (failed && now.state == ContactsState.looking)) {
       _show(now.copyWith(state: ContactsState.notFound));
@@ -137,11 +145,13 @@ class _ContactsCardState extends State<ContactsCard> {
     final s = _status;
     if (s == null) return;
     _changing = false;
+    if (on) {
+      _look(s, () => widget.source.setContactsOn(_id, true));
+      return;
+    }
     _run(
-      on
-          ? s.copyWith(state: ContactsState.looking)
-          : ContactsStatus(state: ContactsState.off, domain: s.domain),
-      () => widget.source.setContactsOn(_id, on),
+      ContactsStatus(state: ContactsState.off, domain: s.domain),
+      () => widget.source.setContactsOn(_id, false),
     );
   }
 
