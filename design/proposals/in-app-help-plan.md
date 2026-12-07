@@ -1,8 +1,8 @@
 # In-app help: technical plan
 
-Companion to [in-app-help.html](in-app-help.html) (boards H1–H8, *Mockup only*). Nothing here is
-built yet; the open decisions are at the end. The recommended option is assumed throughout and
-marked where it matters.
+Companion to [in-app-help.html](in-app-help.html) (boards H1–H8). **Approved by Matteo on
+December 7, 2026** (decisions at the end); nothing is built yet, and the boards stay *Mockup only*
+until the app PRs.
 
 ## Goals and limits
 
@@ -16,9 +16,9 @@ marked where it matters.
   equivalent (Help & feedback, the "Swipes and long presses" article).
 - No new dependency.
 
-## Content format and location (option A, recommended)
+## Content format and location (decisions 1 and 2)
 
-One Markdown file per article and locale, in the app's assets:
+One Markdown file per article and locale, bundled in the app's assets (no fetching, H8 option A):
 
 ```
 app/assets/help/
@@ -45,6 +45,7 @@ platforms: [all]             # all | desktop | android | ios
 featured: [desktop, phone]   # optional: shown under Common questions (3 per platform)
 related: [signin.wrong-password, signin.oauth]
 aliases: []                  # old ids that must keep working
+launch: true                 # English only: a v1 article, required in all six locales
 source: 3f2a9c1e             # translations only: hash of the English file they follow
 ---
 
@@ -119,9 +120,14 @@ Places:
 - ⌘K (`inbox_screen.dart` palette): up to 3 articles under the existing `paletteHelp` meta, only
   with 2+ letters typed (H5).
 - `?` outside text fields opens the shortcuts sheet, built from the same list as
-  `shortcuts_page.dart` (move the list into one shared function) (H5).
-- First-run tip (H6, if kept): one line in the crash line's place, stored as a flag by the engine
-  like other settings, gone after ✕ or 3 days.
+  `shortcuts_page.dart` (move the list into one shared function), with *Search help* as the way
+  into help (H5, decision 5).
+- First-run tip (H6, decision 4): one line in the crash line's place, shown once after the first
+  account is added, stored as a flag by the engine like other settings, gone for good after ✕ or
+  3 days.
+- Report a problem from an article (H3, decision 6): the report's Device and app info gains
+  "Help read: <id>" (the article's id, nothing else), listed in See what's sent like every other
+  field.
 
 ## Contextual links: error → article
 
@@ -198,12 +204,19 @@ On the device, in Dart, over `index.json` (no full-text engine: 20–60 articles
 
 - Six locales, as the ARB files: `en` (source), `it`, `de`, `es`, `fr`, `pt`. The article locale is
   the app's locale (Appearance › Language), falling back to `en` per article.
-- English is written first, in the PR that adds or changes the feature, like ARB strings.
-- Translations follow the same path as ARB translations today (in the same PR, or a follow-up for a
-  large batch); each carries `source:` = hash of the English file it was made from.
-- `gen_help.py --check` warns (not fails) on a missing or stale translation and prints the list, so
-  translations never block a fix in English. A stale translation is still shown; a missing one shows
-  English with the line on H7, and the article text gets `lang="en"` semantics.
+- **All six locales before help ships** (decision 3): no entry point is shown to people (Help &
+  feedback search and Common questions, contextual links, ⌘K articles, the `?` sheet's help link,
+  the first-run tip) until every v1 article exists in all six. Until then the UI is built and tested
+  behind one constant, `helpEnabled` in `app/lib/help/help_index.dart`, `false` in release builds;
+  the last translation PR turns it on.
+- After launch, English is written first, in the PR that adds or changes the feature, like ARB
+  strings; translations follow the same path as ARB translations today (same PR, or a short
+  follow-up). Each carries `source:` = hash of the English file it was made from.
+- `gen_help.py --check` **fails** when a v1 article (`launch: true` in the English front matter)
+  misses a locale, and warns on a stale translation or a later article not translated yet, so a
+  later fix in English is never blocked. A stale translation is still shown; a missing one shows
+  English with the line on H7 and `lang="en"` semantics: a **safety net** for articles added after
+  launch, never seen at launch.
 - UI strings around help (Search help, Common questions, All topics, Still stuck?, the fallback line)
   are ARB strings like any other.
 
@@ -227,12 +240,15 @@ On the device, in Dart, over `index.json` (no full-text engine: 20–60 articles
 - every `piuma:` link is on the allowlist;
 - only the supported Markdown subset;
 - every non-English file has an English original with the same id;
+- every `launch: true` article exists in all six locales;
 - total size of `app/assets/help/` within the budget.
 
 Flutter (`app/test/help/`):
 
 - every `AddAccountError`, `CertificateIssue` and the other mapped states has an article in
-  `HelpArticle`, and it loads in each of the six locales (falling back to English where missing);
+  `HelpArticle`, and it loads in each of the six locales without the fallback line;
+- with `helpEnabled` false, no help entry point is visible;
+- a report started from an article lists "Help read: <id>" in See what's sent;
 - the generated enum matches `index.json`;
 - search: diacritics, prefix, English keywords in an Italian UI, platform filter;
 - renderer: each element; links dispatch to the right handler;
@@ -248,44 +264,41 @@ images in v1.
 
 ## PR split
 
+Help stays hidden (`helpEnabled` false) from PR 3 until PR 8, so nothing is exposed before all six
+languages are in.
+
 1. **This PR**: design boards and this plan.
 2. **Content pipeline**: `tools/gen_help.py` (+ `--check` in CI), front-matter schema,
    `index.json`, `help_ids.g.dart`, three English articles. No UI.
-3. **Help in Settings**: renderer (shared with What's new), index loading and fallback, search,
-   Help & feedback changes, article view; desktop and phone, goldens. Mockup → *In progress*.
-4. **Contextual links**: `HelpLink`, help sheet/panel, the error → article map, links under every
-   mapped error; desktop and phone.
-5. **Keyboard and ⌘K**: `?` sheet, articles in the palette; first-run tip if kept.
-6. **All English articles** (the 21 above).
-7. **Translations**: `it`, then `de`, `es`, `fr`, `pt` (one PR, or one per locale).
+3. **Help in Settings, hidden**: renderer (shared with What's new), index loading and fallback,
+   search, Help & feedback changes, article view, "Help read: <id>" in reports; desktop and phone,
+   goldens (rendered with `helpEnabled` on in tests). Mockup → *In progress*.
+4. **Contextual links, hidden**: `HelpLink`, help sheet/panel, the error → article map, links under
+   every mapped error; desktop and phone.
+5. **Keyboard, ⌘K and the tip, hidden**: `?` sheet with its way into help, articles in the palette,
+   the first-run tip.
+6. **All English articles** (the 21 above), marked `launch: true`.
+7. **Translations**: `it`, `de`, `es`, `fr`, `pt` (one PR, or one per locale).
+8. **Turn help on**: `helpEnabled` true once `--check` passes with every launch article in all six
+   locales; screen map → *In app*.
 
-PRs 2–5 each carry the screen map update and the "Mockup" item of the PR template.
+PRs 2–5 and 8 each carry the screen map update and the "Mockup" item of the PR template.
 
-## Open decisions
+## Decisions (2026-12-07)
 
-1. **Where the articles come from** (H8)
-   - **A. In the app (recommended)**: offline, private, always matches the installed version; fixes
-     wait for a release.
-   - B. Fetched from a website with the bundled copy as fallback: fixes without a release; needs a
-     site, a privacy note and an off switch, and is strictly more work.
-2. **Where the source files live**
-   - **A. `app/assets/help/<locale>/<id>.md` (recommended)**: one copy, bundled as is, readable on
-     GitHub.
-   - B. `docs/help/<locale>/<id>.md`, copied into the app's assets by the generator: a cleaner docs
-     tree, but two copies to keep in sync.
-3. **Translations at launch**
-   - **A. English plus Italian at launch, the other four in a follow-up PR (recommended)**: the
-     fallback line covers the gap for a short time.
-   - B. All six before help ships: no fallback seen, but help waits for the translations.
-   - C. English only for now: least work, the fallback line on most screens for non-English users.
-4. **First-run tip** (H6)
-   - **A. One line, once, dismissible (recommended)**: tells new people that ⌘K and Help exist.
-   - B. No tip at all: help only when asked or when an error links to it.
-5. **The `?` key** (H5)
-   - **A. `?` opens the shortcuts sheet with a way into help (recommended)**: what most mail apps do.
-   - B. `?` opens Help & feedback directly; shortcuts stay only in Settings › Shortcuts.
-   - C. No `?` key: ⌘K only.
-6. **Report a problem from an article** (H3)
-   - **A. Add "Help read: <id>" to Device and app info (recommended)**: the maintainer sees what
-     was tried; visible in See what's sent.
-   - B. Don't add it: the report is exactly as today.
+Matteo approved the mockup:
+
+1. **Where the articles come from** (H8): **A, bundled in the app**: offline, private, always
+   matching the installed version; fixes wait for a release. B (fetched from a website with the
+   bundled copy as fallback) is not chosen; it stays on H8, dimmed, and H7's offline line goes with it.
+2. **Where the source files live**: **A, `app/assets/help/<locale>/<id>.md`**: one copy, bundled as
+   is, readable on GitHub. B (`docs/help/` copied by the generator) is not chosen.
+3. **Translations at launch**: **all six locales before help ships** (option B of the proposal, not
+   the recommended English plus Italian). Help stays behind `helpEnabled` until every v1 article is
+   in all six (PR split, PRs 3–8); H7's English fallback stays only as a safety net for articles
+   added later.
+4. **First-run tip** (H6): **one line, shown once, dismissible**. "No tip" is not chosen.
+5. **The `?` key** (H5): **`?` opens the shortcuts sheet with a way into help**. Opening Help &
+   feedback directly, or no `?` key, are not chosen.
+6. **Report a problem from an article** (H3): **add "Help read: <id>" to Device and app info**,
+   visible in See what's sent.
