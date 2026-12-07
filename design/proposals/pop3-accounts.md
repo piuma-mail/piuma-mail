@@ -1,7 +1,8 @@
 # POP3 accounts: technical plan
 
-Companion to [pop3-accounts.html](pop3-accounts.html) (boards B1 to B6). **Proposal only**: nothing
-here is built yet, and the open decisions at the end are Matteo's.
+Companion to [pop3-accounts.html](pop3-accounts.html) (boards B1 to B6). **Approved by Matteo on
+December 7, 2026** (decisions at the end); nothing is built yet, and the boards stay *Mockup only*
+until the app PRs.
 
 ## Goal and limits
 
@@ -25,11 +26,11 @@ new crate is needed: POP3 is line-based and short (RFC 1939, 2449, 2595, 5034).
 | Login | In order of preference among what `CAPA`/`SASL` offers: `AUTH XOAUTH2`/`OAUTHBEARER` (only for a provider we have OAuth for, none needed in phase 1), `AUTH SCRAM-SHA-256`, `AUTH PLAIN` (RFC 5034, over TLS), `USER`/`PASS`. `APOP` (MD5 of a server timestamp) is not used: it adds nothing over TLS and needs the password kept in a recoverable form on the server. `AUTH LOGIN` only if nothing else is offered. Every login runs inside TLS. |
 | Listing | `STAT` (count and size, shown in B3), `UIDL` (the stable id of each message), `LIST` (sizes). |
 | Dedupe | Keyed by `UIDL`. A server without `UIDL` (neither in `CAPA` nor answering the command) is refused at sign-in: B6 state 6 (decision 5). |
-| Download | `RETR n`, newest first (POP3 numbers messages oldest first, so from `n = count` down). Each body is streamed into the existing message parser and stored like an IMAP body. Messages over the size limit (decision 4) are not retrieved: `TOP n 0` gives their headers for the placeholder row (B6 state 5), and `RETR` runs when the person taps Download. |
+| Download | `RETR n`, newest first (POP3 numbers messages oldest first, so from `n = count` down). Each body is streamed into the existing message parser and stored like an IMAP body. Messages over 25 MB (the `LIST` size; decision 4) are not retrieved: `TOP n 0` gives their headers for the placeholder row (B6 state 5), and `RETR` runs when the person taps Download. |
 | Previews | Not with `TOP`: the full body comes with `RETR` for every message under the limit, so previews come from the stored body, as for IMAP. `TOP n 0` only for oversized ones. |
 | Delete | `DELE n` for the UIDLs the retention rule (B3) picks, then `QUIT` (POP3 deletes only at a clean `QUIT`; a dropped connection deletes nothing, so the next check simply tries again). |
 | Lock | `-ERR [IN-USE]` (RFC 2449) or a login refused while another client holds the maildrop: retried with the usual backoff (`backoff.rs`), shown as B6 state 3. `[AUTH]` and `[SYS/TEMP]`/`[SYS/PERM]` map to the existing sign-in and server errors. |
-| Limits | Line length 8 KiB for commands and listings (`UIDL` of 1 million messages is about 30 MB, read in a streaming way, never held whole). Body size capped by the limit in decision 4 even after Download (hard ceiling 200 MB, like the attachment caps elsewhere). Connect timeout 15 s, per-command timeout 60 s, idle `NOOP` never needed (sessions are short). One connection per account at a time. |
+| Limits | Line length 8 KiB for commands and listings (`UIDL` of 1 million messages is about 30 MB, read in a streaming way, never held whole). Body size: 25 MB for automatic download (decision 4); after Download, a hard ceiling of 200 MB (like the attachment caps elsewhere). Connect timeout 15 s, per-command timeout 60 s, idle `NOOP` never needed (sessions are short). One connection per account at a time. |
 | Session length | A check is one session: connect, login, `STAT`, `UIDL`, `LIST`, `RETR` the new ones, `DELE` the due ones, `QUIT`. A first download of a very large mailbox is cut into sessions of at most 500 messages or 10 minutes, so deletions and progress are saved often and the server's lock is released. |
 
 Errors are typed (`Pop3Error`) and mapped into the same `remote` error kinds IMAP uses, so the app's
@@ -48,7 +49,7 @@ becomes a third arm, and most arms are trivial because the server can do almost 
 | Delete / Erase | Local, plus "delete on the server" marks for the retention rule `when deleted here` (B3), done at the next check. |
 | `append_draft` | Local only: the draft is kept in the account's local Drafts folder, never uploaded. |
 | `space_notes/put/remove` | Not available: a POP3 account can't hold the sync space (B5). |
-| `watch` | No IDLE: a timer at the account's interval (5, 15, 30, 60 min, or manual), plus a check when the app comes to the front and on "Check now". |
+| `watch` | No IDLE: a timer at the account's interval (5, 15, 30, 60 min, or manual; 15 min for a new account, decision 7), plus a check when the app comes to the front and on "Check now". |
 
 Sent copies: `outbox::Courier::file` returns a new `Filing::Local`, which stores the sent message in
 the account's local Sent. SMTP sending itself is unchanged.
@@ -68,8 +69,8 @@ New migration (one entry in `MIGRATIONS`, `store.rs`):
 ```sql
 -- account: the kind gains 'pop3'; incoming host/port/security reuse imap_host, imap_port,
 -- imap_security (renamed in the API as "incoming"), so no column is added for the server.
-ALTER TABLE account ADD COLUMN pop3_check_minutes INTEGER;         -- NULL = manual
-ALTER TABLE account ADD COLUMN pop3_keep TEXT;                     -- 'keep' | 'days' | 'deleted'
+ALTER TABLE account ADD COLUMN pop3_check_minutes INTEGER;         -- NULL = manual; new accounts 15
+ALTER TABLE account ADD COLUMN pop3_keep TEXT;                     -- 'keep' (new accounts) | 'days' | 'deleted'
 ALTER TABLE account ADD COLUMN pop3_keep_days INTEGER;
 
 -- what this device took from the server, so nothing downloads twice
@@ -85,7 +86,8 @@ CREATE TABLE pop3_seen (
 CREATE INDEX pop3_seen_due ON pop3_seen(account, state, first_seen);
 ```
 
-- **Local folders.** A POP3 account gets ordinary `mailbox` rows (`INBOX`, `Sent`, `Drafts`,
+- **Local folders** (decision 1). In the sidebar and in Organizing › Folders & labels they sit under
+  their account, after Inbox and a quiet "On this device" line (B4, alternative A). A POP3 account gets ordinary `mailbox` rows (`INBOX`, `Sent`, `Drafts`,
   `Archive`, `Trash`, `Junk`) made when the account is added, with `folder_role` set, plus
   `mailbox.local = 1` (new column, default 0). Folders the person makes are more `mailbox` rows with
   `local = 1`. UIDs are assigned by the store from a per-mailbox counter (as `jmap_mailbox.next_uid`
@@ -117,8 +119,10 @@ POP3 mailbox of 100,000 UIDLs to check that a check with nothing new stays a sin
 ## 5. The sync space and other devices
 
 - The space already carries the `account` table, keyed by address, and the password stays in each
-  keychain. A POP3 account travels like any other (alternative A of B5), with its retention and
-  interval settings. Decision 2 can turn this off for POP3 (alternative B).
+  keychain. A POP3 account travels like any other (decision 2, alternative A of B5), with its
+  retention and interval settings: every linked device adds it, asks its own keychain for the
+  password and downloads the inbox by itself. The first time, the account's details say where it
+  came from ("Home came from Anna's MacBook."). Its local folders start empty on each device.
 - `pop3_seen`, local folders and every flag are **not** added to `SYNCED`: they are device state.
 - `space_sync::Folder` refuses a POP3 account as the sync mailbox; the picker greys it out (B5), and
   with only POP3 accounts "Turn on sync" is disabled.
@@ -181,24 +185,25 @@ interface.
    `Filing::Local`, retention, space rules, autoconfig. Integration tests against Dovecot.
 4. **App, adding an account**: B1, B2 (bridge `add_pop3_account`, the protocol picker's third
    choice, "Use IMAP instead"), goldens.
-5. **App, account details and folders**: B3, B4 (the chosen alternative), the removal dialog's line,
+5. **App, account details and folders**: B3, B4 (alternative A, under the account), the removal dialog's line,
    Organizing › Folders & labels, goldens.
-6. **App, sync and states**: B5 (picker, sync off card, alternative chosen for other devices), B6
+6. **App, sync and states**: B5 (picker, sync off card, the account on other devices as in alternative A), B6
    (states, the oversized-message row, Android background check), goldens, screen map update.
 
-## Open decisions (for Matteo)
+## Decisions (2026-12-07)
 
-1. **Where local folders appear** (B4). A: under the account in the sidebar, after an "On this
-   device" line *(recommended)*. B: one shared "On this device" section at the foot of the sidebar.
-2. **A POP3 account on other linked devices** (B5). A: it comes to every device with the space and
-   each one downloads the inbox itself *(recommended)*. B: it stays on the device that added it,
-   with "Add here too" on the others.
-3. **Default "after it reaches this device"** (B3). Keep it on the server *(recommended)*; delete
-   after 14 days; delete when deleted here.
-4. **Size limit for automatic download** (B6 state 5). 25 MB *(recommended)*; 50 MB; no limit.
-5. **Servers without UIDL** (B6 state 6). Refuse the account *(recommended)*; accept with a
-   fingerprint of the headers (Message-ID, Date, size) as the id, accepting rare duplicates.
-6. **Phone label of the server type** (B2). "IMAP · POP3 · JMAP" with "Sending always uses SMTP."
-   under it *(recommended)*; the full "POP3 and SMTP" labels on two lines; a dropdown instead of the
-   segmented control.
-7. **Default check interval** (B3). 15 min *(recommended)*; 5 min; 30 min.
+Matteo approved the mockup and chose the recommended option every time:
+
+1. **Where local folders appear** (B4): **A**, under the account in the sidebar, after an "On this
+   device" line. B (one shared section at the foot of the sidebar) is not chosen; it stays on the
+   board, dimmed.
+2. **A POP3 account on other linked devices** (B5): **A**, it comes to every device through the sync
+   space and each one downloads the inbox by itself; local folders, flags and `pop3_seen` stay per
+   device. B ("Add here too") is not chosen.
+3. **Default "after it reaches this device"** (B3): **keep it on the server**.
+4. **Size limit for automatic download** (B6 state 5): **25 MB**. Larger emails stay on the server
+   with a placeholder row and download on a tap (hard ceiling 200 MB).
+5. **Servers without UIDL** (B6 state 6): **refuse the account**; no header fingerprint.
+6. **Phone label of the server type** (B2): **"IMAP · POP3 · JMAP"** with "Sending always uses
+   SMTP." under it; desktop keeps "IMAP and SMTP", "POP3 and SMTP", "JMAP".
+7. **Default check interval** (B3): **15 min**.
