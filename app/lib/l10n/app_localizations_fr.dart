@@ -8429,6 +8429,38 @@ class AppLocalizationsFr extends AppLocalizations {
       'Le serveur a renvoyé la connexion vers un autre serveur, elle n’a donc pas été suivie. Vérifiez l’adresse.';
 
   @override
+  String contactsProviderNeedsOk(String provider) {
+    return '$provider doit donner son accord pour que Piuma puisse lire vos contacts.';
+  }
+
+  @override
+  String contactsProviderOkNote(String provider) {
+    return 'Ouvre la page de $provider une seule fois. Les contacts arrivent seulement sur cet appareil ; Piuma ne les modifie jamais.';
+  }
+
+  @override
+  String get contactsAllowInBrowser => 'Autoriser dans le navigateur';
+
+  @override
+  String contactsProviderDeclined(String provider) {
+    return '$provider n’a pas partagé vos contacts. Sur la page de $provider, cochez la case des contacts.';
+  }
+
+  @override
+  String get contactsMailKeepsWorking =>
+      'Vos e-mails fonctionnent dans tous les cas.';
+
+  @override
+  String contactsFromProvider(String provider) {
+    return 'CardDAV · $provider';
+  }
+
+  @override
+  String contactsProviderCantRead(String provider) {
+    return 'Impossible de lire vos contacts $provider pour le moment.';
+  }
+
+  @override
   String get contactTag => 'Contact';
 
   @override

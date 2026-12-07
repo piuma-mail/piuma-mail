@@ -17,8 +17,10 @@ import '../widgets/switch.dart';
 /// `ContactsStatesToApprove`): its address book, found with the account's
 /// sign-in and on from the start, the count and when it last synced, or
 /// a field for the address when none was found. On the phone the address
-/// is typed in a sheet. Shows nothing for accounts that sign in with a
-/// provider's page (Google, Microsoft), which come in a later version.
+/// is typed in a sheet. Google accounts read Google's own server, once
+/// the person gave their OK on Google's page ("Allow in the browser",
+/// states 5 and 6); nothing is ever typed for them. Shows nothing for
+/// Microsoft accounts, which come in a later version.
 class ContactsCard extends StatefulWidget {
   const ContactsCard({
     super.key,
@@ -48,6 +50,9 @@ class _ContactsCardState extends State<ContactsCard> {
   /// The address form is open on a card that has an address book
   /// ("Change address", desktop).
   bool _changing = false;
+
+  /// Google's page is open in the browser, waiting for the person's OK.
+  bool _allowing = false;
 
   int get _id => widget.account.id;
 
@@ -172,6 +177,18 @@ class _ContactsCardState extends State<ContactsCard> {
     );
   }
 
+  /// "Allow in the browser", "Try again" (states 5 and 6): Google's page
+  /// asks for the person's OK; the card then says what they chose. A
+  /// sign-in cancelled or refused leaves the card as it was.
+  Future<void> _allow() async {
+    if (_allowing) return;
+    setState(() => _allowing = true);
+    final s = await _safe(() => widget.source.allowContacts(_id));
+    if (!mounted) return;
+    setState(() => _allowing = false);
+    if (s != null) _show(s);
+  }
+
   Future<void> _connected(ContactsStatus s) async {
     if (!mounted) return;
     _changing = false;
@@ -216,8 +233,12 @@ class _ContactsCardState extends State<ContactsCard> {
     final phone = widget.phone;
     final server = safeBidi(s.server);
     final domain = safeBidi(s.domain);
+    final provider = safeBidi(s.provider);
+    // Google's own server: no address to change.
+    final ownServer = s.provider.isNotEmpty;
 
     String serverLine() => switch (s.via) {
+      ContactsVia.provider => l.contactsFromProvider(provider),
       ContactsVia.account => l.contactsFoundWithAccount(server),
       ContactsVia.address => l.contactsTypedAddress(server),
       ContactsVia.otherSignIn => l.contactsSignedInAs(
@@ -288,10 +309,11 @@ class _ContactsCardState extends State<ContactsCard> {
           if (!_changing)
             _Links([
               _Link(l.contactsSyncNow, _sync),
-              _Link(
-                l.contactsChangeAddress,
-                phone ? _openSheet : () => setState(() => _changing = true),
-              ),
+              if (!ownServer)
+                _Link(
+                  l.contactsChangeAddress,
+                  phone ? _openSheet : () => setState(() => _changing = true),
+                ),
             ]),
         ]);
       case ContactsState.failed:
@@ -318,11 +340,57 @@ class _ContactsCardState extends State<ContactsCard> {
           if (!_changing)
             _Links([
               _Link(l.contactsTryAgain, _sync),
-              _Link(
-                l.contactsChangeAddress,
-                phone ? _openSheet : () => setState(() => _changing = true),
-              ),
+              if (!ownServer)
+                _Link(
+                  l.contactsChangeAddress,
+                  phone ? _openSheet : () => setState(() => _changing = true),
+                ),
             ]),
+        ]);
+      case ContactsState.needsConsent || ContactsState.consentDeclined:
+        final declined = s.state == ContactsState.consentDeclined;
+        children.addAll([
+          Text(
+            declined
+                ? l.contactsProviderDeclined(provider)
+                : l.contactsProviderNeedsOk(provider),
+            style: PiumaType.body.copyWith(color: c.fg),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            declined
+                ? l.contactsMailKeepsWorking
+                : l.contactsProviderOkNote(provider),
+            style: PiumaType.small.copyWith(color: c.muted),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _SoftButton(
+                label: declined ? l.contactsTryAgain : l.contactsAllowInBrowser,
+                onTap: _allowing ? null : _allow,
+              ),
+            ],
+          ),
+        ]);
+      case ContactsState.notFound when ownServer:
+        // Google's server is always there: it failed for a while only.
+        children.addAll([
+          Text(
+            l.contactsProviderCantRead(provider),
+            style: PiumaType.body.copyWith(color: c.fg),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            l.contactsMailKeepsWorking,
+            style: PiumaType.small.copyWith(color: c.muted),
+          ),
+          _Links([
+            _Link(
+              l.contactsTryAgain,
+              () => _look(s, () => widget.source.syncContacts(_id)),
+            ),
+          ]),
         ]);
       case ContactsState.notFound:
         if (phone) {

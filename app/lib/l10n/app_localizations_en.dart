@@ -8353,6 +8353,37 @@ class AppLocalizationsEn extends AppLocalizations {
       'The server sent the sign-in on to another server, so it wasn’t followed. Check the address.';
 
   @override
+  String contactsProviderNeedsOk(String provider) {
+    return '$provider needs your OK before Piuma can read your contacts.';
+  }
+
+  @override
+  String contactsProviderOkNote(String provider) {
+    return 'Opens $provider’s page once. They come to this device only; Piuma never changes them.';
+  }
+
+  @override
+  String get contactsAllowInBrowser => 'Allow in the browser';
+
+  @override
+  String contactsProviderDeclined(String provider) {
+    return '$provider didn’t share your contacts. On $provider’s page, tick the box for contacts.';
+  }
+
+  @override
+  String get contactsMailKeepsWorking => 'Your mail keeps working either way.';
+
+  @override
+  String contactsFromProvider(String provider) {
+    return 'CardDAV · $provider';
+  }
+
+  @override
+  String contactsProviderCantRead(String provider) {
+    return 'Can’t read your contacts from $provider right now.';
+  }
+
+  @override
   String get contactTag => 'Contact';
 
   @override

@@ -2112,6 +2112,8 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
       ab.ContactsState.syncing => ContactsState.syncing,
       ab.ContactsState.failed => ContactsState.failed,
       ab.ContactsState.unavailable => ContactsState.unavailable,
+      ab.ContactsState.needsConsent => ContactsState.needsConsent,
+      ab.ContactsState.consentDeclined => ContactsState.consentDeclined,
     },
     count: s.count,
     syncedAt: s.syncedAt == null ? null : _at(s.syncedAt!.toInt()),
@@ -2123,6 +2125,7 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
       ab.ContactsVia.account => ContactsVia.account,
       ab.ContactsVia.address => ContactsVia.address,
       ab.ContactsVia.otherSignIn => ContactsVia.otherSignIn,
+      ab.ContactsVia.provider => ContactsVia.provider,
     },
     username: s.username,
     problem: switch (s.problem) {
@@ -2132,18 +2135,26 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
       ab.ContactsProblem.unreachable => ContactsProblem.unreachable,
       ab.ContactsProblem.other => ContactsProblem.other,
     },
+    provider: s.provider,
   );
+
+  /// Accounts signed in with a provider's page that has no contacts yet
+  /// (Microsoft): the card isn't shown. Google's come from the engine.
+  bool _noContacts(int accountId) {
+    final provider = accountOAuth(accountId);
+    return provider != null && provider != 'google';
+  }
 
   @override
   Future<ContactsStatus> contactsStatus(int accountId) async {
-    // Google and Microsoft come in a later version.
-    if (accountOAuth(accountId) != null) return ContactsStatus.unavailable;
+    // Microsoft comes in a later version.
+    if (_noContacts(accountId)) return ContactsStatus.unavailable;
     return _contacts(ab.contactsStatus(accountId: accountId));
   }
 
   @override
   Future<ContactsStatus> lookForContacts(int accountId) async {
-    if (accountOAuth(accountId) != null) return ContactsStatus.unavailable;
+    if (_noContacts(accountId)) return ContactsStatus.unavailable;
     final s = _contacts(await ab.lookForContacts(accountId: accountId));
     _picturesAfterSync(accountId);
     return s;
@@ -2168,6 +2179,21 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
     final s = _contacts(await ab.syncContacts(accountId: accountId));
     pictures.clear();
     return s;
+  }
+
+  @override
+  Future<ContactsStatus> allowContacts(int accountId) async {
+    try {
+      final url = await oauth.beginContactsConsent(accountId: accountId);
+      await _openSignInPage(url);
+      final s = await oauth.finishContactsConsent(accountId: accountId);
+      await _keepNewSecrets();
+      pictures.clear();
+      _picturesAfterSync(accountId);
+      return _contacts(s);
+    } on engine.EngineError catch (e) {
+      throw _signInError(e);
+    }
   }
 
   @override

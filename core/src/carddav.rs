@@ -154,6 +154,21 @@ fn provider(domain: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The CardDAV server of a provider whose accounts sign in with its own
+/// page (`oauth::Provider::id`): where discovery starts, and the one
+/// origin its token may go to. Google documents its well-known address
+/// (`https://developers.google.com/people/carddav`), which redirects to
+/// the principal on the same host.
+pub fn provider_carddav(provider: &str) -> Option<(&'static str, &'static str)> {
+    match provider {
+        "google" => Some((
+            "https://www.googleapis.com/.well-known/carddav",
+            "https://www.googleapis.com",
+        )),
+        _ => None,
+    }
+}
+
 const SERVICE: Service = Service {
     well_known: "carddav",
     provider,
@@ -375,6 +390,51 @@ impl CardDav {
         } else {
             self.dav.trust(&kept);
         }
+    }
+
+    /// Finds the address books of an account that signs in with a
+    /// provider's page (Google), with its OAuth token. The token goes to
+    /// the provider's CardDAV server alone ([`provider_carddav`]): not
+    /// the email's domain (a Google Workspace domain is the person's own
+    /// web server), not the mail server, not what DNS says. A redirect or
+    /// an href elsewhere is untrusted. None for a provider without one.
+    pub async fn discover_provider(&self, provider: &str) -> Option<Result<Found>> {
+        let (start, origin) = provider_carddav(provider)?;
+        Some(self.discover_only(start, origin).await)
+    }
+
+    /// Trusts again, for an address book [`Self::discover_provider`]
+    /// found, the provider's CardDAV server and nothing else, whatever
+    /// was kept with it. False for a provider without one: then nothing
+    /// is trusted, and no request is made.
+    pub fn trust_provider(&self, provider: &str) -> bool {
+        match provider_carddav(provider) {
+            Some((_, origin)) => {
+                self.dav.trust_origin(origin);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a request to `url` may carry the sign-in now: https, on a
+    /// server trusted with it.
+    pub fn trusts(&self, url: &str) -> bool {
+        self.secure(url) && self.dav.allows(url)
+    }
+
+    /// Discovery from one start, trusting one origin only.
+    async fn discover_only(&self, start: &str, origin: &str) -> Result<Found> {
+        let mut trusted = Trusted::default();
+        trusted.add_origin(origin);
+        self.dav.trust(&trusted);
+        let starts = [Start {
+            url: start.to_owned(),
+            sure: true,
+        }];
+        let mut found = self.discover_among(start, &starts).await?;
+        found.trust = trusted.to_text();
+        Ok(found)
     }
 
     async fn discover_among(&self, address: &str, starts: &[Start]) -> Result<Found> {
@@ -2135,5 +2195,160 @@ mod tests {
             matches!(&err, CardDavError::Protocol(m) if m.contains("more than")),
             "{err:?}"
         );
+    }
+
+    fn bearer() -> Auth {
+        Auth::Bearer("ya29.test-token".into())
+    }
+
+    #[test]
+    fn only_google_has_a_provider_server_and_it_is_one_https_origin() {
+        assert_eq!(
+            provider_carddav("google"),
+            Some((
+                "https://www.googleapis.com/.well-known/carddav",
+                "https://www.googleapis.com"
+            ))
+        );
+        assert_eq!(provider_carddav("microsoft"), None);
+        assert_eq!(provider_carddav(""), None);
+        // Trusting it trusts that origin alone: not its siblings, not
+        // plain http, not the person's own domain.
+        let dav = CardDav::new(&bearer(), &[]).unwrap();
+        assert!(dav.trust_provider("google"));
+        assert!(dav
+            .dav
+            .allows("https://www.googleapis.com/carddav/v1/principals/a/lists/default/"));
+        for url in [
+            "http://www.googleapis.com/carddav/",
+            "https://evil.googleapis.com/",
+            "https://googleapis.com/",
+            "https://www.googleapis.com.example.net/",
+            "https://example.com/.well-known/carddav",
+            "https://imap.gmail.com/",
+        ] {
+            assert!(!dav.dav.allows(url), "{url}");
+        }
+        // A provider without one trusts nothing at all.
+        let dav = CardDav::new(&bearer(), &[]).unwrap();
+        assert!(!dav.trust_provider("microsoft"));
+        assert!(!dav.dav.allows("https://www.googleapis.com/"));
+    }
+
+    #[tokio::test]
+    async fn a_provider_token_is_never_sent_off_its_server() {
+        let book = multistatus(&book_at(
+            "/carddav/v1/principals/alex@example.com/lists/default/",
+            "Contacts",
+        ));
+        let (other, other_seen) = elsewhere(vec![
+            ("PROPFIND", "/dav/".into(), 207, book.clone()),
+            ("PROPFIND", "/principals/alex/".into(), 207, String::new()),
+        ])
+        .await;
+        // A well-known address that redirects to another server.
+        let (base, seen) = server(vec![(
+            "PROPFIND",
+            "/.well-known/carddav".into(),
+            301,
+            format!("{other}/dav/"),
+        )])
+        .await;
+        let dav = CardDav::new(&bearer(), &[]).unwrap();
+        let err = dav
+            .discover_only(&format!("{base}/.well-known/carddav"), &base)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+        assert!(other_seen.lock().unwrap().is_empty());
+        assert_eq!(bodies(&seen).len(), 1);
+        // A principal named on another server: never asked either.
+        let (base, _) = server(vec![(
+            "PROPFIND",
+            "/.well-known/carddav".into(),
+            207,
+            multistatus(&ok(
+                "/.well-known/carddav",
+                &format!("<d:current-user-principal><d:href>{other}/principals/alex/</d:href></d:current-user-principal>"),
+            )),
+        )])
+        .await;
+        let dav = CardDav::new(&bearer(), &[]).unwrap();
+        let err = dav
+            .discover_only(&format!("{base}/.well-known/carddav"), &base)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+        assert!(other_seen.lock().unwrap().is_empty());
+        // Nor is that server trusted after discovery: the app checks
+        // `trusts` before it hands a book to `sync`, which trusts the
+        // book it is given.
+        assert!(!dav.trusts(&format!("{other}/dav/")));
+        assert!(dav.trusts(&format!("{base}/carddav/")));
+    }
+
+    #[tokio::test]
+    async fn a_provider_s_book_is_found_and_synced_with_the_bearer_token() {
+        let path = "/carddav/v1/principals/alex@example.com/lists/default/";
+        let listing = multistatus(&format!(
+            "{}<d:sync-token>t1</d:sync-token>",
+            ok(&format!("{path}1.vcf"), "<d:getetag>\"e1\"</d:getetag>"),
+        ));
+        let fetched = multistatus(&data(
+            &format!("{path}1.vcf"),
+            "\"e1\"",
+            &card("1", "Ada Lovelace", "ada@example.org"),
+        ));
+        let (base, seen) = server(vec![
+            ("PROPFIND", "/.well-known/carddav".into(), 301, path.into()),
+            (
+                "PROPFIND",
+                path.into(),
+                207,
+                multistatus(&book_at(path, "Address Book")),
+            ),
+            (
+                "REPORT",
+                format!("{path}|addressbook-multiget"),
+                207,
+                fetched,
+            ),
+            ("REPORT", path.into(), 207, listing),
+        ])
+        .await;
+        let dav = CardDav::new(&bearer(), &[]).unwrap();
+        let found = dav
+            .discover_only(&format!("{base}/.well-known/carddav"), &base)
+            .await
+            .unwrap();
+        assert_eq!(
+            found.books,
+            [RemoteBook {
+                url: format!("{base}{path}"),
+                name: "Address Book".into()
+            }]
+        );
+        // What is kept trusts that origin alone.
+        assert_eq!(found.trust, base);
+        // A later sync, as the app makes it: a new client trusting the
+        // provider's server only.
+        let later = CardDav::new(&bearer(), &[]).unwrap();
+        later.dav.trust(&Trusted::from_text(&found.trust));
+        let (cards, _, state) = run(
+            &later,
+            &found.books[0].url,
+            &BookState::default(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].card.name, "Ada Lovelace");
+        assert_eq!(state.sync_token.as_deref(), Some("t1"));
+        let requests = bodies(&seen);
+        assert_eq!(requests.len(), 5);
+        assert!(requests
+            .iter()
+            .all(|r| r.contains("authorization: Bearer ya29.test-token")));
     }
 }

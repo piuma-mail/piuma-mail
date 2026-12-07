@@ -9,8 +9,13 @@
 //! shown, or after the first mail check; contacts are read again with the
 //! mail check, at most every 30 minutes, and on "Sync now".
 //!
-//! Accounts that sign in with a provider's page (Google, Microsoft) come
-//! later: they say [`ContactsState::Unavailable`].
+//! Google accounts read their contacts from Google's CardDAV server with
+//! the account's OAuth token, once the person granted the contacts scope
+//! (new sign-ins ask for it; accounts added before ask once, from the
+//! card: [`ContactsState::NeedsConsent`]). The token goes to Google's
+//! CardDAV server alone (`carddav::provider_carddav`), never to an
+//! address typed by hand. Microsoft accounts come later: they say
+//! [`ContactsState::Unavailable`].
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -32,7 +37,10 @@ const LOOK_AGAIN: i64 = 7 * 86_400;
 
 /// What the person chose, or what discovery found, kept per account in
 /// the settings (never synced to other devices): "off", "none <unix>"
-/// (nothing found then), "manual" (an address typed by hand), or nothing.
+/// (nothing found then), "manual" (an address typed by hand), "oauth" (a
+/// provider without contacts yet), "consent" (Google: the contacts scope
+/// never granted), "declined" (left unticked on Google's page), or
+/// nothing.
 fn choice_key(account: i64) -> String {
     format!("contacts.{account}")
 }
@@ -61,8 +69,14 @@ pub enum ContactsState {
     /// The last read failed ([ContactsStatus::problem]); the cards
     /// already here stay and are still suggested.
     Failed,
-    /// An account that signs in with a provider's page: not yet.
+    /// An account that signs in with a provider's page without contacts
+    /// yet (Microsoft): not yet.
     Unavailable,
+    /// Google, the contacts scope never asked for (an account added
+    /// before): "Allow in the browser" ([allow_contacts]).
+    NeedsConsent,
+    /// Google, the contacts box left unticked on Google's page.
+    ConsentDeclined,
 }
 
 /// How the address book signs in.
@@ -74,6 +88,9 @@ pub enum ContactsVia {
     Address,
     /// An address typed by hand, with a user name and password of its own.
     OtherSignIn,
+    /// The provider's own server, with the account's OAuth sign-in
+    /// ([ContactsStatus::provider]).
+    Provider,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +125,9 @@ pub struct ContactsStatus {
     /// With [ContactsVia::OtherSignIn]: the user name.
     pub username: String,
     pub problem: Option<ContactsProblem>,
+    /// The provider whose page the account signs in with, when it reads
+    /// contacts that way ("Google"); empty otherwise.
+    pub provider: String,
 }
 
 /// What is going on now, per account.
@@ -333,6 +353,35 @@ fn auth(account: &Account, login: &Login, other: Option<&str>) -> Option<Auth> {
     }
 }
 
+/// The provider whose contacts an OAuth sign-in reads (its id: "google"),
+/// when it has a contacts scope and a CardDAV server.
+fn contacts_provider(provider: &str) -> Option<&'static piuma_core::oauth::Provider> {
+    piuma_core::oauth::provider(provider).filter(|p| {
+        p.contacts_scope.is_some() && piuma_core::carddav::provider_carddav(&p.id).is_some()
+    })
+}
+
+/// As [contacts_provider], for a login.
+fn login_provider(login: &Login) -> Option<&'static piuma_core::oauth::Provider> {
+    contacts_provider(&login.session()?.provider().id)
+}
+
+/// The provider an account signs in with, from the settings.
+fn account_provider(db: &Store, account: i64) -> Option<&'static piuma_core::oauth::Provider> {
+    let id = db.setting(&crate::login::oauth_key(account)).ok()??;
+    contacts_provider(&id)
+}
+
+/// The choice as it counts for an account whose provider has contacts:
+/// "oauth", kept by a version that had none for it, counts as nothing.
+fn choice_for(choice: String, provider: bool) -> String {
+    if provider && choice == "oauth" {
+        String::new()
+    } else {
+        choice
+    }
+}
+
 /// Where an account's contacts stand.
 #[frb(sync)]
 pub fn contacts_status(account_id: i64) -> Result<ContactsStatus, EngineError> {
@@ -341,16 +390,39 @@ pub fn contacts_status(account_id: i64) -> Result<ContactsStatus, EngineError> {
         .account(AccountId(account_id))?
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown account"))?;
     let books = db.address_books(Some(account.id))?;
-    let choice = db.setting(&choice_key(account_id))?.unwrap_or_default();
+    let provider = account_provider(&db, account_id);
+    let choice = choice_for(
+        db.setting(&choice_key(account_id))?.unwrap_or_default(),
+        provider.is_some(),
+    );
     drop(db);
-    Ok(status_of(&account, &books, &choice, activity(account_id)))
+    Ok(status_with(
+        &account,
+        &books,
+        &choice,
+        activity(account_id),
+        provider.map(|p| p.name.as_str()),
+    ))
 }
 
+#[cfg(test)]
 fn status_of(
     account: &Account,
     books: &[AddressBook],
     choice: &str,
     now: Option<Activity>,
+) -> ContactsStatus {
+    status_with(account, books, choice, now, None)
+}
+
+/// Where contacts stand; `provider` names the provider an account that
+/// signs in with its page reads them from.
+fn status_with(
+    account: &Account,
+    books: &[AddressBook],
+    choice: &str,
+    now: Option<Activity>,
+    provider: Option<&str>,
 ) -> ContactsStatus {
     let mut s = ContactsStatus {
         state: ContactsState::Unknown,
@@ -363,6 +435,7 @@ fn status_of(
         via: match books.first() {
             Some(b) if !b.username.is_empty() => ContactsVia::OtherSignIn,
             _ if choice == "manual" => ContactsVia::Address,
+            _ if provider.is_some() => ContactsVia::Provider,
             _ => ContactsVia::Account,
         },
         username: books
@@ -373,7 +446,11 @@ fn status_of(
             .iter()
             .find_map(|b| b.error.as_deref())
             .map(problem_of),
+        provider: provider.unwrap_or_default().to_owned(),
     };
+    // Google took the contacts scope back: the cards stay, and the card
+    // asks for it again.
+    let consent_gone = books.iter().any(|b| b.error.as_deref() == Some("consent"));
     s.state = match now {
         Some(Activity::Looking) => ContactsState::Looking,
         Some(Activity::Syncing { done, total }) if !books.is_empty() => {
@@ -381,10 +458,16 @@ fn status_of(
             s.total = total;
             ContactsState::Syncing
         }
+        _ if !books.is_empty() && consent_gone => {
+            s.problem = None;
+            ContactsState::NeedsConsent
+        }
         _ if !books.is_empty() && s.problem.is_some() => ContactsState::Failed,
         _ if !books.is_empty() => ContactsState::On,
         _ if choice == "off" => ContactsState::Off,
         _ if choice == "oauth" => ContactsState::Unavailable,
+        _ if choice == "consent" => ContactsState::NeedsConsent,
+        _ if choice == "declined" => ContactsState::ConsentDeclined,
         _ if choice.starts_with("none") => ContactsState::NotFound,
         _ => ContactsState::Unknown,
     };
@@ -430,11 +513,19 @@ async fn look(account: Account, login: Login) {
     if choice == "off" || choice == "manual" || has_books {
         return;
     }
-    let Some(auth) = auth(&account, &login, None) else {
-        // Google and Microsoft: a later version.
-        if let Ok(db) = store() {
-            let _ = db.set_setting(&choice_key(id), "oauth");
+    if login.is_oauth() {
+        match login_provider(&login) {
+            Some(provider) => look_provider(account, login, provider).await,
+            // Microsoft: a later version.
+            None => {
+                if let Ok(db) = store() {
+                    let _ = db.set_setting(&choice_key(id), "oauth");
+                }
+            }
         }
+        return;
+    }
+    let Some(auth) = auth(&account, &login, None) else {
         return;
     };
     let Some(busy) = start(id, Activity::Looking) else {
@@ -445,6 +536,83 @@ async fn look(account: Account, login: Login) {
         Ok(dav) => dav.discover(&account.email, mail_host.as_deref()).await,
         Err(e) => Err(e),
     };
+    found_or_not(account, login, busy, found);
+}
+
+/// What the account's OAuth sign-in lets it read: a token for the
+/// provider's CardDAV server, or why not.
+enum ProviderSignIn {
+    Token(Auth),
+    /// The person never granted the contacts scope, or took it back.
+    NoConsent,
+    Failed(piuma_core::oauth::TokenError),
+}
+
+async fn provider_sign_in(login: &Login) -> ProviderSignIn {
+    let Some(session) = login.session() else {
+        return ProviderSignIn::NoConsent;
+    };
+    match session.contacts_granted().await {
+        Ok(Some(true)) => {}
+        Ok(_) => return ProviderSignIn::NoConsent,
+        Err(e) => return ProviderSignIn::Failed(e),
+    }
+    match session.access_token().await {
+        Ok(token) => ProviderSignIn::Token(Auth::Bearer(token.to_string())),
+        Err(e) => ProviderSignIn::Failed(e),
+    }
+}
+
+/// [look] for an account that signs in with a provider's page: its
+/// provider's CardDAV server alone, with its token, once the person
+/// granted the contacts scope. Without it, the card asks for it.
+async fn look_provider(
+    account: Account,
+    login: Login,
+    provider: &'static piuma_core::oauth::Provider,
+) {
+    let id = account.id.0;
+    let Some(busy) = start(id, Activity::Looking) else {
+        return;
+    };
+    let found = match provider_sign_in(&login).await {
+        ProviderSignIn::Token(auth) => match CardDav::new(&auth, &login.pins) {
+            Ok(dav) => dav
+                .discover_provider(&provider.id)
+                .await
+                .unwrap_or_else(|| Err(CardDavError::NotFound(account.email.clone()))),
+            Err(e) => Err(e),
+        },
+        ProviderSignIn::NoConsent => {
+            if let Some(db) = busy.ticket.store() {
+                let choice = db.setting(&choice_key(id)).ok().flatten();
+                let has_books = db
+                    .address_books(Some(account.id))
+                    .is_ok_and(|b| !b.is_empty());
+                // Left unticked stays said so; typed or found meanwhile
+                // stays as it is.
+                if !has_books && !matches!(choice.as_deref(), Some("declined" | "manual")) {
+                    let _ = db.set_setting(&choice_key(id), "consent");
+                }
+            }
+            return;
+        }
+        ProviderSignIn::Failed(e) => {
+            piuma_core::feedback::log(
+                piuma_core::feedback::Level::Info,
+                "contacts",
+                &format!("account {id}: no token for contacts ({e})"),
+            );
+            Err(CardDavError::WrongPassword)
+        }
+    };
+    found_or_not(account, login, busy, found);
+}
+
+/// Keeps what a look found and starts reading it, or says nothing was
+/// found.
+fn found_or_not(account: Account, login: Login, busy: Busy, found: Result<Found, CardDavError>) {
+    let id = account.id.0;
     let ticket = busy.ticket;
     let kept = match found {
         Ok(found) => keep_looked(ticket, &found),
@@ -474,6 +642,34 @@ async fn look(account: Account, login: Login) {
     if kept {
         spawn_sync(account, login);
     }
+}
+
+/// After a sign-in with the provider's page that asked for contacts too
+/// (a new account, signing in again, "Allow in the browser"): what the
+/// person granted decides what the card says next. Granted, the account
+/// looks for its address book again; left unticked, the card says so.
+pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<bool>) {
+    if contacts_provider(provider).is_none() {
+        return;
+    }
+    let Ok(db) = store() else { return };
+    let choice = db
+        .setting(&choice_key(account_id))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    // What the person chose stays: off, or an address typed by hand.
+    if choice == "off" || choice == "manual" {
+        return;
+    }
+    let next = match granted {
+        Some(false) => "declined",
+        // Granted, or not said: looked for again.
+        _ => "",
+    };
+    // Books kept since the scope was taken back say so until a sync
+    // goes through again.
+    let _ = db.set_setting(&choice_key(account_id), next);
 }
 
 /// Keeps what a look found, unless it no longer counts: contacts turned
@@ -773,17 +969,26 @@ enum Due {
 
 /// Reads contacts when they are [EVERY] old, looks for an address book
 /// the first time (and again after [LOOK_AGAIN] when none was found);
-/// nothing once turned off, or for an account that signs in with a
-/// provider's page.
+/// nothing once turned off, for an account that signs in with a page
+/// without contacts, or while Google waits for the person's OK (never
+/// asked for on a mail check).
+#[cfg(test)]
 fn due(books: &[AddressBook], choice: &str, now: i64) -> Due {
-    if choice == "off" || choice == "oauth" {
+    due_after(books, choice, now, LOOK_AGAIN)
+}
+
+/// As [due], looking again `look_again` seconds after nothing was found:
+/// a provider's server is always there, so a look that failed there
+/// failed for a while only, and is tried again after [EVERY].
+fn due_after(books: &[AddressBook], choice: &str, now: i64, look_again: i64) -> Due {
+    if matches!(choice, "off" | "oauth" | "consent" | "declined") {
         return Due::Nothing;
     }
     if books.is_empty() {
         let look_again = choice
             .strip_prefix("none ")
             .and_then(|at| at.parse::<i64>().ok())
-            .is_some_and(|at| now - at > LOOK_AGAIN);
+            .is_some_and(|at| now - at > look_again);
         return if choice.is_empty() || look_again {
             Due::Look
         } else {
@@ -810,16 +1015,20 @@ pub(crate) fn after_mail_check(account: Account, login: Login) {
     let Ok(books) = db.address_books(Some(account.id)) else {
         return;
     };
-    let choice = db
-        .setting(&choice_key(id))
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let provider = login.is_oauth() && login_provider(&login).is_some();
+    let choice = choice_for(
+        db.setting(&choice_key(id))
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        provider,
+    );
     drop(db);
     if activity(id).is_some() {
         return;
     }
-    match due(&books, &choice, now_secs()) {
+    let look_again = if provider { EVERY } else { LOOK_AGAIN };
+    match due_after(&books, &choice, now_secs(), look_again) {
         Due::Nothing => {}
         Due::Look => {
             let Ok(engine) = engine() else { return };
@@ -876,9 +1085,37 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
             }
         }
     };
-    let Some(auth) = auth(account, login, other.as_deref()) else {
-        fail(&books, "sign-in");
-        return;
+    // An OAuth sign-in reads its provider's server, with its token.
+    let provider = if other.is_none() && login.is_oauth() {
+        login_provider(login)
+    } else {
+        None
+    };
+    let auth = match provider {
+        Some(_) => match provider_sign_in(login).await {
+            ProviderSignIn::Token(auth) => auth,
+            ProviderSignIn::NoConsent => {
+                fail(&books, "consent");
+                return;
+            }
+            ProviderSignIn::Failed(e) => {
+                fail(
+                    &books,
+                    match e {
+                        piuma_core::oauth::TokenError::Rejected(_) => "sign-in",
+                        piuma_core::oauth::TokenError::Offline(_) => "unreachable",
+                    },
+                );
+                return;
+            }
+        },
+        None => match auth(account, login, other.as_deref()) {
+            Some(auth) => auth,
+            None => {
+                fail(&books, "sign-in");
+                return;
+            }
+        },
     };
     let dav = match CardDav::new(&auth, &login.pins) {
         Ok(dav) => dav,
@@ -887,23 +1124,33 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
             return;
         }
     };
-    // The servers its discovery trusted, as it trusted them: another
-    // shard of the same provider stays trusted, nothing else does. Only
-    // a book found with the account's own sign-in may fall back on the
-    // account's email domain and mail server; one typed by hand, or with
-    // a sign-in of its own, never widens to them.
     let home = first.home.clone();
-    let (_, mail_host) = account_sign_in(account);
-    let email = (other.is_none() && choice != "manual").then_some(account.email.as_str());
-    dav.trust_saved(&home, &first.trust, email, mail_host.as_deref());
+    let mut books = books;
+    let mut untrusted = false;
+    if let Some(p) = provider {
+        // The provider's server and nothing else, whatever was kept: a
+        // book anywhere else is never read with the token.
+        dav.trust_provider(&p.id);
+        let (on, off): (Vec<_>, Vec<_>) = books.into_iter().partition(|b| dav.trusts(&b.url));
+        untrusted = !off.is_empty();
+        books = on;
+    } else {
+        // The servers its discovery trusted, as it trusted them: another
+        // shard of the same provider stays trusted, nothing else does.
+        // Only a book found with the account's own sign-in may fall back
+        // on the account's email domain and mail server; one typed by
+        // hand, or with a sign-in of its own, never widens to them.
+        let (_, mail_host) = account_sign_in(account);
+        let email = (other.is_none() && choice != "manual").then_some(account.email.as_str());
+        dav.trust_saved(&home, &first.trust, email, mail_host.as_deref());
+    }
     // Address books added on the server since come in; those gone go.
     // A listing that fails changes nothing: the books kept are read. An
     // address book's own address, typed as the home, has nothing more to
     // list (and listing it would name every card on every sync).
-    let mut books = books;
-    let mut untrusted = false;
     let home_is_book = books.iter().any(|b| same_collection(&b.url, &home));
-    if !home.is_empty() && !home_is_book {
+    let home_listed = provider.is_none() || dav.trusts(&home);
+    if !home.is_empty() && !home_is_book && home_listed {
         match dav.address_books(&home).await {
             Ok(remote) => {
                 if !remote.books.is_empty() {
@@ -985,8 +1232,9 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
         }
     }
     if untrusted && !failed {
-        if let (Some(b), Some(db)) = (books.first(), ticket.store()) {
-            let _ = db.set_address_book_error(b.id, "untrusted", now_secs());
+        let first = books.first().map(|b| b.id).or(Some(first.id));
+        if let (Some(b), Some(db)) = (first, ticket.store()) {
+            let _ = db.set_address_book_error(b, "untrusted", now_secs());
         }
     }
 }
@@ -1568,5 +1816,183 @@ mod tests {
         assert_eq!(picture(), None);
         store().unwrap().set_setting(key, "true").unwrap();
         assert_eq!(picture(), Some(vec![1, 2, 3]));
+    }
+
+    const CARDDAV_SCOPE: &str = "https://www.googleapis.com/auth/carddav";
+
+    /// A Google sign-in that never reaches Google: its token is good for
+    /// an hour, and the person granted mail, and contacts when `contacts`.
+    fn google_login(contacts: bool) -> Login {
+        use piuma_core::oauth::{Client, Grant, Session, Stored, Zeroizing};
+        let provider = piuma_core::oauth::provider("google").unwrap().clone();
+        let stored = Stored {
+            provider: "google".into(),
+            client: Client {
+                client_id: "test".into(),
+                client_secret: None,
+                tenant: None,
+            },
+            refresh_token: "never-used".into(),
+        };
+        let session = Session::with_provider(provider, stored, |_| Ok(()));
+        let mut scopes = vec!["https://mail.google.com/".to_owned()];
+        if contacts {
+            scopes.push(CARDDAV_SCOPE.into());
+        }
+        block_on(session.seed_grant(&Grant {
+            access_token: Zeroizing::new("ya29.test".into()),
+            refresh_token: None,
+            expires_in: 3600,
+            scopes: Some(scopes),
+        }));
+        Login::oauth(std::sync::Arc::new(session))
+    }
+
+    fn google_account(email: &str) -> Account {
+        let a = added(email);
+        store()
+            .unwrap()
+            .set_setting(&crate::login::oauth_key(a.id.0), "google")
+            .unwrap();
+        a
+    }
+
+    fn choice_of(a: &Account) -> String {
+        store()
+            .unwrap()
+            .setting(&choice_key(a.id.0))
+            .unwrap()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn google_says_what_it_needs_and_where_contacts_come_from() {
+        let a = account();
+        let google = |books: &[AddressBook], choice: &str| {
+            status_with(&a, books, choice, None, Some("Google"))
+        };
+        let s = google(&[], "consent");
+        assert_eq!(s.state, ContactsState::NeedsConsent);
+        assert_eq!(s.provider, "Google");
+        assert_eq!(s.via, ContactsVia::Provider);
+        assert_eq!(
+            google(&[], "declined").state,
+            ContactsState::ConsentDeclined
+        );
+        let on = google(&[book(286, Some(40), None, "")], "");
+        assert_eq!(
+            (on.state, on.via),
+            (ContactsState::On, ContactsVia::Provider)
+        );
+        // The scope taken back: the cards stay, and the card asks again.
+        let gone = google(&[book(286, Some(40), Some("consent"), "")], "");
+        assert_eq!(gone.state, ContactsState::NeedsConsent);
+        assert_eq!((gone.count, gone.problem), (286, None));
+        // Password accounts never say so.
+        assert_eq!(status_of(&a, &[], "", None).provider, "");
+        // "oauth", kept before Google had contacts, counts as nothing.
+        assert_eq!(choice_for("oauth".into(), true), "");
+        assert_eq!(choice_for("oauth".into(), false), "oauth");
+        assert_eq!(choice_for("consent".into(), true), "consent");
+        assert!(contacts_provider("google").is_some());
+        assert!(contacts_provider("microsoft").is_none());
+    }
+
+    #[test]
+    fn google_s_ok_is_never_asked_for_on_a_mail_check() {
+        let now = 1_000_000;
+        for waiting in ["consent", "declined"] {
+            assert_eq!(due(&[], waiting, now), Due::Nothing);
+            assert_eq!(due_after(&[], waiting, now, EVERY), Due::Nothing);
+        }
+        // A provider's server failed for a while only: looked at again
+        // after half an hour, not a week.
+        let failed = format!("none {}", now - EVERY - 1);
+        assert_eq!(due_after(&[], &failed, now, EVERY), Due::Look);
+        assert_eq!(due(&[], &failed, now), Due::Nothing);
+    }
+
+    #[test]
+    fn a_google_account_without_the_contacts_scope_asks_for_it_and_sends_nothing() {
+        open();
+        let a = google_account("no.scope@example.com");
+        let id = a.id.0;
+        // Kept by a version without Google contacts: looked at again.
+        store()
+            .unwrap()
+            .set_setting(&choice_key(id), "oauth")
+            .unwrap();
+        assert_eq!(contacts_status(id).unwrap().state, ContactsState::Unknown);
+        block_on(look(a.clone(), google_login(false)));
+        assert_eq!(choice_of(&a), "consent");
+        let s = contacts_status(id).unwrap();
+        assert_eq!(s.state, ContactsState::NeedsConsent);
+        assert_eq!(s.provider, "Google");
+        assert!(books_of(&a).is_empty());
+        // Left unticked on Google's page: said so, and a look keeps it.
+        after_consent(id, "google", Some(false));
+        assert_eq!(
+            contacts_status(id).unwrap().state,
+            ContactsState::ConsentDeclined
+        );
+        block_on(look(a.clone(), google_login(false)));
+        assert_eq!(choice_of(&a), "declined");
+        // Granted: looked for again.
+        after_consent(id, "google", Some(true));
+        assert_eq!(choice_of(&a), "");
+        // Turned off stays off, whatever the person grants.
+        store()
+            .unwrap()
+            .set_setting(&choice_key(id), "off")
+            .unwrap();
+        after_consent(id, "google", Some(true));
+        assert_eq!(choice_of(&a), "off");
+        // A provider without contacts changes nothing.
+        store().unwrap().set_setting(&choice_key(id), "").unwrap();
+        after_consent(id, "microsoft", Some(false));
+        assert_eq!(choice_of(&a), "");
+    }
+
+    #[test]
+    fn a_google_token_never_goes_to_an_address_typed_by_hand() {
+        open();
+        let a = google_account("typed@example.com");
+        let err = typed_sign_in(&a, &google_login(true), None).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::WrongPassword);
+        // Another sign-in of the person's own is theirs to send.
+        let other = ContactsSignIn {
+            username: "alex".into(),
+            password: "p".into(),
+        };
+        assert!(matches!(
+            typed_sign_in(&a, &google_login(true), Some(&other)),
+            Ok(Auth::Basic { .. })
+        ));
+    }
+
+    #[test]
+    fn a_google_sync_reads_only_google_s_server_and_stops_without_the_scope() {
+        open();
+        let a = google_account("google.sync@example.com");
+        let id = a.id.0;
+        // A book kept on another server (a copy changed by hand, say):
+        // never read with the token, and no request is made at all.
+        let elsewhere = found(&["https://dav.example.com/alex/contacts/"], "");
+        keep_found(&store().unwrap(), a.id, &elsewhere, "").unwrap();
+        let busy = start(id, Activity::Syncing { done: 0, total: 0 }).unwrap();
+        block_on(sync_account(&a, &google_login(true), &busy));
+        drop(busy);
+        let books = books_of(&a);
+        assert_eq!(books[0].error.as_deref(), Some("untrusted"));
+        assert_eq!(books[0].synced, None);
+        // The scope taken back: the book says so, and keeps its cards.
+        let busy = start(id, Activity::Syncing { done: 0, total: 0 }).unwrap();
+        block_on(sync_account(&a, &google_login(false), &busy));
+        drop(busy);
+        assert_eq!(books_of(&a)[0].error.as_deref(), Some("consent"));
+        assert_eq!(
+            contacts_status(id).unwrap().state,
+            ContactsState::NeedsConsent
+        );
     }
 }
