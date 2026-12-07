@@ -295,6 +295,9 @@ pub enum ErrorKind {
     Unsent,
     /// Not enough free room on the disk for what was asked.
     DiskFull,
+    /// An address on a server not trusted with the sign-in, or one a
+    /// redirect took the sign-in away to: it wasn't followed.
+    Untrusted,
     Other,
 }
 
@@ -2830,7 +2833,7 @@ const STOP_PIXELS: &str = "privacy.stop_pixels";
 const CLEAN_LINKS: &str = "privacy.clean_links";
 const WARN_LINKS: &str = "privacy.warn_links";
 const VERIFIED_SENDER: &str = "privacy.verified_sender";
-const SENDER_PICTURES: &str = "privacy.sender_pictures";
+pub(crate) const SENDER_PICTURES: &str = "privacy.sender_pictures";
 const WEBSITE_ICONS: &str = "privacy.website_icons";
 
 /// The switches of Privacy & security. All on unless turned off.

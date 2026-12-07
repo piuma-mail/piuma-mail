@@ -1606,6 +1606,10 @@ enum ErrorKind {
 
   /// Not enough free room on the disk for what was asked.
   diskFull,
+
+  /// An address on a server not trusted with the sign-in, or one a
+  /// redirect took the sign-in away to: it wasn't followed.
+  untrusted,
   other,
 }
 

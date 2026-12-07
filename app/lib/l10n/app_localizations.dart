@@ -12064,6 +12064,24 @@ abstract class AppLocalizations {
   /// **'The address must start with https://.'**
   String get contactsInsecure;
 
+  /// Contacts address form: Connect with "Use another sign-in" on and no user name typed.
+  ///
+  /// In en, this message translates to:
+  /// **'The address book’s own sign-in needs a user name.'**
+  String get contactsUsernameNeeded;
+
+  /// Contacts address form: the typed address holds a user name or password (user:pass@host).
+  ///
+  /// In en, this message translates to:
+  /// **'Leave the user name and password out of the address: enter them below.'**
+  String get contactsNoSignInInAddress;
+
+  /// Contacts address form: the server redirected the sign-in to a server it is not trusted with.
+  ///
+  /// In en, this message translates to:
+  /// **'The server sent the sign-in on to another server, so it wasn’t followed. Check the address.'**
+  String get contactsUntrustedAddress;
+
   /// No description provided for @contactTag.
   ///
   /// In en, this message translates to:

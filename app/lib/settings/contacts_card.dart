@@ -64,15 +64,30 @@ class _ContactsCardState extends State<ContactsCard> {
   }
 
   Future<void> _load() async {
-    var s = await _safe(() => widget.source.contactsStatus(_id));
+    final s = await _safe(() => widget.source.contactsStatus(_id));
     if (!mounted || s == null) return;
-    if (s.state == ContactsState.unknown) {
-      // First time shown: look for it now, the card saying so.
-      _show(s.copyWith(state: ContactsState.looking));
-      s = await _safe(() => widget.source.lookForContacts(_id));
-      if (!mounted || s == null) return;
+    if (s.state != ContactsState.unknown) {
+      _show(s);
+      return;
     }
-    _show(s);
+    // First time shown: look for it now, the card saying so.
+    var failed = false;
+    await _run(s.copyWith(state: ContactsState.looking), () async {
+      try {
+        return await widget.source.lookForContacts(_id);
+      } catch (_) {
+        failed = true;
+        rethrow;
+      }
+    });
+    final now = _status;
+    if (!mounted || now == null) return;
+    // Looking couldn't even start (the account's password unreadable,
+    // say): not a spinner for ever, the address can be typed instead.
+    if (now.state == ContactsState.unknown ||
+        (failed && now.state == ContactsState.looking)) {
+      _show(now.copyWith(state: ContactsState.notFound));
+    }
   }
 
   Future<ContactsStatus?> _safe(Future<ContactsStatus> Function() ask) async {
@@ -612,8 +627,20 @@ String _errorText(AppLocalizations l, Object e) => switch (e) {
     l.contactsNoBookThere,
   AddAccountException(error: AddAccountError.insecure) => l.contactsInsecure,
   AddAccountException(error: AddAccountError.certificate) => l.errorCertificate,
+  AddAccountException(error: AddAccountError.untrusted) =>
+    l.contactsUntrustedAddress,
+  AddAccountException(error: AddAccountError.keychain) => l.errorKeychain,
+  AddAccountException(error: AddAccountError.noKeyring) => l.errorNoKeyring,
   _ => l.calFailed,
 };
+
+/// Whether a typed address holds a user name or password
+/// ("https://alex:secret@dav.example.com/").
+bool _hasSignIn(String url) =>
+    Uri.tryParse(url.contains('://') ? url : 'https://$url')
+        ?.userInfo
+        .isNotEmpty ??
+    false;
 
 /// The address typed by the person, with the account's sign-in or
 /// another one, and Connect.
@@ -628,6 +655,10 @@ mixin _Connecting<T extends StatefulWidget> on State<T> {
   MailSource get source;
   MailAccount get account;
 
+  /// Connects, and on success hands the result on (Connect, or Enter in
+  /// a field).
+  Future<void> go();
+
   @override
   void dispose() {
     address.dispose();
@@ -640,6 +671,17 @@ mixin _Connecting<T extends StatefulWidget> on State<T> {
     final url = address.text.trim();
     if (url.isEmpty || busy) return null;
     final l = AppLocalizations.of(context);
+    final user = username.text.trim();
+    // Another sign-in is never the account's: it needs its own user name.
+    final problem = other && user.isEmpty
+        ? l.contactsUsernameNeeded
+        : _hasSignIn(url)
+        ? l.contactsNoSignInInAddress
+        : null;
+    if (problem != null) {
+      setState(() => error = problem);
+      return null;
+    }
     setState(() {
       busy = true;
       error = null;
@@ -648,8 +690,7 @@ mixin _Connecting<T extends StatefulWidget> on State<T> {
       final s = await source.connectContacts(
         account.id,
         url,
-        username: other ? username.text.trim() : '',
-        password: other ? password.text : '',
+        other: other ? (username: user, password: password.text) : null,
       );
       if (mounted) setState(() => busy = false);
       return s;
@@ -671,7 +712,7 @@ mixin _Connecting<T extends StatefulWidget> on State<T> {
         controller: password,
         label: l.calPassword,
         obscure: true,
-        onSubmitted: connect,
+        onSubmitted: go,
       ),
     ],
   ];
@@ -701,7 +742,8 @@ class _AddressFormState extends State<_AddressForm>
   @override
   MailAccount get account => widget.account;
 
-  Future<void> _go() async {
+  @override
+  Future<void> go() async {
     final s = await connect();
     if (s != null) widget.onConnected(s);
   }
@@ -719,7 +761,7 @@ class _AddressFormState extends State<_AddressForm>
           hint: 'https://dav.example.com/',
           mono: true,
           autofocus: widget.onCancel != null,
-          onSubmitted: _go,
+          onSubmitted: go,
         ),
         ...otherFields(l),
         const SizedBox(height: 8),
@@ -749,7 +791,7 @@ class _AddressFormState extends State<_AddressForm>
         const SizedBox(height: 10),
         Row(
           children: [
-            _SoftButton(label: l.contactsConnect, onTap: busy ? null : _go),
+            _SoftButton(label: l.contactsConnect, onTap: busy ? null : go),
             if (widget.onCancel case final cancel?) ...[
               const SizedBox(width: 20),
               _Link(l.cancel, cancel),
@@ -779,7 +821,8 @@ class _AddressSheetState extends State<_AddressSheet>
   @override
   MailAccount get account => widget.account;
 
-  Future<void> _go() async {
+  @override
+  Future<void> go() async {
     final s = await connect();
     if (s != null && mounted) Navigator.of(context).pop(s);
   }
@@ -827,7 +870,7 @@ class _AddressSheetState extends State<_AddressSheet>
             hint: 'https://dav.example.com/',
             mono: true,
             autofocus: true,
-            onSubmitted: _go,
+            onSubmitted: go,
           ),
           ...otherFields(l),
           if (!other) ...[
@@ -860,7 +903,7 @@ class _AddressSheetState extends State<_AddressSheet>
               const SizedBox(width: 8),
               PiumaButton(
                 label: l.contactsConnect,
-                onPressed: busy ? null : _go,
+                onPressed: busy ? null : go,
               ),
             ],
           ),

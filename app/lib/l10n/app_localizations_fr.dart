@@ -8417,6 +8417,18 @@ class AppLocalizationsFr extends AppLocalizations {
   String get contactsInsecure => 'L’adresse doit commencer par https://.';
 
   @override
+  String get contactsUsernameNeeded =>
+      'La connexion propre au carnet demande un nom d’utilisateur.';
+
+  @override
+  String get contactsNoSignInInAddress =>
+      'Retirez le nom d’utilisateur et le mot de passe de l’adresse : saisissez-les ci-dessous.';
+
+  @override
+  String get contactsUntrustedAddress =>
+      'Le serveur a renvoyé la connexion vers un autre serveur, elle n’a donc pas été suivie. Vérifiez l’adresse.';
+
+  @override
   String get contactTag => 'Contact';
 
   @override

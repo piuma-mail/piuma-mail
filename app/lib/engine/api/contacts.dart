@@ -8,9 +8,10 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account_sign_in`, `activity`, `after_mail_check`, `auth`, `choice_key`, `domain_of`, `finish`, `forget_account`, `forget_contacts`, `host_of`, `keep_books`, `keep_found`, `look`, `problem_code`, `problem_of`, `set_activity`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_of`, `sync_account`, `with_thumbnails`, `write`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Activity`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `account_sign_in`, `activities`, `activity`, `after_mail_check`, `auth`, `choice_and_books`, `choice_key`, `current`, `domain_of`, `due`, `forget_account`, `forget_contacts`, `host_of`, `keep_books`, `keep_found`, `keep_looked`, `look`, `move_on`, `now`, `problem_code`, `problem_of`, `same_collection`, `set`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_of`, `store`, `sync_account`, `typed_address`, `typed_sign_in`, `write`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Activities`, `Activity`, `Busy`, `Due`, `Ticket`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// The keychain entry of an address book's own sign-in ("Use another
 /// sign-in"); the account's own is used otherwise.
@@ -31,18 +32,17 @@ Future<ContactsStatus> lookForContacts({required PlatformInt64 accountId}) =>
 
 /// Connects the account's contacts to an address typed by the person
 /// ("https://dav.example.com/"), with the account's sign-in, or with
-/// `username` and `password` when given ("Use another sign-in", kept in
-/// the system keychain). Replaces the address books the account had.
+/// `other` ("Use another sign-in", its password kept in the system
+/// keychain). Replaces the address books the account had; a look or a
+/// sync on its way for the account stops counting.
 Future<ContactsStatus> connectContacts({
   required PlatformInt64 accountId,
   required String url,
-  required String username,
-  required String password,
+  ContactsSignIn? other,
 }) => RustLib.instance.api.crateApiContactsConnectContacts(
   accountId: accountId,
   url: url,
-  username: username,
-  password: password,
+  other: other,
 );
 
 /// Turns an account's contacts on (looking for its address book again)
@@ -82,6 +82,25 @@ enum ContactsProblem {
   /// The server can't be reached, or answered with an error.
   unreachable,
   other,
+}
+
+/// The address book's own sign-in ("Use another sign-in").
+class ContactsSignIn {
+  final String username;
+  final String password;
+
+  const ContactsSignIn({required this.username, required this.password});
+
+  @override
+  int get hashCode => username.hashCode ^ password.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ContactsSignIn &&
+          runtimeType == other.runtimeType &&
+          username == other.username &&
+          password == other.password;
 }
 
 enum ContactsState {

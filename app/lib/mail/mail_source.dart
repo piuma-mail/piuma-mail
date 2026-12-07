@@ -1080,6 +1080,9 @@ class FoundSettings {
   String? get jmapHost => jmapUrl == null ? null : Uri.tryParse(jmapUrl!)?.host;
 }
 
+/// An address book's own sign-in ("Use another sign-in").
+typedef ContactsSignIn = ({String username, String password});
+
 /// Why adding an account, or signing in to one, failed.
 enum AddAccountError {
   wrongPassword,
@@ -1107,6 +1110,10 @@ enum AddAccountError {
   /// New servers for an account that signs in with a provider's page:
   /// its sign-in only goes to that provider's servers, over TLS.
   oauthServers,
+
+  /// A server sent the sign-in on to one it isn't trusted with: not
+  /// followed.
+  untrusted,
   other,
 }
 
@@ -2895,13 +2902,13 @@ abstract class MailSource with ComposeExtras, TransferExtras {
       contactsStatus(accountId);
 
   /// Connects the account's contacts to an address typed by the person,
-  /// with the account's sign-in or, given a [username], with that and
-  /// [password]. Throws an [AddAccountException] when it can't.
+  /// with the account's sign-in or, given [other], with the address
+  /// book's own user name and password (never the account's password).
+  /// Throws an [AddAccountException] when it can't.
   Future<ContactsStatus> connectContacts(
     int accountId,
     String url, {
-    String username = '',
-    String password = '',
+    ContactsSignIn? other,
   }) => contactsStatus(accountId);
 
   /// Connected calendars (`Calendars`), by where they come from.

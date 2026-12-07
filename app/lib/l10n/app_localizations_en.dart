@@ -8341,6 +8341,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get contactsInsecure => 'The address must start with https://.';
 
   @override
+  String get contactsUsernameNeeded =>
+      'The address book’s own sign-in needs a user name.';
+
+  @override
+  String get contactsNoSignInInAddress =>
+      'Leave the user name and password out of the address: enter them below.';
+
+  @override
+  String get contactsUntrustedAddress =>
+      'The server sent the sign-in on to another server, so it wasn’t followed. Check the address.';
+
+  @override
   String get contactTag => 'Contact';
 
   @override

@@ -16,6 +16,7 @@ flutter_rust_bridge = "=2.13.0"
 log = "0.4"
 piuma-core = { path = "../../core" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "time"] }
+url = "2.5.8"
 
 [dev-dependencies]
 # test-util: paused time, so the watcher restart test doesn't wait for real.

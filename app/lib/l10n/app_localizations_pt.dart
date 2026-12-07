@@ -8389,6 +8389,18 @@ class AppLocalizationsPt extends AppLocalizations {
   String get contactsInsecure => 'O endereço precisa começar com https://.';
 
   @override
+  String get contactsUsernameNeeded =>
+      'O acesso próprio do catálogo precisa de um nome de usuário.';
+
+  @override
+  String get contactsNoSignInInAddress =>
+      'Tire o nome de usuário e a senha do endereço: digite-os abaixo.';
+
+  @override
+  String get contactsUntrustedAddress =>
+      'O servidor enviou o acesso para outro servidor, então ele não foi seguido. Verifique o endereço.';
+
+  @override
   String get contactTag => 'Contato';
 
   @override

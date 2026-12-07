@@ -152,6 +152,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ContactsProblem dco_decode_box_autoadd_contacts_problem(dynamic raw);
 
   @protected
+  ContactsSignIn dco_decode_box_autoadd_contacts_sign_in(dynamic raw);
+
+  @protected
   DesktopSettings dco_decode_box_autoadd_desktop_settings(dynamic raw);
 
   @protected
@@ -306,6 +309,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContactsProblem dco_decode_contacts_problem(dynamic raw);
+
+  @protected
+  ContactsSignIn dco_decode_contacts_sign_in(dynamic raw);
 
   @protected
   ContactsState dco_decode_contacts_state(dynamic raw);
@@ -723,6 +729,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContactsProblem? dco_decode_opt_box_autoadd_contacts_problem(dynamic raw);
+
+  @protected
+  ContactsSignIn? dco_decode_opt_box_autoadd_contacts_sign_in(dynamic raw);
 
   @protected
   ExportSummary? dco_decode_opt_box_autoadd_export_summary(dynamic raw);
@@ -1186,6 +1195,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ContactsSignIn sse_decode_box_autoadd_contacts_sign_in(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DesktopSettings sse_decode_box_autoadd_desktop_settings(
     SseDeserializer deserializer,
   );
@@ -1396,6 +1410,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContactsProblem sse_decode_contacts_problem(SseDeserializer deserializer);
+
+  @protected
+  ContactsSignIn sse_decode_contacts_sign_in(SseDeserializer deserializer);
 
   @protected
   ContactsState sse_decode_contacts_state(SseDeserializer deserializer);
@@ -1887,6 +1904,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContactsProblem? sse_decode_opt_box_autoadd_contacts_problem(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ContactsSignIn? sse_decode_opt_box_autoadd_contacts_sign_in(
     SseDeserializer deserializer,
   );
 
@@ -2446,6 +2468,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_contacts_sign_in(
+    ContactsSignIn self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_desktop_settings(
     DesktopSettings self,
     SseSerializer serializer,
@@ -2733,6 +2761,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_contacts_problem(
     ContactsProblem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_contacts_sign_in(
+    ContactsSignIn self,
     SseSerializer serializer,
   );
 
@@ -3378,6 +3412,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_contacts_problem(
     ContactsProblem? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_contacts_sign_in(
+    ContactsSignIn? self,
     SseSerializer serializer,
   );
 

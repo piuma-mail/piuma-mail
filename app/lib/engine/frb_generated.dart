@@ -295,8 +295,7 @@ abstract class RustLibApi extends BaseApi {
   Future<ContactsStatus> crateApiContactsConnectContacts({
     required PlatformInt64 accountId,
     required String url,
-    required String username,
-    required String password,
+    ContactsSignIn? other,
   });
 
   List<ContactGroupInfo> crateApiComposeContactGroups();
@@ -2697,8 +2696,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<ContactsStatus> crateApiContactsConnectContacts({
     required PlatformInt64 accountId,
     required String url,
-    required String username,
-    required String password,
+    ContactsSignIn? other,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2706,8 +2704,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_i_64(accountId, serializer);
           sse_encode_String(url, serializer);
-          sse_encode_String(username, serializer);
-          sse_encode_String(password, serializer);
+          sse_encode_opt_box_autoadd_contacts_sign_in(other, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2720,7 +2717,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_engine_error,
         ),
         constMeta: kCrateApiContactsConnectContactsConstMeta,
-        argValues: [accountId, url, username, password],
+        argValues: [accountId, url, other],
         apiImpl: this,
       ),
     );
@@ -2729,7 +2726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiContactsConnectContactsConstMeta =>
       const TaskConstMeta(
         debugName: "connect_contacts",
-        argNames: ["accountId", "url", "username", "password"],
+        argNames: ["accountId", "url", "other"],
       );
 
   @override
@@ -11941,6 +11938,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ContactsSignIn dco_decode_box_autoadd_contacts_sign_in(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_contacts_sign_in(raw);
+  }
+
+  @protected
   DesktopSettings dco_decode_box_autoadd_desktop_settings(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_desktop_settings(raw);
@@ -12316,6 +12319,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ContactsProblem dco_decode_contacts_problem(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return ContactsProblem.values[raw as int];
+  }
+
+  @protected
+  ContactsSignIn dco_decode_contacts_sign_in(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ContactsSignIn(
+      username: dco_decode_String(arr[0]),
+      password: dco_decode_String(arr[1]),
+    );
   }
 
   @protected
@@ -13567,6 +13582,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ContactsProblem? dco_decode_opt_box_autoadd_contacts_problem(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_contacts_problem(raw);
+  }
+
+  @protected
+  ContactsSignIn? dco_decode_opt_box_autoadd_contacts_sign_in(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_contacts_sign_in(raw);
   }
 
   @protected
@@ -15185,6 +15206,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ContactsSignIn sse_decode_box_autoadd_contacts_sign_in(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_contacts_sign_in(deserializer));
+  }
+
+  @protected
   DesktopSettings sse_decode_box_autoadd_desktop_settings(
     SseDeserializer deserializer,
   ) {
@@ -15626,6 +15655,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return ContactsProblem.values[inner];
+  }
+
+  @protected
+  ContactsSignIn sse_decode_contacts_sign_in(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_username = sse_decode_String(deserializer);
+    var var_password = sse_decode_String(deserializer);
+    return ContactsSignIn(username: var_username, password: var_password);
   }
 
   @protected
@@ -17417,6 +17454,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_contacts_problem(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ContactsSignIn? sse_decode_opt_box_autoadd_contacts_sign_in(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_contacts_sign_in(deserializer));
     } else {
       return null;
     }
@@ -19303,6 +19353,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_contacts_sign_in(
+    ContactsSignIn self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_contacts_sign_in(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_desktop_settings(
     DesktopSettings self,
     SseSerializer serializer,
@@ -19773,6 +19832,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_contacts_sign_in(
+    ContactsSignIn self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.username, serializer);
+    sse_encode_String(self.password, serializer);
   }
 
   @protected
@@ -21269,6 +21338,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_contacts_problem(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_contacts_sign_in(
+    ContactsSignIn? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_contacts_sign_in(self, serializer);
     }
   }
 

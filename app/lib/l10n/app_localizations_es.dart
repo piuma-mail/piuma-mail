@@ -8393,6 +8393,18 @@ class AppLocalizationsEs extends AppLocalizations {
   String get contactsInsecure => 'La dirección debe empezar por https://.';
 
   @override
+  String get contactsUsernameNeeded =>
+      'El acceso propio de la libreta necesita un nombre de usuario.';
+
+  @override
+  String get contactsNoSignInInAddress =>
+      'Quita el nombre de usuario y la contraseña de la dirección: escríbelos abajo.';
+
+  @override
+  String get contactsUntrustedAddress =>
+      'El servidor envió el acceso a otro servidor, así que no se siguió. Revisa la dirección.';
+
+  @override
   String get contactTag => 'Contacto';
 
   @override

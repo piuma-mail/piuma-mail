@@ -3872,9 +3872,10 @@ class DemoMailSource extends MailSource {
   Future<ContactsStatus> connectContacts(
     int accountId,
     String url, {
-    String username = '',
-    String password = '',
+    ContactsSignIn? other,
   }) async {
+    final username = other?.username ?? '';
+    final password = other?.password ?? '';
     await Future<void>.delayed(contactsDelay);
     contactsConnected.add((url, username, password));
     if (password == 'wrong') {
@@ -3887,7 +3888,7 @@ class DemoMailSource extends MailSource {
     return _found(
       accountId,
       host ?? url,
-      username.isEmpty ? ContactsVia.address : ContactsVia.otherSignIn,
+      other == null ? ContactsVia.address : ContactsVia.otherSignIn,
       username,
     );
   }

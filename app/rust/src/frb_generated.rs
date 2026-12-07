@@ -1598,8 +1598,8 @@ fn wire__crate__api__contacts__connect_contacts_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_account_id = <i64>::sse_decode(&mut deserializer);
             let api_url = <String>::sse_decode(&mut deserializer);
-            let api_username = <String>::sse_decode(&mut deserializer);
-            let api_password = <String>::sse_decode(&mut deserializer);
+            let api_other =
+                <Option<crate::api::contacts::ContactsSignIn>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::engine::EngineError>(
@@ -1607,8 +1607,7 @@ fn wire__crate__api__contacts__connect_contacts_impl(
                         let output_ok = crate::api::contacts::connect_contacts(
                             api_account_id,
                             api_url,
-                            api_username,
-                            api_password,
+                            api_other,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -12006,6 +12005,18 @@ impl SseDecode for crate::api::contacts::ContactsProblem {
     }
 }
 
+impl SseDecode for crate::api::contacts::ContactsSignIn {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_username = <String>::sse_decode(deserializer);
+        let mut var_password = <String>::sse_decode(deserializer);
+        return crate::api::contacts::ContactsSignIn {
+            username: var_username,
+            password: var_password,
+        };
+    }
+}
+
 impl SseDecode for crate::api::contacts::ContactsState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -12177,7 +12188,8 @@ impl SseDecode for crate::api::engine::ErrorKind {
             26 => crate::api::engine::ErrorKind::Conflict,
             27 => crate::api::engine::ErrorKind::Unsent,
             28 => crate::api::engine::ErrorKind::DiskFull,
-            29 => crate::api::engine::ErrorKind::Other,
+            29 => crate::api::engine::ErrorKind::Untrusted,
+            30 => crate::api::engine::ErrorKind::Other,
             _ => unreachable!("Invalid variant for ErrorKind: {}", inner),
         };
     }
@@ -14027,6 +14039,19 @@ impl SseDecode for Option<crate::api::contacts::ContactsProblem> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::contacts::ContactsProblem>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::contacts::ContactsSignIn> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::contacts::ContactsSignIn>::sse_decode(
                 deserializer,
             ));
         } else {
@@ -16931,6 +16956,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::contacts::ContactsProblem>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::contacts::ContactsSignIn {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.username.into_into_dart().into_dart(),
+            self.password.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::contacts::ContactsSignIn
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::contacts::ContactsSignIn>
+    for crate::api::contacts::ContactsSignIn
+{
+    fn into_into_dart(self) -> crate::api::contacts::ContactsSignIn {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::contacts::ContactsState {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -17151,7 +17197,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::engine::ErrorKind {
             Self::Conflict => 26.into_dart(),
             Self::Unsent => 27.into_dart(),
             Self::DiskFull => 28.into_dart(),
-            Self::Other => 29.into_dart(),
+            Self::Untrusted => 29.into_dart(),
+            Self::Other => 30.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -20582,6 +20629,14 @@ impl SseEncode for crate::api::contacts::ContactsProblem {
     }
 }
 
+impl SseEncode for crate::api::contacts::ContactsSignIn {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.username, serializer);
+        <String>::sse_encode(self.password, serializer);
+    }
+}
+
 impl SseEncode for crate::api::contacts::ContactsState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -20730,7 +20785,8 @@ impl SseEncode for crate::api::engine::ErrorKind {
                 crate::api::engine::ErrorKind::Conflict => 26,
                 crate::api::engine::ErrorKind::Unsent => 27,
                 crate::api::engine::ErrorKind::DiskFull => 28,
-                crate::api::engine::ErrorKind::Other => 29,
+                crate::api::engine::ErrorKind::Untrusted => 29,
+                crate::api::engine::ErrorKind::Other => 30,
                 _ => {
                     unimplemented!("");
                 }
@@ -22134,6 +22190,16 @@ impl SseEncode for Option<crate::api::contacts::ContactsProblem> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::contacts::ContactsProblem>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::contacts::ContactsSignIn> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::contacts::ContactsSignIn>::sse_encode(value, serializer);
         }
     }
 }

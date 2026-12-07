@@ -252,6 +252,118 @@ void main() {
     );
   });
 
+  testWidgets('desktop: another sign-in without a user name is never sent', (
+    tester,
+  ) async {
+    final source = await _account(tester, account: 'Personal');
+    await tester.tap(_inCard('Use another sign-in'));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(of: _card, matching: find.byType(TextField));
+    await tester.enterText(fields.at(0), 'https://dav.example.com/');
+    await tester.enterText(fields.at(2), 'secret');
+    await tester.tap(_inCard('Connect'));
+    await _wait(tester);
+    const needed = 'The address book’s own sign-in needs a user name.';
+    expect(_inCard(needed), findsOneWidget);
+    // Nor with Enter in the address field.
+    await tester.showKeyboard(fields.at(0));
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _wait(tester);
+    expect(_inCard(needed), findsOneWidget);
+    expect(source.contactsConnected, isEmpty);
+    expect(source.contacts[_personal]!.state, ContactsState.notFound);
+  });
+
+  testWidgets('desktop: a user name inside the address is refused', (
+    tester,
+  ) async {
+    final source = await _account(tester, account: 'Personal');
+    await tester.enterText(
+      find.descendant(of: _card, matching: find.byType(TextField)),
+      'https://alex:secret@dav.example.com/',
+    );
+    await tester.tap(_inCard('Connect'));
+    await _wait(tester);
+    expect(
+      _inCard(
+        'Leave the user name and password out of the address: enter them '
+        'below.',
+      ),
+      findsOneWidget,
+    );
+    expect(source.contactsConnected, isEmpty);
+  });
+
+  testWidgets('desktop: Enter in the password field connects', (tester) async {
+    final source = await _account(tester, account: 'Personal');
+    await tester.tap(_inCard('Use another sign-in'));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(of: _card, matching: find.byType(TextField));
+    await tester.enterText(fields.at(0), 'https://dav.example.com/');
+    await tester.enterText(fields.at(1), 'alex');
+    await tester.enterText(fields.at(2), 'secret');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _wait(tester);
+    expect(source.contactsConnected.last, (
+      'https://dav.example.com/',
+      'alex',
+      'secret',
+    ));
+    expect(
+      _inCard('CardDAV dav.example.com · signed in as alex'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('phone: Enter in the password field connects and closes', (
+    tester,
+  ) async {
+    final source = await _account(tester, account: 'Personal', phone: true);
+    await tester.tap(_inCard('Enter its address'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use another sign-in'));
+    await tester.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await tester.enterText(
+      fields.at(fields.evaluate().length - 3),
+      'dav.example.org',
+    );
+    await tester.enterText(fields.at(fields.evaluate().length - 2), 'alex');
+    await tester.enterText(fields.last, 'secret');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await _wait(tester);
+    expect(find.text('Address book'), findsNothing);
+    expect(source.contactsConnected.last, (
+      'dav.example.org',
+      'alex',
+      'secret',
+    ));
+    expect(
+      _inCard('CardDAV dav.example.org · signed in as alex'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a look that fails at once leaves the address to type', (
+    tester,
+  ) async {
+    final demo = _LookFails(now: _now);
+    demo.contacts[_work] = const ContactsStatus(domain: 'studio.it');
+    await _account(tester, demo: demo);
+    expect(_inCard('Looking for an address book on studio.it…'), findsNothing);
+    expect(
+      _inCard(
+        'No address book found for studio.it. If your provider has one, '
+        'paste its address.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: _card, matching: find.byType(TextField)),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('desktop: Change address opens the field in the card', (
     tester,
   ) async {
@@ -437,4 +549,14 @@ Future<void> _board(
   );
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 50));
+}
+
+/// A demo whose look for an address book fails before it begins (the
+/// account's password unreadable).
+class _LookFails extends DemoMailSource {
+  _LookFails({super.now});
+
+  @override
+  Future<ContactsStatus> lookForContacts(int accountId) async =>
+      throw const AddAccountException(AddAccountError.keychain);
 }

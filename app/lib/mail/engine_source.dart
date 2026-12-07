@@ -480,6 +480,8 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
   Future<void> confirmRemoval(int accountId) async {
     await _syncing(() => sync.syncConfirmRemoval(accountId: accountId));
     await AndroidPasswords.forget(accountId);
+    // Its contacts went with it: their photos too.
+    pictures.clear();
     _forgetStatus(accountId);
     _updateStatus();
     _reloadAccounts();
@@ -2168,24 +2170,48 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
   Future<ContactsStatus> connectContacts(
     int accountId,
     String url, {
-    String username = '',
-    String password = '',
+    ContactsSignIn? other,
   }) async {
     try {
       final s = await ab.connectContacts(
         accountId: accountId,
         url: url,
-        username: username,
-        password: password,
+        other: other == null
+            ? null
+            : ab.ContactsSignIn(
+                username: other.username,
+                password: other.password,
+              ),
       );
-      if (username.trim().isNotEmpty) {
-        await AndroidPasswords.saveKey('contacts-$accountId', password);
+      if (other != null) {
+        await AndroidPasswords.saveKey('contacts-$accountId', other.password);
       } else {
         await AndroidPasswords.forgetKey('contacts-$accountId');
       }
+      pictures.clear();
+      _picturesAfterSync(accountId);
       return _contacts(s);
     } on engine.EngineError catch (e) {
       throw _signInError(e);
+    }
+  }
+
+  /// The contacts of a new address are read in the background: their
+  /// photos are asked for again once that is done.
+  Future<void> _picturesAfterSync(int accountId) async {
+    for (var i = 0; i < 600; i++) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final ab.ContactsStatus s;
+      try {
+        s = ab.contactsStatus(accountId: accountId);
+      } catch (_) {
+        return;
+      }
+      if (s.state != ab.ContactsState.syncing &&
+          s.state != ab.ContactsState.looking) {
+        pictures.clear();
+        return;
+      }
     }
   }
 
@@ -2900,6 +2926,8 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
       rethrow;
     }
     await AndroidPasswords.forget(accountId);
+    // Its contacts went with it: their photos too.
+    pictures.clear();
     _forgetStatus(accountId);
     _reloadAccounts();
     _updateStatus();
@@ -3040,6 +3068,7 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
           engine.ErrorKind.signInCancelled => AddAccountError.signInCancelled,
           engine.ErrorKind.signInDenied => AddAccountError.signInDenied,
           engine.ErrorKind.oAuthServers => AddAccountError.oauthServers,
+          engine.ErrorKind.untrusted => AddAccountError.untrusted,
           _ => AddAccountError.other,
         },
         e.detail,

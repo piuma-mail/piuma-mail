@@ -8415,6 +8415,18 @@ class AppLocalizationsIt extends AppLocalizations {
   String get contactsInsecure => 'L’indirizzo deve iniziare con https://.';
 
   @override
+  String get contactsUsernameNeeded =>
+      'L’accesso proprio della rubrica richiede un nome utente.';
+
+  @override
+  String get contactsNoSignInInAddress =>
+      'Togli nome utente e password dall’indirizzo: inseriscili qui sotto.';
+
+  @override
+  String get contactsUntrustedAddress =>
+      'Il server ha inoltrato l’accesso a un altro server, quindi non è stato seguito. Controlla l’indirizzo.';
+
+  @override
   String get contactTag => 'Contatto';
 
   @override
