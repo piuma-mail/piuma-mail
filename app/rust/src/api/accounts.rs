@@ -229,6 +229,7 @@ pub fn remove_account(account_id: i64) -> Result<(), EngineError> {
     for source in sources {
         disconnect_calendar(source)?;
     }
+    super::contacts::forget_account(account_id);
     let store = store()?;
     // At once, though the account's row goes only with the last step of
     // the removal (which removes every setting that names it).

@@ -8224,4 +8224,181 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get lockTriesNotKept =>
       'Piuma no pudo anotar este intento en el llavero del sistema, así que ahora no puede comprobar el PIN. Vuelve a probar en un momento.';
+
+  @override
+  String get contactsTitle => 'Contactos';
+
+  @override
+  String get contactsSwitch => 'Sugerirlos al escribir una dirección';
+
+  @override
+  String contactsSynced(int count, String ago) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString contactos · sincronizados $ago',
+      one: '1 contacto · sincronizado $ago',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get contactsWaiting => 'Esperando para sincronizar';
+
+  @override
+  String get contactsYesterday => 'ayer';
+
+  @override
+  String contactsOnDate(String date) {
+    return 'el $date';
+  }
+
+  @override
+  String contactsFoundWithAccount(String server) {
+    return 'CardDAV $server · encontrado con la cuenta';
+  }
+
+  @override
+  String contactsTypedAddress(String server) {
+    return 'CardDAV $server · la dirección que escribiste';
+  }
+
+  @override
+  String contactsSignedInAs(String server, String user) {
+    return 'CardDAV $server · sesión iniciada como $user';
+  }
+
+  @override
+  String get contactsSyncNow => 'Sincronizar ahora';
+
+  @override
+  String get contactsChangeAddress => 'Cambiar dirección';
+
+  @override
+  String get contactsTryAgain => 'Reintentar';
+
+  @override
+  String contactsLooking(String domain) {
+    return 'Buscando una libreta de direcciones en $domain…';
+  }
+
+  @override
+  String contactsSyncing(int done, int total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.decimalPattern(
+      localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String totalString = totalNumberFormat.format(total);
+
+    return 'Sincronizando · $doneString de $totalString';
+  }
+
+  @override
+  String get contactsSyncingStart => 'Sincronizando…';
+
+  @override
+  String contactsNotFound(String domain) {
+    return 'No se encontró ninguna libreta de direcciones para $domain. Si tu proveedor tiene una, pega su dirección.';
+  }
+
+  @override
+  String contactsNotFoundShort(String domain) {
+    return 'No se encontró ninguna libreta de direcciones para $domain.';
+  }
+
+  @override
+  String get contactsEnterAddress => 'Escribir su dirección';
+
+  @override
+  String get contactsAddressLabel => 'Dirección de la libreta';
+
+  @override
+  String get contactsUsesAccount =>
+      'Usa el usuario y la contraseña de esta cuenta.';
+
+  @override
+  String contactsSignsInAs(String email) {
+    return 'Inicia sesión como $email con la contraseña de esta cuenta.';
+  }
+
+  @override
+  String get contactsOtherSignIn => 'Usar otro inicio de sesión';
+
+  @override
+  String get contactsAccountSignIn => 'Usar el inicio de sesión de esta cuenta';
+
+  @override
+  String get contactsUsername => 'Usuario';
+
+  @override
+  String get contactsConnect => 'Conectar';
+
+  @override
+  String get contactsSheetTitle => 'Libreta de direcciones';
+
+  @override
+  String get contactsSheetBody =>
+      'Pega la dirección CardDAV que te da tu proveedor (Nextcloud, Radicale, Baïkal, mailbox.org…).';
+
+  @override
+  String contactsCantSignIn(String server) {
+    return 'No se puede iniciar sesión en $server';
+  }
+
+  @override
+  String contactsCantReach(String server) {
+    return 'No se puede conectar con $server';
+  }
+
+  @override
+  String contactsLastSynced(String problem, String ago) {
+    return '$problem · última sincronización $ago';
+  }
+
+  @override
+  String contactsStillSuggested(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Los $countString contactos que ya están aquí se siguen sugiriendo.',
+      one: 'El contacto que ya está aquí se sigue sugiriendo.',
+      zero: 'Todavía no se ha sincronizado nada.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get contactsWrongPassword => 'Usuario o contraseña incorrectos.';
+
+  @override
+  String get contactsNoBookThere =>
+      'No se encontró ninguna libreta de direcciones ahí. Comprueba la dirección.';
+
+  @override
+  String get contactsInsecure => 'La dirección debe empezar por https://.';
+
+  @override
+  String get contactTag => 'Contacto';
+
+  @override
+  String get contactLabelWork => 'trabajo';
+
+  @override
+  String get contactLabelHome => 'casa';
+
+  @override
+  String contactAddressWithLabel(String email, String label) {
+    return '$email · $label';
+  }
 }

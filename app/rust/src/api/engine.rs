@@ -1864,6 +1864,7 @@ async fn follow(
             save_waiting_drafts(outbox_account.clone(), outbox_password.clone());
             send_outbox(outbox_account.clone(), outbox_password.clone());
             super::away::keep_on_time(outbox_account.clone(), outbox_password.clone());
+            super::contacts::after_mail_check(outbox_account.clone(), outbox_password.clone());
         }
         emit(match e {
             WatchEvent::Progress { done, total, .. } => SyncEvent {
@@ -3523,7 +3524,8 @@ static PICTURES_AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_
 
 /// The picture of a company sender (`PicturesToApprove`): its brand logo,
 /// or its website's icon, as a square PNG; none for people at mail
-/// providers, while "Sender pictures" is off, or when there is nothing.
+/// providers, while "Sender pictures" is off, or when there is nothing. A
+/// photo in one of the person's address books comes before any of these.
 ///
 /// A logo is only for the message [account_id], [mailbox], [uid], and only
 /// when that message's own DMARC check passed (`Store::logo_allowed`):
@@ -3539,6 +3541,16 @@ pub async fn sender_picture(
     opened: bool,
 ) -> Result<Option<Vec<u8>>, EngineError> {
     use piuma_core::pictures::{self, Kind};
+    // A photo in one of the person's address books comes first.
+    {
+        let store = reader()?;
+        if !switch(&store, SENDER_PICTURES)? {
+            return Ok(None);
+        }
+        if let Some(photo) = store.contact_photo(&email)? {
+            return Ok(Some(photo));
+        }
+    }
     let Some(domain) = pictures::domain_for(&email) else {
         return Ok(None);
     };
@@ -5769,10 +5781,15 @@ pub struct RecipientSuggestion {
     pub email: String,
     /// Written to ("Wrote to"), or only wrote ("Wrote to you").
     pub written_to: bool,
+    /// In one of the account's address books ("Contact").
+    pub from_contacts: bool,
+    /// The address book's label for the address ("work", "home"), or
+    /// empty.
+    pub label: String,
 }
 
 /// The people to suggest while an address is typed in compose: first those
-/// written to, then those who wrote, the most recent first in each.
+/// written to, then the address books' contacts, then those who wrote.
 pub fn suggest_recipients(
     typed: String,
     limit: u32,
@@ -5784,6 +5801,8 @@ pub fn suggest_recipients(
             name: p.name,
             email: p.email,
             written_to: p.written_to,
+            from_contacts: p.from_contacts,
+            label: p.label,
         })
         .collect())
 }

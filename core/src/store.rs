@@ -6347,8 +6347,12 @@ impl Store {
         now: i64,
     ) -> Result<()> {
         use crate::contacts::ContactWrite;
+        if let ContactWrite::Planned(_) = write {
+            return Ok(());
+        }
         let tx = self.conn.unchecked_transaction()?;
         match write {
+            ContactWrite::Planned(_) => {}
             ContactWrite::Cards(cards) => {
                 for c in cards.iter() {
                     let id: i64 = tx.query_row(

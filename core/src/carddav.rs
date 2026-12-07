@@ -632,6 +632,9 @@ impl CardDav {
         fetch.sort();
         fetch.dedup_by(|a, b| a.0 == b.0);
         let mut synced = Synced::default();
+        if !fetch.is_empty() {
+            write(ContactWrite::Planned(fetch.len())).map_err(CardDavError::Store)?;
+        }
         for chunk in fetch.chunks(BATCH) {
             let fetched = self.fetch(&book, chunk).await?;
             synced.fetched += fetched.cards.len();
@@ -1016,6 +1019,7 @@ mod tests {
                 ContactWrite::Cards(c) => cards.extend_from_slice(c),
                 ContactWrite::Removed(r) => removed.extend_from_slice(r),
                 ContactWrite::Done(s) => done = Some(s.clone()),
+                ContactWrite::Planned(_) => {}
             }
             Ok(())
         })
@@ -1413,7 +1417,7 @@ mod tests {
                         done = true;
                         Ok(())
                     }
-                    ContactWrite::Removed(_) => Ok(()),
+                    ContactWrite::Removed(_) | ContactWrite::Planned(_) => Ok(()),
                 },
             )
             .await

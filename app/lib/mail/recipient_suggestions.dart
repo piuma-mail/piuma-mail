@@ -33,6 +33,8 @@ List<Contact> recipientSuggestions(
         messages: person.messages,
         writtenTo: person.writtenTo,
         accountColor: own[key]?.color ?? associations[key],
+        fromContacts: person.fromContacts,
+        label: person.label,
       ),
     );
   }

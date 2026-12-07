@@ -2010,6 +2010,8 @@ class _Suggestions extends StatelessWidget {
                                     ? l.contactGroupTag
                                     : p.writtenTo
                                     ? l.suggestWroteTo
+                                    : p.fromContacts
+                                    ? l.contactTag
                                     : l.suggestWroteToYou,
                                 style: TextStyle(fontSize: 12, color: c.muted),
                               ),
@@ -2071,10 +2073,16 @@ class _PhoneSuggestions extends StatelessWidget {
                       if (p.accountColor case final color?) ...[
                         const SizedBox(width: PiumaSpace.s12),
                         _Dot(color),
-                      ] else if (p is GroupSuggestion) ...[
+                      ] else if (p is GroupSuggestion || !p.writtenTo) ...[
+                        // As on `ComposeSuggest`: what a person never
+                        // written to is.
                         const SizedBox(width: PiumaSpace.s12),
                         Text(
-                          AppLocalizations.of(context).contactGroupTag,
+                          p is GroupSuggestion
+                              ? AppLocalizations.of(context).contactGroupTag
+                              : p.fromContacts
+                              ? AppLocalizations.of(context).contactTag
+                              : AppLocalizations.of(context).suggestWroteToYou,
                           style: TextStyle(fontSize: 13, color: c.muted),
                         ),
                       ],
@@ -2091,6 +2099,18 @@ class _PhoneSuggestions extends StatelessWidget {
 
 String _personLabel(Contact p) =>
     p.name.isEmpty ? p.email : '${p.name}, ${p.email}';
+
+/// "gianni@example.org · work": the address with its address book's
+/// label, "work" and "home" in the person's language.
+String _withLabel(AppLocalizations l, Contact p) {
+  final label = p.label.trim();
+  if (label.isEmpty) return p.email;
+  return l.contactAddressWithLabel(p.email, switch (label.toLowerCase()) {
+    'work' => l.contactLabelWork,
+    'home' => l.contactLabelHome,
+    _ => label,
+  });
+}
 
 class _SuggestAvatar extends StatelessWidget {
   const _SuggestAvatar({required this.person, required this.size});
@@ -2155,7 +2175,7 @@ class _NameAndAddress extends StatelessWidget {
         ),
         if (name.isNotEmpty)
           Text(
-            person.email,
+            _withLabel(AppLocalizations.of(context), person),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

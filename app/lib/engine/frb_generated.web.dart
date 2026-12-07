@@ -10,6 +10,7 @@ import 'api/accounts.dart';
 import 'api/away.dart';
 import 'api/calendars.dart';
 import 'api/compose.dart';
+import 'api/contacts.dart';
 import 'api/engine.dart';
 import 'api/feedback.dart';
 import 'api/groups.dart';
@@ -146,6 +147,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContactGroupInfo dco_decode_box_autoadd_contact_group_info(dynamic raw);
+
+  @protected
+  ContactsProblem dco_decode_box_autoadd_contacts_problem(dynamic raw);
 
   @protected
   DesktopSettings dco_decode_box_autoadd_desktop_settings(dynamic raw);
@@ -299,6 +303,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContactGroupInfo dco_decode_contact_group_info(dynamic raw);
+
+  @protected
+  ContactsProblem dco_decode_contacts_problem(dynamic raw);
+
+  @protected
+  ContactsState dco_decode_contacts_state(dynamic raw);
+
+  @protected
+  ContactsStatus dco_decode_contacts_status(dynamic raw);
+
+  @protected
+  ContactsVia dco_decode_contacts_via(dynamic raw);
 
   @protected
   Delivery dco_decode_delivery(dynamic raw);
@@ -704,6 +720,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
+  ContactsProblem? dco_decode_opt_box_autoadd_contacts_problem(dynamic raw);
 
   @protected
   ExportSummary? dco_decode_opt_box_autoadd_export_summary(dynamic raw);
@@ -1162,6 +1181,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ContactsProblem sse_decode_box_autoadd_contacts_problem(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DesktopSettings sse_decode_box_autoadd_desktop_settings(
     SseDeserializer deserializer,
   );
@@ -1369,6 +1393,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ContactGroupInfo sse_decode_contact_group_info(SseDeserializer deserializer);
+
+  @protected
+  ContactsProblem sse_decode_contacts_problem(SseDeserializer deserializer);
+
+  @protected
+  ContactsState sse_decode_contacts_state(SseDeserializer deserializer);
+
+  @protected
+  ContactsStatus sse_decode_contacts_status(SseDeserializer deserializer);
+
+  @protected
+  ContactsVia sse_decode_contacts_via(SseDeserializer deserializer);
 
   @protected
   Delivery sse_decode_delivery(SseDeserializer deserializer);
@@ -1848,6 +1884,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  ContactsProblem? sse_decode_opt_box_autoadd_contacts_problem(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ExportSummary? sse_decode_opt_box_autoadd_export_summary(
@@ -2399,6 +2440,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_contacts_problem(
+    ContactsProblem self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_desktop_settings(
     DesktopSettings self,
     SseSerializer serializer,
@@ -2682,6 +2729,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     ContactGroupInfo self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_contacts_problem(
+    ContactsProblem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_contacts_state(ContactsState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_contacts_status(
+    ContactsStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_contacts_via(ContactsVia self, SseSerializer serializer);
 
   @protected
   void sse_encode_delivery(Delivery self, SseSerializer serializer);
@@ -3309,6 +3374,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_contacts_problem(
+    ContactsProblem? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_export_summary(

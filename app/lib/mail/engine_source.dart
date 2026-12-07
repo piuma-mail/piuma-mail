@@ -16,6 +16,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../engine/api/calendars.dart' as cal;
+import '../engine/api/contacts.dart' as ab;
 import '../engine/api/engine.dart' as engine;
 import '../engine/api/feedback.dart' as fb;
 import '../engine/api/preview.dart' as preview;
@@ -1670,7 +1671,13 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
       typed,
       [
         for (final p in found)
-          Contact(name: p.name, email: p.email, writtenTo: p.writtenTo),
+          Contact(
+            name: p.name,
+            email: p.email,
+            writtenTo: p.writtenTo,
+            fromContacts: p.fromContacts,
+            label: p.label,
+          ),
       ],
       accounts,
       {for (final account in accounts) account.id: await aliases(account.id)},
@@ -2088,6 +2095,94 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
       );
       await AndroidPasswords.saveKey('calendar-${s.id}', password);
       return _source(s);
+    } on engine.EngineError catch (e) {
+      throw _signInError(e);
+    }
+  }
+
+  static ContactsStatus _contacts(ab.ContactsStatus s) => ContactsStatus(
+    state: switch (s.state) {
+      ab.ContactsState.unknown => ContactsState.unknown,
+      ab.ContactsState.looking => ContactsState.looking,
+      ab.ContactsState.notFound => ContactsState.notFound,
+      ab.ContactsState.off => ContactsState.off,
+      ab.ContactsState.on_ => ContactsState.on,
+      ab.ContactsState.syncing => ContactsState.syncing,
+      ab.ContactsState.failed => ContactsState.failed,
+      ab.ContactsState.unavailable => ContactsState.unavailable,
+    },
+    count: s.count,
+    syncedAt: s.syncedAt == null ? null : _at(s.syncedAt!.toInt()),
+    done: s.done,
+    total: s.total,
+    server: s.server,
+    domain: s.domain,
+    via: switch (s.via) {
+      ab.ContactsVia.account => ContactsVia.account,
+      ab.ContactsVia.address => ContactsVia.address,
+      ab.ContactsVia.otherSignIn => ContactsVia.otherSignIn,
+    },
+    username: s.username,
+    problem: switch (s.problem) {
+      null => null,
+      ab.ContactsProblem.signIn => ContactsProblem.signIn,
+      ab.ContactsProblem.unreachable => ContactsProblem.unreachable,
+      ab.ContactsProblem.other => ContactsProblem.other,
+    },
+  );
+
+  @override
+  Future<ContactsStatus> contactsStatus(int accountId) async {
+    // Google and Microsoft come in a later version.
+    if (accountOAuth(accountId) != null) return ContactsStatus.unavailable;
+    return _contacts(ab.contactsStatus(accountId: accountId));
+  }
+
+  @override
+  Future<ContactsStatus> lookForContacts(int accountId) async {
+    if (accountOAuth(accountId) != null) return ContactsStatus.unavailable;
+    return _contacts(await ab.lookForContacts(accountId: accountId));
+  }
+
+  @override
+  Future<ContactsStatus> setContactsOn(int accountId, bool on) async {
+    final s = _contacts(
+      await ab.setContactsOn(accountId: accountId, enabled: on),
+    );
+    if (!on) {
+      await AndroidPasswords.forgetKey('contacts-$accountId');
+      pictures.clear();
+    }
+    return s;
+  }
+
+  @override
+  Future<ContactsStatus> syncContacts(int accountId) async {
+    final s = _contacts(await ab.syncContacts(accountId: accountId));
+    pictures.clear();
+    return s;
+  }
+
+  @override
+  Future<ContactsStatus> connectContacts(
+    int accountId,
+    String url, {
+    String username = '',
+    String password = '',
+  }) async {
+    try {
+      final s = await ab.connectContacts(
+        accountId: accountId,
+        url: url,
+        username: username,
+        password: password,
+      );
+      if (username.trim().isNotEmpty) {
+        await AndroidPasswords.saveKey('contacts-$accountId', password);
+      } else {
+        await AndroidPasswords.forgetKey('contacts-$accountId');
+      }
+      return _contacts(s);
     } on engine.EngineError catch (e) {
       throw _signInError(e);
     }

@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod away;
 pub mod calendars;
 pub mod compose;
+pub mod contacts;
 pub mod engine;
 pub mod feedback;
 pub mod groups;

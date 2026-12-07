@@ -3776,6 +3776,122 @@ class DemoMailSource extends MailSource {
     );
   }
 
+  /// Each account's contacts, as its Contacts card shows them: Work's
+  /// address book was found with its sign-in, Personal's provider has
+  /// none. Tests set any state.
+  late final Map<int, ContactsStatus> contacts = {
+    1: const ContactsStatus(state: ContactsState.notFound, domain: 'posta.it'),
+    2: ContactsStatus(
+      state: ContactsState.on,
+      count: 412,
+      syncedAt: now.subtract(const Duration(minutes: 4)),
+      server: 'dav.studio.it',
+      domain: 'studio.it',
+    ),
+    3: ContactsStatus(
+      state: ContactsState.on,
+      count: 286,
+      syncedAt: now.subtract(const Duration(minutes: 12)),
+      server: 'contacts.icloud.com',
+      domain: 'icloud.com',
+    ),
+  };
+
+  /// What [connectContacts] was given: url, user name, password.
+  final contactsConnected = <(String, String, String)>[];
+
+  /// How long the demo takes to look for or read an address book.
+  Duration contactsDelay = const Duration(milliseconds: 300);
+
+  ContactsStatus _contacts(int accountId) =>
+      contacts[accountId] ?? ContactsStatus.unavailable;
+
+  ContactsStatus _found(
+    int accountId,
+    String server,
+    ContactsVia via, [
+    String username = '',
+  ]) {
+    final domain = _contacts(accountId).domain;
+    return contacts[accountId] = ContactsStatus(
+      state: ContactsState.on,
+      count: 128,
+      syncedAt: now,
+      server: server,
+      domain: domain,
+      via: via,
+      username: username,
+    );
+  }
+
+  @override
+  Future<ContactsStatus> contactsStatus(int accountId) async =>
+      _contacts(accountId);
+
+  @override
+  Future<ContactsStatus> lookForContacts(int accountId) async {
+    final s = _contacts(accountId);
+    if (s.state != ContactsState.unknown) return s;
+    contacts[accountId] = s.copyWith(state: ContactsState.looking);
+    await Future<void>.delayed(contactsDelay);
+    return contacts[accountId] = s.copyWith(state: ContactsState.notFound);
+  }
+
+  @override
+  Future<ContactsStatus> setContactsOn(int accountId, bool on) async {
+    final s = _contacts(accountId);
+    if (!on) {
+      return contacts[accountId] = ContactsStatus(
+        state: ContactsState.off,
+        domain: s.domain,
+      );
+    }
+    contacts[accountId] = s.copyWith(state: ContactsState.looking);
+    await Future<void>.delayed(contactsDelay);
+    final domain = s.domain;
+    return _found(accountId, 'dav.$domain', ContactsVia.account);
+  }
+
+  @override
+  Future<ContactsStatus> syncContacts(int accountId) async {
+    final s = _contacts(accountId);
+    if (!s.isOn) return s;
+    await Future<void>.delayed(contactsDelay);
+    return contacts[accountId] = ContactsStatus(
+      state: ContactsState.on,
+      count: s.count,
+      syncedAt: now,
+      server: s.server,
+      domain: s.domain,
+      via: s.via,
+      username: s.username,
+    );
+  }
+
+  @override
+  Future<ContactsStatus> connectContacts(
+    int accountId,
+    String url, {
+    String username = '',
+    String password = '',
+  }) async {
+    await Future<void>.delayed(contactsDelay);
+    contactsConnected.add((url, username, password));
+    if (password == 'wrong') {
+      throw const AddAccountException(AddAccountError.wrongPassword);
+    }
+    if (!url.contains('.')) {
+      throw const AddAccountException(AddAccountError.unreachable);
+    }
+    final host = Uri.tryParse(url.contains('://') ? url : 'https://$url')?.host;
+    return _found(
+      accountId,
+      host ?? url,
+      username.isEmpty ? ContactsVia.address : ContactsVia.otherSignIn,
+      username,
+    );
+  }
+
   @override
   Future<CalendarSource> connectAccountCalendar(int accountId) async {
     await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -4508,6 +4624,8 @@ class DemoMailSource extends MailSource {
   Future<List<Contact>> suggestRecipients(String typed, {int limit = 6}) async {
     final t = typed.trim().toLowerCase();
     if (t.isEmpty) return const [];
+    bool words(String text) =>
+        text.toLowerCase().split(' ').any((w) => w.startsWith(t));
     final people = [
       for (final (name, email, wrote) in const [
         ('Sara Conti', 'sara@studio.it', true),
@@ -4517,13 +4635,28 @@ class DemoMailSource extends MailSource {
         ('Dad', 'papa@posta.it', true),
         ('Elena Ferri', 'elena.ferri@icloud.com', false),
       ])
-        if (email.startsWith(t) ||
-            name.toLowerCase().split(' ').any((w) => w.startsWith(t)))
+        if (email.startsWith(t) || words(name))
           Contact(name: name, email: email, writtenTo: wrote),
+    ];
+    // Work's address book (`ComposeSuggest`, A3): one row per address,
+    // after the people written to, before those who only wrote.
+    final cards = [
+      if (contacts.values.any((c) => c.isOn))
+        for (final (name, org, email, label) in const [
+          ('Gianni Ferraro', 'Studio Lumen', 'gianni@lumen.it', 'work'),
+          ('Gianni Ferraro', 'Studio Lumen', 'gianni.ferraro@posta.it', 'home'),
+        ])
+          if (email.startsWith(t) || words(name) || words(org))
+            Contact(name: name, email: email, fromContacts: true, label: label),
+    ];
+    final ordered = [
+      ...people.where((p) => p.writtenTo),
+      ...cards,
+      ...people.where((p) => !p.writtenTo),
     ];
     return recipientSuggestions(
       typed,
-      people,
+      ordered,
       accounts,
       {for (final account in accounts) account.id: await aliases(account.id)},
       limit: limit,
