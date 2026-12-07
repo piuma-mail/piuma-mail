@@ -106,7 +106,11 @@ void main() {
   testWidgets('the sign-in alert switches off', (tester) async {
     final source = await _settings(tester);
     expect(await source.signInAlert(_work), isTrue);
-    await tester.tap(find.byType(PiumaSwitch));
+    // The last switch: the Contacts card has one above it.
+    final alert = find.byType(PiumaSwitch).last;
+    await tester.ensureVisible(alert);
+    await tester.pumpAndSettle();
+    await tester.tap(alert);
     await tester.pumpAndSettle();
     expect(await source.signInAlert(_work), isFalse);
   });

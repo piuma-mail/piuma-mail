@@ -156,6 +156,8 @@ void main() {
     expect(find.text('g.bassi@studio.it'), findsOneWidget);
     expect(find.text('sara@studio.it'), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.text('g.bassi@studio.it'), findsNothing);
@@ -176,12 +178,76 @@ void main() {
     expect(find.text('giulia.romano@posta.it'), findsNothing);
   });
 
+  // `ComposeSuggest` (A3): the accounts' contacts come after the people
+  // written to and before those who only wrote, one row per address with
+  // its label, tagged "Contact".
+  testWidgets('contacts are suggested with their label', (tester) async {
+    await _pump(tester);
+    await tester.showKeyboard(_field(0));
+    await tester.enterText(_field(0), 'gi');
+    await tester.pumpAndSettle();
+    final rows = [
+      'giulia.romano@posta.it',
+      'gianni@lumen.example.org · work',
+      'gianni.ferraro@example.net · home',
+      'g.bassi@studio.it',
+    ];
+    final tops = [for (final r in rows) tester.getTopLeft(find.text(r)).dy];
+    expect(tops, [...tops]..sort());
+    expect(find.text('Contact'), findsNWidgets(2));
+    expect(find.text('Wrote to you'), findsOneWidget);
+    // The start of a word of the card's organization finds them too.
+    await tester.enterText(_field(0), 'lumen');
+    await tester.pumpAndSettle();
+    expect(find.text('gianni@lumen.example.org · work'), findsOneWidget);
+    expect(find.text('gianni.ferraro@example.net · home'), findsOneWidget);
+    // Picked, the address goes in without its label.
+    await tester.tap(find.text('gianni@lumen.example.org · work'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(ComposePane),
+        matching: find.text('Gianni Ferraro'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('without contacts the suggestions are as before', (tester) async {
+    final source = await _pump(tester);
+    for (final id in [...source.contacts.keys]) {
+      source.contacts[id] = const ContactsStatus(state: ContactsState.off);
+    }
+    await tester.showKeyboard(_field(0));
+    await tester.enterText(_field(0), 'gi');
+    await tester.pumpAndSettle();
+    expect(find.text('Contact'), findsNothing);
+    expect(find.textContaining('gianni'), findsNothing);
+    expect(find.text('giulia.romano@posta.it'), findsOneWidget);
+    expect(find.text('g.bassi@studio.it'), findsOneWidget);
+  });
+
+  testWidgets('on the phone contacts read Contact', (tester) async {
+    await _pumpPhone(tester);
+    await tester.showKeyboard(_field(0));
+    // Three whole rows show at most (issue #36): the people written to
+    // and the two addresses of the card.
+    await tester.enterText(_field(0), 'gi');
+    await tester.pumpAndSettle();
+    expect(find.text('Contact'), findsNWidgets(2));
+    expect(find.text('gianni@lumen.example.org · work'), findsOneWidget);
+    expect(find.text('gianni.ferraro@example.net · home'), findsOneWidget);
+    await tester.enterText(_field(0), 'gio');
+    await tester.pumpAndSettle();
+    expect(find.text('Wrote to you'), findsOneWidget);
+  });
+
   testWidgets('on the phone suggestions sit inline above Subject', (
     tester,
   ) async {
     await _pumpPhone(tester);
     await tester.showKeyboard(_field(0));
-    await tester.enterText(_field(0), 'gi');
+    await tester.enterText(_field(0), 'gio');
     await tester.pumpAndSettle();
     expect(find.text('Subject'), findsOneWidget);
     expect(find.text('Wrote to'), findsNothing);

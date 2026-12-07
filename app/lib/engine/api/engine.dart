@@ -450,7 +450,8 @@ Future<Uint8List> fetchImage({required String url}) =>
 
 /// The picture of a company sender (`PicturesToApprove`): its brand logo,
 /// or its website's icon, as a square PNG; none for people at mail
-/// providers, while "Sender pictures" is off, or when there is nothing.
+/// providers, while "Sender pictures" is off, or when there is nothing. A
+/// photo in one of the person's address books comes before any of these.
 ///
 /// A logo is only for the message [account_id], [mailbox], [uid], and only
 /// when that message's own DMARC check passed (`Store::logo_allowed`):
@@ -816,7 +817,7 @@ Future<SearchStart> searchStart() =>
     RustLib.instance.api.crateApiEngineSearchStart();
 
 /// The people to suggest while an address is typed in compose: first those
-/// written to, then those who wrote, the most recent first in each.
+/// written to, then the address books' contacts, then those who wrote.
 Future<List<RecipientSuggestion>> suggestRecipients({
   required String typed,
   required int limit,
@@ -1605,6 +1606,10 @@ enum ErrorKind {
 
   /// Not enough free room on the disk for what was asked.
   diskFull,
+
+  /// An address on a server not trusted with the sign-in, or one a
+  /// redirect took the sign-in away to: it wasn't followed.
+  untrusted,
   other,
 }
 
@@ -2791,14 +2796,28 @@ class RecipientSuggestion {
   /// Written to ("Wrote to"), or only wrote ("Wrote to you").
   final bool writtenTo;
 
+  /// In one of the account's address books ("Contact").
+  final bool fromContacts;
+
+  /// The address book's label for the address ("work", "home"), or
+  /// empty.
+  final String label;
+
   const RecipientSuggestion({
     required this.name,
     required this.email,
     required this.writtenTo,
+    required this.fromContacts,
+    required this.label,
   });
 
   @override
-  int get hashCode => name.hashCode ^ email.hashCode ^ writtenTo.hashCode;
+  int get hashCode =>
+      name.hashCode ^
+      email.hashCode ^
+      writtenTo.hashCode ^
+      fromContacts.hashCode ^
+      label.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2807,7 +2826,9 @@ class RecipientSuggestion {
           runtimeType == other.runtimeType &&
           name == other.name &&
           email == other.email &&
-          writtenTo == other.writtenTo;
+          writtenTo == other.writtenTo &&
+          fromContacts == other.fromContacts &&
+          label == other.label;
 }
 
 /// What a rule does with a match.

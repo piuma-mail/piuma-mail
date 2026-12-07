@@ -1,0 +1,1572 @@
+//! An account's contacts (`ContactsAccountToApprove`): the address book
+//! on the account's own CardDAV server, found with its sign-in, read to
+//! suggest recipients and, behind "Sender pictures", for the photos in
+//! the cards. Piuma only reads: nothing is ever written to the server.
+//!
+//! On by default: an account whose address book is found has its
+//! contacts on, until the person turns them off (which deletes them from
+//! this device). Discovery runs when the account's Contacts card is first
+//! shown, or after the first mail check; contacts are read again with the
+//! mail check, at most every 30 minutes, and on "Sync now".
+//!
+//! Accounts that sign in with a provider's page (Google, Microsoft) come
+//! later: they say [`ContactsState::Unavailable`].
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use flutter_rust_bridge::frb;
+use piuma_core::carddav::{Auth, CardDav, CardDavError, Found, RemoteBook};
+use piuma_core::contacts::ContactWrite;
+use piuma_core::store::AddressBook;
+use piuma_core::{Account, AccountId, AccountKind, Login, Store};
+
+use super::engine::{engine, now_secs, reader, store, EngineError, ErrorKind, StoreGuard};
+use crate::credentials;
+
+/// Contacts are read again at most this often with the mail check.
+const EVERY: i64 = 30 * 60;
+/// An account where no address book was found is looked at again after
+/// this long, in case its provider added one.
+const LOOK_AGAIN: i64 = 7 * 86_400;
+
+/// What the person chose, or what discovery found, kept per account in
+/// the settings (never synced to other devices): "off", "none <unix>"
+/// (nothing found then), "manual" (an address typed by hand), or nothing.
+fn choice_key(account: i64) -> String {
+    format!("contacts.{account}")
+}
+
+/// The keychain entry of an address book's own sign-in ("Use another
+/// sign-in"); the account's own is used otherwise. Only touched with the
+/// store held, so it always goes with the address books kept.
+pub(crate) fn contacts_key(account: i64) -> String {
+    format!("contacts-{account}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactsState {
+    /// Never looked for: [look_for_contacts] does.
+    Unknown,
+    /// Looking for an address book (a few seconds).
+    Looking,
+    /// No address book found: one can be typed in.
+    NotFound,
+    /// Turned off: nothing kept on this device.
+    Off,
+    /// On, in line with the server (or never read yet).
+    On,
+    /// Reading the server now: `done` of `total` cards.
+    Syncing,
+    /// The last read failed ([ContactsStatus::problem]); the cards
+    /// already here stay and are still suggested.
+    Failed,
+    /// An account that signs in with a provider's page: not yet.
+    Unavailable,
+}
+
+/// How the address book signs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactsVia {
+    /// Found on its own with the account's sign-in.
+    Account,
+    /// An address typed by hand, with the account's sign-in.
+    Address,
+    /// An address typed by hand, with a user name and password of its own.
+    OtherSignIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContactsProblem {
+    /// The server refused the sign-in.
+    SignIn,
+    /// An address book is on a server the sign-in is not trusted with
+    /// (another domain than the one discovery found): it is not read.
+    Untrusted,
+    /// The server can't be reached, or answered with an error.
+    Unreachable,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContactsStatus {
+    pub state: ContactsState,
+    /// Cards kept on this device.
+    pub count: u32,
+    /// When the address books were last read in full, Unix seconds.
+    pub synced_at: Option<i64>,
+    /// While [ContactsState::Syncing]: cards read so far, of `total`
+    /// (0 while counting).
+    pub done: u32,
+    pub total: u32,
+    /// The server's host, as "dav.example.com".
+    pub server: String,
+    /// The account's email domain, for "Looking for an address book on
+    /// example.com…".
+    pub domain: String,
+    pub via: ContactsVia,
+    /// With [ContactsVia::OtherSignIn]: the user name.
+    pub username: String,
+    pub problem: Option<ContactsProblem>,
+}
+
+/// What is going on now, per account.
+#[frb(ignore)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Looking,
+    Syncing { done: u32, total: u32 },
+}
+
+/// What runs for each account, and since when it counts.
+#[frb(ignore)]
+#[derive(Default)]
+struct Activities {
+    /// Moves on whenever what is on its way for an account stops counting
+    /// (its contacts turned off, the account removed, another address
+    /// typed): a look or a sync started before writes nothing after.
+    generation: HashMap<i64, u64>,
+    /// The look or sync running for an account, with the generation it
+    /// started in.
+    now: HashMap<i64, (u64, Activity)>,
+}
+
+static ACTIVITY: Mutex<Option<Activities>> = Mutex::new(None);
+
+/// Never called while holding [`ACTIVITY`]; may be called while holding
+/// the store (the store is always taken first).
+fn activities<R>(f: impl FnOnce(&mut Activities) -> R) -> R {
+    let mut held = ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+    f(held.get_or_insert_with(Activities::default))
+}
+
+fn activity(account: i64) -> Option<Activity> {
+    activities(|a| a.now.get(&account).map(|(_, what)| *what))
+}
+
+/// What a look, a sync or a connection started in: it may write what it
+/// found only while that is still the account's generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ticket {
+    account: i64,
+    generation: u64,
+}
+
+impl Ticket {
+    fn current(&self) -> bool {
+        activities(|a| a.generation.get(&self.account).copied().unwrap_or(0) == self.generation)
+    }
+
+    /// The store, to keep what was found, while it still counts: the
+    /// account's generation is the one this started in, the account is
+    /// still there and its contacts aren't off. Checked with the store
+    /// held, so turning contacts off (which moves the generation on
+    /// before deleting) can't slip in between.
+    fn store(&self) -> Option<StoreGuard<'static>> {
+        let db = store().ok()?;
+        let counts = self.current()
+            && db.account(AccountId(self.account)).ok().flatten().is_some()
+            && db
+                .setting(&choice_key(self.account))
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some("off");
+        counts.then_some(db)
+    }
+}
+
+/// Everything on its way for the account stops counting: what it would
+/// still write is dropped, and the account is free for a new look or
+/// sync at once. Gives the new generation.
+fn move_on(account: i64) -> Ticket {
+    activities(|a| {
+        let g = a.generation.entry(account).or_insert(0);
+        *g += 1;
+        a.now.remove(&account);
+        Ticket {
+            account,
+            generation: *g,
+        }
+    })
+}
+
+/// A look or a sync running: the account is busy until it is dropped,
+/// also when the task panics or is cancelled.
+struct Busy {
+    ticket: Ticket,
+}
+
+/// Marks the account busy; None when it already was.
+fn start(account: i64, what: Activity) -> Option<Busy> {
+    activities(|a| {
+        if a.now.contains_key(&account) {
+            return None;
+        }
+        let generation = a.generation.get(&account).copied().unwrap_or(0);
+        a.now.insert(account, (generation, what));
+        Some(Busy {
+            ticket: Ticket {
+                account,
+                generation,
+            },
+        })
+    })
+}
+
+impl Busy {
+    fn set(&self, what: Activity) {
+        let t = self.ticket;
+        activities(|a| {
+            if let Some(now) = a.now.get_mut(&t.account) {
+                if now.0 == t.generation {
+                    now.1 = what;
+                }
+            }
+        });
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let t = self.ticket;
+        // Only its own: a newer one started since stays.
+        activities(|a| {
+            if a.now
+                .get(&t.account)
+                .is_some_and(|(g, _)| *g == t.generation)
+            {
+                a.now.remove(&t.account);
+            }
+        });
+    }
+}
+
+impl From<CardDavError> for EngineError {
+    fn from(e: CardDavError) -> Self {
+        let kind = match &e {
+            CardDavError::WrongPassword => ErrorKind::WrongPassword,
+            CardDavError::Certificate(r) => return super::engine::certificate_error(r),
+            CardDavError::Insecure(_) => ErrorKind::InsecureConnection,
+            CardDavError::Untrusted(_) => ErrorKind::Untrusted,
+            CardDavError::NotFound(_)
+            | CardDavError::Connect { .. }
+            | CardDavError::Status { .. } => ErrorKind::Unreachable,
+            _ => ErrorKind::Other,
+        };
+        EngineError::new(kind, e.to_string())
+    }
+}
+
+/// What a failed read is kept as, in the address book's `error`.
+fn problem_code(e: &CardDavError) -> &'static str {
+    match e {
+        CardDavError::WrongPassword => "sign-in",
+        CardDavError::Untrusted(_) => "untrusted",
+        CardDavError::Connect { .. }
+        | CardDavError::Status { .. }
+        | CardDavError::Certificate(_)
+        | CardDavError::NotFound(_) => "unreachable",
+        _ => "other",
+    }
+}
+
+fn problem_of(code: &str) -> ContactsProblem {
+    match code {
+        "sign-in" => ContactsProblem::SignIn,
+        "untrusted" => ContactsProblem::Untrusted,
+        "unreachable" => ContactsProblem::Unreachable,
+        _ => ContactsProblem::Other,
+    }
+}
+
+fn host_of(url: &str) -> String {
+    piuma_core::calendar::host(url).unwrap_or_default()
+}
+
+fn domain_of(email: &str) -> String {
+    email
+        .rsplit_once('@')
+        .map_or("", |(_, d)| d)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// The account's user name for its own servers, and its mail host.
+fn account_sign_in(account: &Account) -> (String, Option<String>) {
+    match &account.kind {
+        AccountKind::Imap { imap, username, .. } => (
+            if username.trim().is_empty() {
+                account.email.clone()
+            } else {
+                username.clone()
+            },
+            Some(imap.host.clone()),
+        ),
+        AccountKind::Jmap {
+            session_url,
+            username,
+        } => (
+            if username.trim().is_empty() {
+                account.email.clone()
+            } else {
+                username.clone()
+            },
+            Some(host_of(session_url)).filter(|h| !h.is_empty()),
+        ),
+    }
+}
+
+/// The CardDAV sign-in of an account: its own (the password it signs in
+/// to mail with), or the one kept for its address book. None for an
+/// account that signs in with a provider's page.
+fn auth(account: &Account, login: &Login, other: Option<&str>) -> Option<Auth> {
+    match other {
+        Some(username) => Some(Auth::Basic {
+            username: username.to_owned(),
+            password: credentials::load_key(&contacts_key(account.id.0)).ok()?,
+        }),
+        None => Some(Auth::Basic {
+            username: account_sign_in(account).0,
+            password: login.password_text()?.to_owned(),
+        }),
+    }
+}
+
+/// Where an account's contacts stand.
+#[frb(sync)]
+pub fn contacts_status(account_id: i64) -> Result<ContactsStatus, EngineError> {
+    let db = reader()?;
+    let account = db
+        .account(AccountId(account_id))?
+        .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown account"))?;
+    let books = db.address_books(Some(account.id))?;
+    let choice = db.setting(&choice_key(account_id))?.unwrap_or_default();
+    drop(db);
+    Ok(status_of(&account, &books, &choice, activity(account_id)))
+}
+
+fn status_of(
+    account: &Account,
+    books: &[AddressBook],
+    choice: &str,
+    now: Option<Activity>,
+) -> ContactsStatus {
+    let mut s = ContactsStatus {
+        state: ContactsState::Unknown,
+        count: books.iter().map(|b| b.cards).sum(),
+        synced_at: books.iter().filter_map(|b| b.synced).max(),
+        done: 0,
+        total: 0,
+        server: books.first().map(|b| host_of(&b.url)).unwrap_or_default(),
+        domain: domain_of(&account.email),
+        via: match books.first() {
+            Some(b) if !b.username.is_empty() => ContactsVia::OtherSignIn,
+            _ if choice == "manual" => ContactsVia::Address,
+            _ => ContactsVia::Account,
+        },
+        username: books
+            .first()
+            .map(|b| b.username.clone())
+            .unwrap_or_default(),
+        problem: books
+            .iter()
+            .find_map(|b| b.error.as_deref())
+            .map(problem_of),
+    };
+    s.state = match now {
+        Some(Activity::Looking) => ContactsState::Looking,
+        Some(Activity::Syncing { done, total }) if !books.is_empty() => {
+            s.done = done;
+            s.total = total;
+            ContactsState::Syncing
+        }
+        _ if !books.is_empty() && s.problem.is_some() => ContactsState::Failed,
+        _ if !books.is_empty() => ContactsState::On,
+        _ if choice == "off" => ContactsState::Off,
+        _ if choice == "oauth" => ContactsState::Unavailable,
+        _ if choice.starts_with("none") => ContactsState::NotFound,
+        _ => ContactsState::Unknown,
+    };
+    s
+}
+
+fn status_now(account_id: i64) -> Result<ContactsStatus, EngineError> {
+    contacts_status(account_id)
+}
+
+fn signed_in(account_id: i64) -> Result<(Account, Login), EngineError> {
+    super::engine::signed_in(AccountId(account_id))
+}
+
+/// Looks for the account's address book with its sign-in, and when one is
+/// found turns its contacts on and starts reading them (in the
+/// background: [contacts_status] says how far it got). Gives where it
+/// stands. Does nothing while the account is busy, or once contacts were
+/// turned off.
+pub async fn look_for_contacts(account_id: i64) -> Result<ContactsStatus, EngineError> {
+    let (account, login) = signed_in(account_id)?;
+    look(account, login).await;
+    status_now(account_id)
+}
+
+/// The account's choice, and whether it has address books.
+fn choice_and_books(account: AccountId) -> Option<(String, bool)> {
+    let db = store().ok()?;
+    let choice = db
+        .setting(&choice_key(account.0))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let has_books = !db.address_books(Some(account)).ok()?.is_empty();
+    Some((choice, has_books))
+}
+
+async fn look(account: Account, login: Login) {
+    let id = account.id.0;
+    let Some((choice, has_books)) = choice_and_books(account.id) else {
+        return;
+    };
+    if choice == "off" || choice == "manual" || has_books {
+        return;
+    }
+    let Some(auth) = auth(&account, &login, None) else {
+        // Google and Microsoft: a later version.
+        if let Ok(db) = store() {
+            let _ = db.set_setting(&choice_key(id), "oauth");
+        }
+        return;
+    };
+    let Some(busy) = start(id, Activity::Looking) else {
+        return;
+    };
+    let (_, mail_host) = account_sign_in(&account);
+    let found = match CardDav::new(&auth, &login.pins) {
+        Ok(dav) => dav.discover(&account.email, mail_host.as_deref()).await,
+        Err(e) => Err(e),
+    };
+    let ticket = busy.ticket;
+    let kept = match found {
+        Ok(found) => keep_looked(ticket, &found),
+        Err(e) => {
+            piuma_core::feedback::log(
+                piuma_core::feedback::Level::Info,
+                "contacts",
+                &format!("account {id}: no address book ({})", problem_code(&e)),
+            );
+            if let Some(db) = ticket.store() {
+                let typed = db
+                    .setting(&choice_key(id))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c == "manual");
+                let has_books = db
+                    .address_books(Some(account.id))
+                    .is_ok_and(|b| !b.is_empty());
+                if !typed && !has_books {
+                    let _ = db.set_setting(&choice_key(id), &format!("none {}", now_secs()));
+                }
+            }
+            false
+        }
+    };
+    drop(busy);
+    if kept {
+        spawn_sync(account, login);
+    }
+}
+
+/// Keeps what a look found, unless it no longer counts: contacts turned
+/// off or the account removed meanwhile, or an address typed by hand (or
+/// found by another look) since, which stays.
+fn keep_looked(ticket: Ticket, found: &Found) -> bool {
+    let account = AccountId(ticket.account);
+    let Some(db) = ticket.store() else {
+        return false;
+    };
+    let typed = db
+        .setting(&choice_key(ticket.account))
+        .ok()
+        .flatten()
+        .is_some_and(|c| c == "manual");
+    if typed
+        || db
+            .address_books(Some(account))
+            .map_or(true, |b| !b.is_empty())
+    {
+        return false;
+    }
+    keep_found(&db, account, found, "").is_ok()
+        && db.set_setting(&choice_key(ticket.account), "").is_ok()
+}
+
+/// Keeps the address books discovery found, in place of those the
+/// account had, with the servers it trusted (`Found::trust`, given back
+/// to `CardDav::trust_saved` on every later read). Books it left out as
+/// not trusted are said on the first book, not silently dropped.
+fn keep_found(
+    db: &Store,
+    account: AccountId,
+    found: &Found,
+    username: &str,
+) -> Result<(), EngineError> {
+    keep_books(
+        db,
+        account,
+        &found.home,
+        &found.books,
+        &[],
+        &found.trust,
+        username,
+    )?;
+    if !found.untrusted.is_empty() {
+        if let Some(first) = db.address_books(Some(account))?.first() {
+            db.set_address_book_error(first.id, "untrusted", now_secs())?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps `books` as the account's address books, each with `trust` (the
+/// servers their discovery trusted: a book that comes in later is
+/// trusted as those found with it, never more). Those it had and no
+/// longer lists go, with their cards, except those in `untrusted` (left
+/// out of a listing only because their server is not trusted: forgetting
+/// them would delete their cards).
+fn keep_books(
+    db: &Store,
+    account: AccountId,
+    home: &str,
+    books: &[RemoteBook],
+    untrusted: &[String],
+    trust: &str,
+    username: &str,
+) -> Result<(), EngineError> {
+    let old = db.address_books(Some(account))?;
+    for b in books {
+        let id = db.add_address_book(Some(account), "carddav", home, &b.url, &b.name, username)?;
+        db.set_address_book_trust(id, trust)?;
+    }
+    for b in old {
+        if !books.iter().any(|f| f.url == b.url) && !untrusted.contains(&b.url) {
+            db.delete_address_book(b.id)?;
+        }
+    }
+    Ok(())
+}
+
+/// The address book's own sign-in ("Use another sign-in").
+#[derive(Debug, Clone)]
+pub struct ContactsSignIn {
+    pub username: String,
+    pub password: String,
+}
+
+/// An address typed by the person, as one to sign in to: https only, and
+/// never with a user name or password inside it (they'd travel with
+/// every request, and be kept in the clear).
+fn typed_address(typed: &str) -> Result<String, EngineError> {
+    let typed = typed.trim();
+    let address = if typed.contains("://") {
+        typed.to_owned()
+    } else {
+        format!("https://{typed}")
+    };
+    let url = url::Url::parse(&address)
+        .map_err(|e| EngineError::new(ErrorKind::Unreachable, e.to_string()))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(EngineError::new(
+            ErrorKind::Other,
+            "a user name or password inside the address",
+        ));
+    }
+    if url.scheme() != "https" {
+        return Err(EngineError::new(
+            ErrorKind::InsecureConnection,
+            format!("{address} is not a secure (https) address"),
+        ));
+    }
+    // As the URL says it (host lowercased, no default port, no empty
+    // user info), so it compares with what the server lists.
+    Ok(url.into())
+}
+
+/// The sign-in for an address typed by the person: `other` when given,
+/// which needs a user name (and never falls back to the account's
+/// password, which must not go to a server the person merely typed with
+/// another sign-in in mind), else the account's own.
+fn typed_sign_in(
+    account: &Account,
+    login: &Login,
+    other: Option<&ContactsSignIn>,
+) -> Result<Auth, EngineError> {
+    match other {
+        Some(s) => {
+            let username = s.username.trim();
+            if username.is_empty() {
+                return Err(EngineError::new(
+                    ErrorKind::WrongPassword,
+                    "another sign-in needs a user name",
+                ));
+            }
+            Ok(Auth::Basic {
+                username: username.to_owned(),
+                password: s.password.clone(),
+            })
+        }
+        None => auth(account, login, None)
+            .ok_or_else(|| EngineError::new(ErrorKind::WrongPassword, "signed in with OAuth")),
+    }
+}
+
+/// Connects the account's contacts to an address typed by the person
+/// ("https://dav.example.com/"), with the account's sign-in, or with
+/// `other` ("Use another sign-in", its password kept in the system
+/// keychain). Replaces the address books the account had; a look or a
+/// sync on its way for the account stops counting.
+pub async fn connect_contacts(
+    account_id: i64,
+    url: String,
+    other: Option<ContactsSignIn>,
+) -> Result<ContactsStatus, EngineError> {
+    let (account, login) = signed_in(account_id)?;
+    let url = typed_address(&url)?;
+    let auth = typed_sign_in(&account, &login, other.as_ref())?;
+    // A sync of the old address still on its way writes nothing more.
+    let ticket = move_on(account_id);
+    let (_, mail_host) = account_sign_in(&account);
+    let found = CardDav::new(&auth, &login.pins)?
+        .discover(&url, mail_host.as_deref())
+        .await?;
+    keep_connected(ticket, &found, other.as_ref())?;
+    spawn_sync(account, login);
+    status_now(account_id)
+}
+
+/// Keeps the address books found at an address typed by the person, and
+/// the sign-in of their own, while `ticket` still counts. The keychain
+/// changes with the store held, as everything else that touches the
+/// address book's password does: the new password before the books that
+/// need it, the old one forgotten only once the books no longer do, and
+/// what was there before put back when keeping them fails.
+fn keep_connected(
+    ticket: Ticket,
+    found: &Found,
+    other: Option<&ContactsSignIn>,
+) -> Result<(), EngineError> {
+    let account = AccountId(ticket.account);
+    let db = ticket
+        .store()
+        .ok_or_else(|| EngineError::new(ErrorKind::Other, "contacts changed meanwhile"))?;
+    let key = contacts_key(account.0);
+    let username = match other {
+        Some(s) => s.username.trim(),
+        None => "",
+    };
+    let before = match other {
+        Some(s) => {
+            let before = credentials::load_key(&key).ok();
+            credentials::save_key(&key, &s.password)?;
+            before
+        }
+        None => None,
+    };
+    let kept = keep_found(&db, account, found, username)
+        .and_then(|()| Ok(db.set_setting(&choice_key(account.0), "manual")?));
+    if let Err(e) = kept {
+        if other.is_some() {
+            match before {
+                Some(p) => {
+                    let _ = credentials::save_key(&key, &p);
+                }
+                None => credentials::forget_key(&key),
+            }
+        }
+        return Err(e);
+    }
+    // A look or a sync started while this one connected (of what the
+    // account had before) writes nothing either.
+    move_on(account.0);
+    if other.is_none() {
+        credentials::forget_key(&key);
+    }
+    Ok(())
+}
+
+/// Turns an account's contacts on (looking for its address book again)
+/// or off: then they are deleted from this device, and nothing changes on
+/// the server.
+pub async fn set_contacts_on(
+    account_id: i64,
+    enabled: bool,
+) -> Result<ContactsStatus, EngineError> {
+    if enabled {
+        // Signed in first: an account that can't look stays off, not
+        // "never looked for" with nothing looking.
+        let (account, login) = signed_in(account_id)?;
+        store()?.set_setting(&choice_key(account_id), "")?;
+        look(account, login).await;
+        return status_now(account_id);
+    }
+    {
+        // Off first, then everything else with the store still held: a
+        // look, a sync or turning them on again can't keep anything in
+        // between.
+        let db = store()?;
+        db.set_setting(&choice_key(account_id), "off")?;
+        forget_held(&db, account_id)?;
+    }
+    status_now(account_id)
+}
+
+/// Deletes an account's contacts and their sign-in from this device. A
+/// look or a sync on its way writes nothing after.
+pub(crate) fn forget_contacts(account_id: i64) -> Result<(), EngineError> {
+    forget_held(&*store()?, account_id)
+}
+
+/// As [forget_contacts], with the store held.
+fn forget_held(db: &Store, account_id: i64) -> Result<(), EngineError> {
+    move_on(account_id);
+    db.delete_address_books(AccountId(account_id))?;
+    credentials::forget_key(&contacts_key(account_id));
+    Ok(())
+}
+
+/// With the account's removal: what it chose goes too.
+pub(crate) fn forget_account(account_id: i64) {
+    let _ = forget_contacts(account_id);
+    if let Ok(db) = store() {
+        let _ = db.set_setting(&choice_key(account_id), "");
+    }
+}
+
+/// "Sync now", "Try again": reads the account's address books now, and
+/// gives where they stand after.
+pub async fn sync_contacts(account_id: i64) -> Result<ContactsStatus, EngineError> {
+    let (account, login) = signed_in(account_id)?;
+    if store()?.address_books(Some(account.id))?.is_empty() {
+        look(account, login).await;
+    } else if let Some(busy) = start(account_id, Activity::Syncing { done: 0, total: 0 }) {
+        sync_account(&account, &login, &busy).await;
+    }
+    status_now(account_id)
+}
+
+/// Android only, where the app keeps passwords in the Android Keystore:
+/// hands an address book's own password over at start.
+#[frb(sync)]
+pub fn remember_contacts_password(account_id: i64, password: String) {
+    #[cfg(target_os = "android")]
+    credentials::remember_key(&contacts_key(account_id), &password);
+    #[cfg(not(target_os = "android"))]
+    let _ = (account_id, password);
+}
+
+/// What a mail check of an account leads to for its contacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Nothing,
+    Look,
+    Sync,
+}
+
+/// Reads contacts when they are [EVERY] old, looks for an address book
+/// the first time (and again after [LOOK_AGAIN] when none was found);
+/// nothing once turned off, or for an account that signs in with a
+/// provider's page.
+fn due(books: &[AddressBook], choice: &str, now: i64) -> Due {
+    if choice == "off" || choice == "oauth" {
+        return Due::Nothing;
+    }
+    if books.is_empty() {
+        let look_again = choice
+            .strip_prefix("none ")
+            .and_then(|at| at.parse::<i64>().ok())
+            .is_some_and(|at| now - at > LOOK_AGAIN);
+        return if choice.is_empty() || look_again {
+            Due::Look
+        } else {
+            Due::Nothing
+        };
+    }
+    let last = books
+        .iter()
+        .map(|b| b.synced.unwrap_or(0).max(b.error_at.unwrap_or(0)))
+        .min()
+        .unwrap_or(0);
+    if now - last >= EVERY {
+        Due::Sync
+    } else {
+        Due::Nothing
+    }
+}
+
+/// After a mail check of the account went through: reads its contacts
+/// or looks for its address book, as [due] says.
+pub(crate) fn after_mail_check(account: Account, login: Login) {
+    let id = account.id.0;
+    let Ok(db) = store() else { return };
+    let Ok(books) = db.address_books(Some(account.id)) else {
+        return;
+    };
+    let choice = db
+        .setting(&choice_key(id))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    drop(db);
+    if activity(id).is_some() {
+        return;
+    }
+    match due(&books, &choice, now_secs()) {
+        Due::Nothing => {}
+        Due::Look => {
+            let Ok(engine) = engine() else { return };
+            engine.runtime.spawn(look(account, login));
+        }
+        Due::Sync => spawn_sync(account, login),
+    }
+}
+
+fn spawn_sync(account: Account, login: Login) {
+    let Some(busy) = start(account.id.0, Activity::Syncing { done: 0, total: 0 }) else {
+        return;
+    };
+    let Ok(engine) = engine() else {
+        return;
+    };
+    engine.runtime.spawn(async move {
+        sync_account(&account, &login, &busy).await;
+        drop(busy);
+    });
+}
+
+/// Whether two addresses name the same collection, with or without the
+/// final slash.
+fn same_collection(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// Reads every address book of the account; a failure is kept on the
+/// book, whose cards stay. Writes nothing once `busy` no longer counts
+/// (contacts turned off, the account removed, another address typed).
+async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
+    let id = account.id.0;
+    let ticket = busy.ticket;
+    let Some((books, choice)) = ticket.store().and_then(|db| {
+        let books = db.address_books(Some(account.id)).ok()?;
+        let choice = db
+            .setting(&choice_key(id))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Some((books, choice))
+    }) else {
+        return;
+    };
+    let Some(first) = books.first().cloned() else {
+        return;
+    };
+    let other = (!first.username.is_empty()).then(|| first.username.clone());
+    let fail = |books: &[AddressBook], code: &str| {
+        if let Some(db) = ticket.store() {
+            for b in books {
+                let _ = db.set_address_book_error(b.id, code, now_secs());
+            }
+        }
+    };
+    let Some(auth) = auth(account, login, other.as_deref()) else {
+        fail(&books, "sign-in");
+        return;
+    };
+    let dav = match CardDav::new(&auth, &login.pins) {
+        Ok(dav) => dav,
+        Err(e) => {
+            fail(&books, problem_code(&e));
+            return;
+        }
+    };
+    // The servers its discovery trusted, as it trusted them: another
+    // shard of the same provider stays trusted, nothing else does. Only
+    // a book found with the account's own sign-in may fall back on the
+    // account's email domain and mail server; one typed by hand, or with
+    // a sign-in of its own, never widens to them.
+    let home = first.home.clone();
+    let (_, mail_host) = account_sign_in(account);
+    let email = (other.is_none() && choice != "manual").then_some(account.email.as_str());
+    dav.trust_saved(&home, &first.trust, email, mail_host.as_deref());
+    // Address books added on the server since come in; those gone go.
+    // A listing that fails changes nothing: the books kept are read. An
+    // address book's own address, typed as the home, has nothing more to
+    // list (and listing it would name every card on every sync).
+    let mut books = books;
+    let mut untrusted = false;
+    let home_is_book = books.iter().any(|b| same_collection(&b.url, &home));
+    if !home.is_empty() && !home_is_book {
+        match dav.address_books(&home).await {
+            Ok(remote) => {
+                if !remote.books.is_empty() {
+                    if let Some(db) = ticket.store() {
+                        let kept = keep_books(
+                            &db,
+                            account.id,
+                            &home,
+                            &remote.books,
+                            &remote.untrusted,
+                            &first.trust,
+                            other.as_deref().unwrap_or(""),
+                        );
+                        if kept.is_ok() {
+                            if let Ok(b) = db.address_books(Some(account.id)) {
+                                books = b;
+                            }
+                        }
+                    }
+                }
+                // New books on servers not trusted: said, never read.
+                untrusted = remote
+                    .untrusted
+                    .iter()
+                    .any(|u| !books.iter().any(|b| &b.url == u));
+            }
+            // The home answered from a server not trusted with the
+            // sign-in: said, and the books kept are still read.
+            Err(CardDavError::Untrusted(_)) => untrusted = true,
+            Err(_) => {}
+        }
+    }
+    let mut failed = false;
+    let (mut done, mut total) = (0u32, 0u32);
+    for book in &books {
+        if !ticket.current() {
+            return;
+        }
+        let Ok(known) = store().and_then(|s| Ok(s.contact_etags(book.id)?)) else {
+            continue;
+        };
+        let result = dav
+            .sync(&book.url, &book.state, &known, |w| {
+                match w {
+                    ContactWrite::Planned(n) => {
+                        // Stops before the cards are fetched.
+                        if !ticket.current() {
+                            return Err("contacts changed meanwhile".to_owned());
+                        }
+                        total = total.saturating_add(n as u32);
+                        busy.set(Activity::Syncing { done, total });
+                        return Ok(());
+                    }
+                    // Photos come as thumbnails already (`carddav`).
+                    ContactWrite::Cards(cards) => {
+                        write(ticket, book.id, &w)?;
+                        done = done.saturating_add(cards.len() as u32);
+                        busy.set(Activity::Syncing { done, total });
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+                write(ticket, book.id, &w)
+            })
+            .await;
+        if let Err(e) = result {
+            if !ticket.current() {
+                return;
+            }
+            failed = true;
+            if let Some(db) = ticket.store() {
+                let _ = db.set_address_book_error(book.id, problem_code(&e), now_secs());
+            }
+            piuma_core::feedback::log(
+                piuma_core::feedback::Level::Warn,
+                "contacts",
+                &format!("account {id}: can't read an address book ({e})"),
+            );
+        }
+    }
+    if untrusted && !failed {
+        if let (Some(b), Some(db)) = (books.first(), ticket.store()) {
+            let _ = db.set_address_book_error(b.id, "untrusted", now_secs());
+        }
+    }
+}
+
+/// Keeps what a sync read, while `ticket` still counts.
+fn write(ticket: Ticket, book: i64, w: &ContactWrite) -> Result<(), String> {
+    ticket
+        .store()
+        .ok_or_else(|| "contacts changed meanwhile".to_owned())?
+        .write_contacts(book, w, now_secs())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use piuma_core::contacts::BookState;
+    use piuma_core::{Security, Server};
+
+    fn account() -> Account {
+        let server = |host: &str| Server {
+            host: host.into(),
+            port: 993,
+            security: Security::Tls,
+        };
+        Account {
+            id: AccountId(3),
+            name: "Work".into(),
+            email: "alex@example.com".into(),
+            sender_name: String::new(),
+            color: "#2F8F83".into(),
+            kind: AccountKind::Imap {
+                imap: server("imap.example.com"),
+                smtp: server("smtp.example.com"),
+                username: String::new(),
+            },
+        }
+    }
+
+    fn book(cards: u32, synced: Option<i64>, error: Option<&str>, username: &str) -> AddressBook {
+        AddressBook {
+            id: 1,
+            account: Some(AccountId(3)),
+            kind: "carddav".into(),
+            home: "https://dav.example.com/alex/".into(),
+            url: "https://dav.example.com/alex/contacts/".into(),
+            name: "Contacts".into(),
+            username: username.into(),
+            state: BookState::default(),
+            synced,
+            error: error.map(str::to_owned),
+            error_at: error.map(|_| 50),
+            cards,
+            trust: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_card_says_where_contacts_stand() {
+        let a = account();
+        let s = status_of(&a, &[], "", None);
+        assert_eq!(s.state, ContactsState::Unknown);
+        assert_eq!(s.domain, "example.com");
+        assert_eq!(
+            status_of(&a, &[], "", Some(Activity::Looking)).state,
+            ContactsState::Looking
+        );
+        assert_eq!(status_of(&a, &[], "off", None).state, ContactsState::Off);
+        assert_eq!(
+            status_of(&a, &[], "none 12", None).state,
+            ContactsState::NotFound
+        );
+        assert_eq!(
+            status_of(&a, &[], "oauth", None).state,
+            ContactsState::Unavailable
+        );
+
+        let on = status_of(&a, &[book(412, Some(40), None, "")], "", None);
+        assert_eq!(
+            (on.state, on.count, on.synced_at, on.server.as_str(), on.via),
+            (
+                ContactsState::On,
+                412,
+                Some(40),
+                "dav.example.com",
+                ContactsVia::Account
+            )
+        );
+        let syncing = status_of(
+            &a,
+            &[book(1200, None, None, "")],
+            "",
+            Some(Activity::Syncing {
+                done: 1200,
+                total: 3480,
+            }),
+        );
+        assert_eq!(
+            (syncing.state, syncing.done, syncing.total),
+            (ContactsState::Syncing, 1200, 3480)
+        );
+        // A failed read keeps the cards, and says why.
+        let failed = status_of(&a, &[book(412, Some(40), Some("sign-in"), "")], "", None);
+        assert_eq!(
+            (failed.state, failed.problem, failed.count),
+            (ContactsState::Failed, Some(ContactsProblem::SignIn), 412)
+        );
+        // A book on a server not trusted with the sign-in is said.
+        assert_eq!(
+            status_of(&a, &[book(3, Some(40), Some("untrusted"), "")], "", None).problem,
+            Some(ContactsProblem::Untrusted)
+        );
+        assert_eq!(
+            problem_code(&CardDavError::Untrusted(
+                "https://elsewhere.example.net/".into()
+            )),
+            "untrusted"
+        );
+        // Typed by hand, with the account's sign-in or another one.
+        assert_eq!(
+            status_of(&a, &[book(1, None, None, "")], "manual", None).via,
+            ContactsVia::Address
+        );
+        let other = status_of(&a, &[book(1, None, None, "alex2")], "manual", None);
+        assert_eq!(
+            (other.via, other.username.as_str()),
+            (ContactsVia::OtherSignIn, "alex2")
+        );
+        // Turned off while it was looking: off wins once it is done.
+        assert_eq!(status_of(&a, &[], "off", None).state, ContactsState::Off);
+    }
+
+    #[test]
+    fn an_account_signs_in_to_its_address_book_as_it_does_to_mail() {
+        let mut a = account();
+        assert_eq!(
+            account_sign_in(&a),
+            (
+                "alex@example.com".to_owned(),
+                Some("imap.example.com".to_owned())
+            )
+        );
+        if let AccountKind::Imap { username, .. } = &mut a.kind {
+            *username = "alex".into();
+        }
+        assert_eq!(account_sign_in(&a).0, "alex");
+        let pw = Login::password("secret");
+        match auth(&a, &pw, None) {
+            Some(Auth::Basic { username, .. }) => assert_eq!(username, "alex"),
+            other => panic!("{other:?}"),
+        }
+        let jmap = Account {
+            kind: AccountKind::Jmap {
+                session_url: "https://api.example.com/jmap/session".into(),
+                username: String::new(),
+            },
+            ..account()
+        };
+        assert_eq!(
+            account_sign_in(&jmap),
+            (
+                "alex@example.com".to_owned(),
+                Some("api.example.com".to_owned())
+            )
+        );
+    }
+
+    // The tests below share the engine opened in memory: each has its own
+    // account.
+
+    fn open() {
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+    }
+
+    fn added(email: &str) -> Account {
+        let a = Account {
+            email: email.into(),
+            ..account()
+        };
+        let id = store().unwrap().add_account(&a).unwrap();
+        Account { id, ..a }
+    }
+
+    fn found(urls: &[&str], trust: &str) -> Found {
+        Found {
+            home: "https://dav.example.com/alex/".into(),
+            books: urls
+                .iter()
+                .map(|u| RemoteBook {
+                    url: (*u).into(),
+                    name: "Contacts".into(),
+                })
+                .collect(),
+            untrusted: Vec::new(),
+            trust: trust.into(),
+        }
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn books_of(a: &Account) -> Vec<AddressBook> {
+        store().unwrap().address_books(Some(a.id)).unwrap()
+    }
+
+    #[test]
+    fn a_typed_address_is_https_with_no_sign_in_inside() {
+        assert_eq!(
+            typed_address(" dav.example.com/alex/ ").unwrap(),
+            "https://dav.example.com/alex/"
+        );
+        // As the server would list it: compares with what it lists.
+        assert_eq!(
+            typed_address("https://DAV.Example.com:443/alex/").unwrap(),
+            "https://dav.example.com/alex/"
+        );
+        assert_eq!(
+            typed_address("https://@dav.example.com").unwrap(),
+            "https://dav.example.com/"
+        );
+        for typed in [
+            "https://alex:secret@dav.example.com/",
+            "https://alex@dav.example.com/",
+            "alex:secret@dav.example.com",
+        ] {
+            assert_eq!(typed_address(typed).unwrap_err().kind, ErrorKind::Other);
+        }
+        assert_eq!(
+            typed_address("http://dav.example.com/").unwrap_err().kind,
+            ErrorKind::InsecureConnection
+        );
+    }
+
+    #[test]
+    fn another_sign_in_never_uses_the_account_password() {
+        let a = account();
+        let login = Login::password("account-secret");
+        let own = |username: &str, password: &str| ContactsSignIn {
+            username: username.into(),
+            password: password.into(),
+        };
+        // No user name: refused, not the account's password instead.
+        for blank in ["", "   "] {
+            assert_eq!(
+                typed_sign_in(&a, &login, Some(&own(blank, "")))
+                    .unwrap_err()
+                    .kind,
+                ErrorKind::WrongPassword
+            );
+        }
+        match typed_sign_in(&a, &login, Some(&own(" alex2 ", ""))).unwrap() {
+            Auth::Basic { username, password } => {
+                assert_eq!((username.as_str(), password.as_str()), ("alex2", ""))
+            }
+            other => panic!("{other:?}"),
+        }
+        match typed_sign_in(&a, &login, None).unwrap() {
+            Auth::Basic { password, .. } => assert_eq!(password, "account-secret"),
+            other => panic!("{other:?}"),
+        }
+
+        // The same through the bridge: refused before anything is sent,
+        // and nothing changes.
+        open();
+        let a = added("connect.refused@example.com");
+        credentials::save(a.id, "account-secret").unwrap();
+        let connect = |url: &str, other: Option<ContactsSignIn>| {
+            block_on(connect_contacts(a.id.0, url.into(), other)).unwrap_err()
+        };
+        assert_eq!(
+            connect("https://dav.example.com/", Some(own("", ""))).kind,
+            ErrorKind::WrongPassword
+        );
+        assert_eq!(
+            connect("https://alex:secret@dav.example.com/", None).kind,
+            ErrorKind::Other
+        );
+        assert_eq!(
+            connect("http://dav.example.com/", Some(own("alex2", "x"))).kind,
+            ErrorKind::InsecureConnection
+        );
+        assert!(books_of(&a).is_empty());
+        assert!(credentials::load_key(&contacts_key(a.id.0)).is_err());
+    }
+
+    fn other(username: &str, password: &str) -> ContactsSignIn {
+        ContactsSignIn {
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    fn key_of(a: &Account) -> Option<String> {
+        credentials::load_key(&contacts_key(a.id.0)).ok()
+    }
+
+    #[test]
+    fn a_connection_keeps_its_password_only_with_its_books() {
+        open();
+        let a = added("connect.keychain@example.com");
+        let id = a.id.0;
+        let typed = found(&["https://contacts.example.org/alex/"], "");
+
+        // Its own sign-in: the password and the books, together.
+        keep_connected(move_on(id), &typed, Some(&other(" alex2 ", "one"))).unwrap();
+        assert_eq!(key_of(&a).as_deref(), Some("one"));
+        assert_eq!(books_of(&a)[0].username, "alex2");
+
+        // Turned off while a second connection was on its way: it keeps
+        // nothing, and leaves no password behind.
+        let ticket = move_on(id);
+        block_on(set_contacts_on(id, false)).unwrap();
+        assert_eq!(key_of(&a), None);
+        assert!(keep_connected(ticket, &typed, Some(&other("alex3", "two"))).is_err());
+        assert_eq!(key_of(&a), None);
+        assert!(books_of(&a).is_empty());
+
+        // Overtaken by another connection: the one kept, and its
+        // password, stay.
+        store().unwrap().set_setting(&choice_key(id), "").unwrap();
+        let late = move_on(id);
+        keep_connected(move_on(id), &typed, Some(&other("alex2", "one"))).unwrap();
+        assert!(keep_connected(late, &typed, None).is_err());
+        assert!(keep_connected(late, &typed, Some(&other("alex4", "three"))).is_err());
+        assert_eq!(key_of(&a).as_deref(), Some("one"));
+        assert_eq!(books_of(&a)[0].username, "alex2");
+
+        // The account's sign-in instead: the old password goes once the
+        // books no longer need it.
+        keep_connected(move_on(id), &typed, None).unwrap();
+        assert_eq!(key_of(&a), None);
+        assert_eq!(books_of(&a)[0].username, "");
+    }
+
+    #[test]
+    fn turned_off_everything_goes_at_once() {
+        open();
+        let a = added("off.at.once@example.com");
+        let id = a.id.0;
+        let typed = found(&["https://contacts.example.org/alex/"], "");
+        keep_connected(move_on(id), &typed, Some(&other("alex2", "one"))).unwrap();
+        let before = move_on(id);
+        block_on(set_contacts_on(id, false)).unwrap();
+        // What was on its way before counts no more, and nothing is left.
+        assert!(!before.current());
+        assert!(books_of(&a).is_empty());
+        assert_eq!(key_of(&a), None);
+        assert_eq!(contacts_status(id).unwrap().state, ContactsState::Off);
+    }
+
+    #[test]
+    fn turned_back_on_without_a_sign_in_it_stays_off() {
+        open();
+        // No password kept for the account: it can't look.
+        let a = added("on.unreadable@example.com");
+        let id = a.id.0;
+        block_on(set_contacts_on(id, false)).unwrap();
+        assert!(block_on(set_contacts_on(id, true)).is_err());
+        assert_eq!(contacts_status(id).unwrap().state, ContactsState::Off);
+    }
+
+    #[test]
+    fn a_book_that_comes_in_later_is_trusted_as_its_discovery_was() {
+        let store = Store::open_in_memory().unwrap();
+        let a = store.add_account(&account()).unwrap();
+        let first = found(&["https://dav.example.com/alex/a/"], "kept-trust");
+        keep_books(&store, a, &first.home, &first.books, &[], &first.trust, "").unwrap();
+        // The next listing: the first book gone, another one in.
+        let kept = store.address_books(Some(a)).unwrap()[0].trust.clone();
+        let next = found(&["https://dav.example.com/alex/b/"], "");
+        keep_books(&store, a, &next.home, &next.books, &[], &kept, "").unwrap();
+        let books = store.address_books(Some(a)).unwrap();
+        assert_eq!(
+            books
+                .iter()
+                .map(|b| (b.url.as_str(), b.trust.as_str()))
+                .collect::<Vec<_>>(),
+            [("https://dav.example.com/alex/b/", "kept-trust")]
+        );
+    }
+
+    #[test]
+    fn contacts_turned_off_meanwhile_never_come_back() {
+        open();
+        let a = added("turned.off@example.com");
+        let id = a.id.0;
+        let look = start(id, Activity::Looking).unwrap();
+        block_on(set_contacts_on(id, false)).unwrap();
+        // The look that was on its way finds a book: it isn't kept.
+        assert!(!keep_looked(
+            look.ticket,
+            &found(&["https://dav.example.com/alex/c/"], "")
+        ));
+        assert!(books_of(&a).is_empty());
+        assert_eq!(
+            contacts_status(id).unwrap().state,
+            ContactsState::Off,
+            "still off"
+        );
+
+        // A sync on its way when they were turned off writes nothing.
+        store().unwrap().set_setting(&choice_key(id), "").unwrap();
+        let ticket = start(id, Activity::Looking).unwrap();
+        assert!(keep_looked(
+            ticket.ticket,
+            &found(&["https://dav.example.com/alex/c/"], "")
+        ));
+        drop(ticket);
+        let sync = start(id, Activity::Syncing { done: 0, total: 0 }).unwrap();
+        let book = books_of(&a)[0].id;
+        block_on(set_contacts_on(id, false)).unwrap();
+        let done = BookState {
+            sync_token: Some("t1".into()),
+            ctag: None,
+        };
+        assert!(write(sync.ticket, book, &ContactWrite::Done(&done)).is_err());
+        assert!(books_of(&a).is_empty());
+        // The account is free again at once; the old sync ending doesn't
+        // end the new one.
+        let again = start(id, Activity::Looking).unwrap();
+        drop(sync);
+        assert_eq!(activity(id), Some(Activity::Looking));
+        drop(again);
+        assert_eq!(activity(id), None);
+    }
+
+    #[test]
+    fn a_removed_account_gets_no_contacts_back() {
+        open();
+        let a = added("removed@example.com");
+        let id = a.id.0;
+        let look = start(id, Activity::Looking).unwrap();
+        forget_account(id);
+        assert!(!keep_looked(
+            look.ticket,
+            &found(&["https://dav.example.com/alex/c/"], "")
+        ));
+        assert!(books_of(&a).is_empty());
+        drop(look);
+
+        // One whose removal started is gone for contacts too.
+        let b = added("removing@example.com");
+        let look = start(b.id.0, Activity::Looking).unwrap();
+        store().unwrap().start_removing_account(b.id).unwrap();
+        assert!(look.ticket.store().is_none());
+    }
+
+    #[test]
+    fn a_look_leaves_an_address_typed_meanwhile_alone() {
+        open();
+        let a = added("typed.meanwhile@example.com");
+        let id = a.id.0;
+        let look = start(id, Activity::Looking).unwrap();
+        {
+            let db = store().unwrap();
+            let typed = found(&["https://contacts.example.org/alex/"], "");
+            keep_found(&db, a.id, &typed, "alex2").unwrap();
+            db.set_setting(&choice_key(id), "manual").unwrap();
+        }
+        assert!(!keep_looked(
+            look.ticket,
+            &found(&["https://dav.example.com/alex/c/"], "")
+        ));
+        let books = books_of(&a);
+        assert_eq!(
+            (
+                books.len(),
+                books[0].url.as_str(),
+                books[0].username.as_str()
+            ),
+            (1, "https://contacts.example.org/alex/", "alex2")
+        );
+        assert_eq!(
+            store()
+                .unwrap()
+                .setting(&choice_key(id))
+                .unwrap()
+                .as_deref(),
+            Some("manual")
+        );
+    }
+
+    #[test]
+    fn a_look_or_sync_that_panics_leaves_the_account_free() {
+        let id = 9_001;
+        let busy = start(id, Activity::Syncing { done: 0, total: 0 }).unwrap();
+        assert!(start(id, Activity::Looking).is_none());
+        let task = std::thread::spawn(move || {
+            let _busy = busy;
+            panic!("cut short");
+        });
+        assert!(task.join().is_err());
+        assert_eq!(activity(id), None);
+    }
+
+    #[test]
+    fn a_mail_check_reads_contacts_every_half_hour_and_never_when_off() {
+        let now = 1_000_000;
+        let synced = |at| book(3, Some(at), None, "");
+        assert_eq!(due(&[synced(now - 60)], "", now), Due::Nothing);
+        assert_eq!(due(&[synced(now - EVERY)], "", now), Due::Sync);
+        assert_eq!(due(&[synced(now - 60)], "manual", now), Due::Nothing);
+        // A failed read waits as long as a good one.
+        let failed = AddressBook {
+            error_at: Some(now - 60),
+            ..book(3, Some(now - 2 * EVERY), Some("unreachable"), "")
+        };
+        assert_eq!(due(&[failed], "", now), Due::Nothing);
+        // The book read longest ago decides.
+        assert_eq!(
+            due(&[synced(now - 60), synced(now - EVERY - 1)], "", now),
+            Due::Sync
+        );
+        assert_eq!(due(&[], "", now), Due::Look);
+        assert_eq!(due(&[], "manual", now), Due::Nothing);
+        assert_eq!(due(&[], &format!("none {}", now - 60), now), Due::Nothing);
+        assert_eq!(
+            due(&[], &format!("none {}", now - LOOK_AGAIN - 1), now),
+            Due::Look
+        );
+        for skipped in ["off", "oauth"] {
+            assert_eq!(due(&[], skipped, now), Due::Nothing);
+            assert_eq!(due(&[synced(0)], skipped, now), Due::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_contact_photo_shows_only_with_sender_pictures_on() {
+        use piuma_core::contacts::{Card, CardEmail, RemoteCard};
+        open();
+        let a = added("photos@example.com");
+        let email = "photo.only@example.net";
+        {
+            let db = store().unwrap();
+            let book = db
+                .add_address_book(
+                    Some(a.id),
+                    "carddav",
+                    "https://dav.example.com/alex/",
+                    "https://dav.example.com/alex/p/",
+                    "Contacts",
+                    "",
+                )
+                .unwrap();
+            let card = RemoteCard {
+                href: "1.vcf".into(),
+                etag: "\"1\"".into(),
+                card: Card {
+                    name: "Photo Only".into(),
+                    emails: vec![CardEmail {
+                        email: email.into(),
+                        ..CardEmail::default()
+                    }],
+                    photo: Some(vec![1, 2, 3]),
+                    ..Card::default()
+                },
+            };
+            db.write_contacts(book, &ContactWrite::Cards(&[card]), 10)
+                .unwrap();
+        }
+        let picture = || {
+            block_on(super::super::engine::sender_picture(
+                email.into(),
+                None,
+                None,
+                None,
+                false,
+            ))
+            .unwrap()
+        };
+        let key = super::super::engine::SENDER_PICTURES;
+        store().unwrap().set_setting(key, "false").unwrap();
+        assert_eq!(picture(), None);
+        store().unwrap().set_setting(key, "true").unwrap();
+        assert_eq!(picture(), Some(vec![1, 2, 3]));
+    }
+}

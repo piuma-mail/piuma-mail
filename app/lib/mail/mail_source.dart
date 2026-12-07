@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show Color;
 import 'package:flutter/widgets.dart' show StringCharacters;
 
+import 'address_book.dart';
 import 'calendars.dart';
 import 'compose_extras.dart';
 import 'envelope.dart';
@@ -12,6 +13,7 @@ import 'readable.dart';
 import 'sender_pictures.dart';
 import 'transfer.dart';
 
+export 'address_book.dart';
 export 'calendars.dart';
 export 'compose_extras.dart';
 export 'envelope.dart';
@@ -1078,6 +1080,9 @@ class FoundSettings {
   String? get jmapHost => jmapUrl == null ? null : Uri.tryParse(jmapUrl!)?.host;
 }
 
+/// An address book's own sign-in ("Use another sign-in").
+typedef ContactsSignIn = ({String username, String password});
+
 /// Why adding an account, or signing in to one, failed.
 enum AddAccountError {
   wrongPassword,
@@ -1105,6 +1110,10 @@ enum AddAccountError {
   /// New servers for an account that signs in with a provider's page:
   /// its sign-in only goes to that provider's servers, over TLS.
   oauthServers,
+
+  /// A server sent the sign-in on to one it isn't trusted with: not
+  /// followed.
+  untrusted,
   other,
 }
 
@@ -1980,6 +1989,8 @@ class Contact {
     this.messages = 0,
     this.writtenTo = false,
     this.accountColor,
+    this.fromContacts = false,
+    this.label = '',
   });
   final String name;
   final String email;
@@ -1993,6 +2004,13 @@ class Contact {
 
   /// Known association with an account or one of its aliases.
   final Color? accountColor;
+
+  /// In one of the accounts' address books ("Contact").
+  final bool fromContacts;
+
+  /// The address book's label for this address ("work", "home"), or
+  /// empty.
+  final String label;
 }
 
 /// What a search found.
@@ -2863,6 +2881,35 @@ abstract class MailSource with ComposeExtras, TransferExtras {
     required String subject,
     required String text,
   });
+
+  /// Where an account's contacts stand (`ContactsAccountToApprove`).
+  /// Unavailable unless the source reads address books.
+  Future<ContactsStatus> contactsStatus(int accountId) async =>
+      ContactsStatus.unavailable;
+
+  /// Looks for the account's address book with its sign-in; when one is
+  /// found its contacts turn on and start syncing.
+  Future<ContactsStatus> lookForContacts(int accountId) =>
+      contactsStatus(accountId);
+
+  /// Turns an account's contacts on (looking for its address book again)
+  /// or off, which deletes them from this device.
+  Future<ContactsStatus> setContactsOn(int accountId, bool on) =>
+      contactsStatus(accountId);
+
+  /// Reads the account's address book now ("Sync now", "Try again").
+  Future<ContactsStatus> syncContacts(int accountId) =>
+      contactsStatus(accountId);
+
+  /// Connects the account's contacts to an address typed by the person,
+  /// with the account's sign-in or, given [other], with the address
+  /// book's own user name and password (never the account's password).
+  /// Throws an [AddAccountException] when it can't.
+  Future<ContactsStatus> connectContacts(
+    int accountId,
+    String url, {
+    ContactsSignIn? other,
+  }) => contactsStatus(accountId);
 
   /// Connected calendars (`Calendars`), by where they come from.
   Future<List<CalendarSource>> calendarSources();

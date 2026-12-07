@@ -8,9 +8,9 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `n`, `read_settings`, `reporter`, `run_export`, `settings_error`, `skipped`, `start_job`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Servers`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fetch`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `finish`, `n`, `read_settings`, `reporter`, `run_export`, `run_job`, `settings_error`, `skipped`, `start_job`, `write_whole`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobSlot`, `Servers`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `fetch`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Stops the running import or export between two messages. A stopped
 /// export leaves no file; a stopped import keeps what it put in, and
@@ -68,7 +68,9 @@ Stream<TransferEvent> importMail({
 );
 
 /// Writes the settings file at `path`: accounts without passwords,
-/// signatures, appearance. Never through a link.
+/// signatures, appearance. Never through a link, and whole or not at all:
+/// it is written next to `path` and renamed into place once complete, so
+/// a file it replaces is never left half written.
 Future<void> exportSettings({required String path}) =>
     RustLib.instance.api.crateApiTransferExportSettings(path: path);
 

@@ -23,6 +23,7 @@ String accountErrorText(AppLocalizations l, AddAccountError error) =>
       AddAccountError.signInCancelled => l.errorSignInCancelled,
       AddAccountError.signInDenied => l.errorSignInDenied,
       AddAccountError.oauthServers => l.errorOAuthServers,
+      AddAccountError.untrusted => l.contactsUntrustedAddress,
       AddAccountError.other => l.errorOther,
     };
 

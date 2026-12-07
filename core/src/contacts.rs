@@ -71,6 +71,9 @@ pub struct BookState {
 /// starts again from the last state.
 #[derive(Debug)]
 pub enum ContactWrite<'a> {
+    /// How many cards are about to be read, before the first batch: for
+    /// "Syncing · 1,200 of 3,480". Nothing to keep.
+    Planned(usize),
     Cards(&'a [RemoteCard]),
     Removed(&'a [String]),
     Done(&'a BookState),

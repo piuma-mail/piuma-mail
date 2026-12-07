@@ -17,6 +17,7 @@ import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/switch.dart';
 import '../widgets/text_field.dart';
+import 'contacts_card.dart';
 import 'quota_card.dart';
 import '../widgets/bidi.dart';
 
@@ -545,6 +546,13 @@ class _AccountPageState extends State<AccountPage> {
         const SizedBox(height: 14),
         connection,
         QuotaCard(source: widget.source, accountId: _account.id),
+        ContactsCard(
+          key: ValueKey(('contacts', _account.id)),
+          source: widget.source,
+          account: _account,
+          phone: phone,
+          now: widget.now,
+        ),
         if (awayCard != null) ...[const SizedBox(height: 14), awayCard],
         const SizedBox(height: 14),
         alert,

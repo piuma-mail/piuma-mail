@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../engine/api/calendars.dart' as cal;
+import '../engine/api/contacts.dart' as ab;
 import '../engine/api/engine.dart' as engine;
 import '../engine/api/sync.dart' as sync;
 
@@ -32,6 +33,13 @@ class AndroidPasswords {
     }
     final secret = await _read(spaceKey);
     if (secret != null) sync.rememberSyncSecret(secret: secret);
+    // Address books with a sign-in of their own ("Use another sign-in").
+    for (final a in engine.accounts()) {
+      final password = await _read('contacts-${a.id}');
+      if (password != null) {
+        ab.rememberContactsPassword(accountId: a.id, password: password);
+      }
+    }
     // Calendars of their own: those of an email account use its password.
     for (final s in cal.calendarSources().where((s) => s.accountId == null)) {
       final password = await _read('calendar-${s.id}');
@@ -61,6 +69,7 @@ class AndroidPasswords {
   static Future<void> forget(int accountId) async {
     if (!_on) return;
     await _channel.invokeMethod<void>('delete', {'key': _key(accountId)});
+    await _channel.invokeMethod<void>('delete', {'key': 'contacts-$accountId'});
   }
 
   /// The name the person gave this device ("Pixel 8", "MacBook Pro di
@@ -93,5 +102,11 @@ class AndroidPasswords {
   static Future<void> saveKey(String key, String password) async {
     if (!_on) return;
     await _channel.invokeMethod<void>('write', {'key': key, 'value': password});
+  }
+
+  /// Forgets a password kept with [saveKey].
+  static Future<void> forgetKey(String key) async {
+    if (!_on) return;
+    await _channel.invokeMethod<void>('delete', {'key': key});
   }
 }

@@ -11853,6 +11853,258 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Piuma couldn’t record this try in the system keychain, so it can’t check the PIN now. Try again in a moment.'**
   String get lockTriesNotKept;
+
+  /// No description provided for @contactsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Contacts'**
+  String get contactsTitle;
+
+  /// No description provided for @contactsSwitch.
+  ///
+  /// In en, this message translates to:
+  /// **'Suggest them when you write an address'**
+  String get contactsSwitch;
+
+  /// No description provided for @contactsSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 contact · synced {ago}} other{{count} contacts · synced {ago}}}'**
+  String contactsSynced(int count, String ago);
+
+  /// No description provided for @contactsWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting to sync'**
+  String get contactsWaiting;
+
+  /// No description provided for @contactsYesterday.
+  ///
+  /// In en, this message translates to:
+  /// **'yesterday'**
+  String get contactsYesterday;
+
+  /// No description provided for @contactsOnDate.
+  ///
+  /// In en, this message translates to:
+  /// **'on {date}'**
+  String contactsOnDate(String date);
+
+  /// No description provided for @contactsFoundWithAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'CardDAV {server} · found with the account'**
+  String contactsFoundWithAccount(String server);
+
+  /// No description provided for @contactsTypedAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'CardDAV {server} · the address you entered'**
+  String contactsTypedAddress(String server);
+
+  /// No description provided for @contactsSignedInAs.
+  ///
+  /// In en, this message translates to:
+  /// **'CardDAV {server} · signed in as {user}'**
+  String contactsSignedInAs(String server, String user);
+
+  /// No description provided for @contactsSyncNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync now'**
+  String get contactsSyncNow;
+
+  /// No description provided for @contactsChangeAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Change address'**
+  String get contactsChangeAddress;
+
+  /// No description provided for @contactsTryAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get contactsTryAgain;
+
+  /// No description provided for @contactsLooking.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking for an address book on {domain}…'**
+  String contactsLooking(String domain);
+
+  /// No description provided for @contactsSyncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing · {done} of {total}'**
+  String contactsSyncing(int done, int total);
+
+  /// No description provided for @contactsSyncingStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing…'**
+  String get contactsSyncingStart;
+
+  /// No description provided for @contactsNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'No address book found for {domain}. If your provider has one, paste its address.'**
+  String contactsNotFound(String domain);
+
+  /// No description provided for @contactsNotFoundShort.
+  ///
+  /// In en, this message translates to:
+  /// **'No address book found for {domain}.'**
+  String contactsNotFoundShort(String domain);
+
+  /// No description provided for @contactsEnterAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter its address'**
+  String get contactsEnterAddress;
+
+  /// No description provided for @contactsAddressLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Address book address'**
+  String get contactsAddressLabel;
+
+  /// No description provided for @contactsUsesAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses this account’s user name and password.'**
+  String get contactsUsesAccount;
+
+  /// No description provided for @contactsSignsInAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Signs in as {email} with this account’s password.'**
+  String contactsSignsInAs(String email);
+
+  /// No description provided for @contactsOtherSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Use another sign-in'**
+  String get contactsOtherSignIn;
+
+  /// No description provided for @contactsAccountSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Use this account’s sign-in'**
+  String get contactsAccountSignIn;
+
+  /// No description provided for @contactsUsername.
+  ///
+  /// In en, this message translates to:
+  /// **'User name'**
+  String get contactsUsername;
+
+  /// No description provided for @contactsConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get contactsConnect;
+
+  /// No description provided for @contactsSheetTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Address book'**
+  String get contactsSheetTitle;
+
+  /// No description provided for @contactsSheetBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste the CardDAV address your provider gives (Nextcloud, Radicale, Baïkal, mailbox.org…).'**
+  String get contactsSheetBody;
+
+  /// No description provided for @contactsCantSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Can’t sign in to {server}'**
+  String contactsCantSignIn(String server);
+
+  /// No description provided for @contactsCantReach.
+  ///
+  /// In en, this message translates to:
+  /// **'Can’t reach {server}'**
+  String contactsCantReach(String server);
+
+  /// Contacts card, failed state: discovery or a sync left out an address book on a server the account's sign-in is not trusted with.
+  ///
+  /// In en, this message translates to:
+  /// **'An address book on another server wasn’t read, to keep your password safe'**
+  String get contactsUntrusted;
+
+  /// No description provided for @contactsLastSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'{problem} · last synced {ago}'**
+  String contactsLastSynced(String problem, String ago);
+
+  /// No description provided for @contactsStillSuggested.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{Nothing was synced yet.} =1{The contact already here is still suggested.} other{The {count} contacts already here are still suggested.}}'**
+  String contactsStillSuggested(int count);
+
+  /// No description provided for @contactsWrongPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrong user name or password.'**
+  String get contactsWrongPassword;
+
+  /// No description provided for @contactsNoBookThere.
+  ///
+  /// In en, this message translates to:
+  /// **'No address book found there. Check the address.'**
+  String get contactsNoBookThere;
+
+  /// No description provided for @contactsInsecure.
+  ///
+  /// In en, this message translates to:
+  /// **'The address must start with https://.'**
+  String get contactsInsecure;
+
+  /// Contacts address form: Connect with "Use another sign-in" on and no user name typed.
+  ///
+  /// In en, this message translates to:
+  /// **'The address book’s own sign-in needs a user name.'**
+  String get contactsUsernameNeeded;
+
+  /// Contacts address form: the typed address holds a user name or password (user:pass@host).
+  ///
+  /// In en, this message translates to:
+  /// **'Leave the user name and password out of the address: enter them below.'**
+  String get contactsNoSignInInAddress;
+
+  /// Contacts address form: the server redirected the sign-in to a server it is not trusted with.
+  ///
+  /// In en, this message translates to:
+  /// **'The server sent the sign-in on to another server, so it wasn’t followed. Check the address.'**
+  String get contactsUntrustedAddress;
+
+  /// No description provided for @contactTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Contact'**
+  String get contactTag;
+
+  /// No description provided for @contactLabelWork.
+  ///
+  /// In en, this message translates to:
+  /// **'work'**
+  String get contactLabelWork;
+
+  /// No description provided for @contactLabelHome.
+  ///
+  /// In en, this message translates to:
+  /// **'home'**
+  String get contactLabelHome;
+
+  /// No description provided for @contactAddressWithLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{email} · {label}'**
+  String contactAddressWithLabel(String email, String label);
 }
 
 class _AppLocalizationsDelegate
