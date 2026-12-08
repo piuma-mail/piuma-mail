@@ -168,6 +168,42 @@ pub async fn begin_oauth(
     let provider = oauth::provider(&provider)
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown provider"))?;
     let client = client_of(provider, client)?;
+    begin_with(provider, client, email).await
+}
+
+/// Starts asking an account's provider for its OK to read the contacts
+/// ("Allow in the browser" on the Contacts card), with the client the
+/// account signed in with. Returns the address to open in the browser;
+/// [`sign_in_again_oauth`] waits for it (the app keeps the new secrets
+/// for the Android Keystore at once, then reads the contacts). The request asks for the
+/// mail scopes too, with the ones already granted (Google's incremental
+/// authorization), so the new sign-in replaces the old one whole.
+pub async fn begin_contacts_consent(account_id: i64) -> Result<String, EngineError> {
+    let (account, login) = super::engine::signed_in(AccountId(account_id))?;
+    let session = login
+        .session()
+        .filter(|s| s.provider().contacts_scope.is_some())
+        .ok_or_else(|| EngineError::new(ErrorKind::Other, "no contacts to allow"))?
+        .clone();
+    let client = session.stored().await.client;
+    let provider = oauth::provider(&session.provider().id)
+        .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown provider"))?;
+    begin_with(provider, client, sign_in_name(&account)).await
+}
+
+/// The address an account signs in to its provider as.
+fn sign_in_name(account: &Account) -> String {
+    match &account.kind {
+        AccountKind::Imap { username, .. } if !username.trim().is_empty() => username.clone(),
+        _ => account.email.clone(),
+    }
+}
+
+async fn begin_with(
+    provider: &'static oauth::Provider,
+    client: Client,
+    email: String,
+) -> Result<String, EngineError> {
     cancel_oauth();
     let way_back = if cfg!(target_os = "android") {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -238,6 +274,9 @@ struct SignedIn {
     session: Arc<oauth::Session>,
     /// The account the session keeps new refresh tokens for.
     id: Arc<std::sync::atomic::AtomicI64>,
+    /// Whether the person granted the provider's contacts scope: None
+    /// when the provider has none, or didn't say.
+    contacts: Option<bool>,
 }
 
 /// Waits for the browser, trades the code, and checks `account` signs in
@@ -286,15 +325,19 @@ async fn finish(account: Account, email: &str) -> Result<SignedIn, EngineError> 
             let id = Arc::new(std::sync::atomic::AtomicI64::new(account.id.0));
             let session = crate::login::session(id.clone(), stored.clone())
                 .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown provider"))?;
-            session
-                .seed(grant.access_token.clone(), grant.expires_in)
-                .await;
+            session.seed_grant(&grant).await;
+            let contacts = request
+                .provider
+                .contacts_scope
+                .as_deref()
+                .and_then(|scope| grant.grants(scope));
             let login = Login::oauth(session.clone()).with_pins(pins);
             remote::check_login(&account, &login).await?;
             Ok(SignedIn {
                 stored,
                 session,
                 id,
+                contacts,
             })
         })
         .await
@@ -330,24 +373,29 @@ pub async fn add_oauth_account(
         Ok(store()?.set_setting(&crate::login::oauth_key(id.0), &p.id)?)
     })?;
     signed.id.store(id.0, std::sync::atomic::Ordering::Relaxed);
+    // The new sign-in first: a look or sync started once the old ones
+    // stop counting (`after_consent`) reads with it.
     crate::login::remember_session(id, signed.session);
+    super::contacts::after_consent(id.0, &p.id, signed.contacts);
     let added = store()?
         .account(id)?
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "just added"))?;
     Ok(AccountInfo::from(&added))
 }
 
-/// Finishes the sign-in [`begin_oauth`] started for an account whose
-/// sign-in stopped working, and follows it again.
+/// Finishes the sign-in [`begin_oauth`] (or [`begin_contacts_consent`])
+/// started for an account, and follows it again.
 pub async fn sign_in_again_oauth(account_id: i64) -> Result<(), EngineError> {
+    sign_in_again(account_id).await
+}
+
+async fn sign_in_again(account_id: i64) -> Result<(), EngineError> {
     let id = AccountId(account_id);
     let account = store()?
         .account(id)?
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "no such account"))?;
-    let email = match &account.kind {
-        AccountKind::Imap { username, .. } => username.clone(),
-        AccountKind::Jmap { .. } => account.email.clone(),
-    };
+    // As the app asked for it: the user name, or the email without one.
+    let email = sign_in_name(&account);
     let provider = lock(&PENDING)
         .as_ref()
         .map(|p| p.request.provider.id.clone())
@@ -355,7 +403,10 @@ pub async fn sign_in_again_oauth(account_id: i64) -> Result<(), EngineError> {
     let signed = finish(account.clone(), &email).await?;
     credentials::keep(id, &signed.stored.to_secret())?;
     store()?.set_setting(&crate::login::oauth_key(account_id), &provider)?;
+    // The new sign-in first: a look or sync started once the old ones
+    // stop counting (`after_consent`) reads with it.
     crate::login::remember_session(id, signed.session);
+    super::contacts::after_consent(account_id, &provider, signed.contacts);
     stop_watching(id);
     watch_account(account)
 }

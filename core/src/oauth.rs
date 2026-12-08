@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use zeroize::Zeroizing;
+pub use zeroize::Zeroizing;
 
 use crate::model::{Security, Server};
 
@@ -104,6 +104,11 @@ pub struct Provider {
     /// provider's own mail servers: the only ones its tokens go to.
     #[serde(default)]
     pub server_domains: Vec<String>,
+    /// The scope (one of [`Self::scopes`]) that lets Piuma read the
+    /// person's contacts (Google: CardDAV). The person may leave it
+    /// unticked on the provider's page: mail works without it.
+    #[serde(default)]
+    pub contacts_scope: Option<String>,
 }
 
 /// The app's own URL scheme on Android: a reverse domain name the project
@@ -118,6 +123,15 @@ impl Provider {
 
     pub fn smtp(&self) -> Server {
         self.smtp.server()
+    }
+
+    /// The scopes mail needs: all of [`Self::scopes`] but the contacts
+    /// one.
+    pub fn mail_scopes(&self) -> impl Iterator<Item = &str> {
+        self.scopes
+            .iter()
+            .map(String::as_str)
+            .filter(move |s| Some(*s) != self.contacts_scope.as_deref())
     }
 
     /// Whether `host` is one of the provider's own mail servers, the only
@@ -563,6 +577,26 @@ pub struct Grant {
     pub refresh_token: Option<Zeroizing<String>>,
     /// Seconds the access token is good for.
     pub expires_in: u64,
+    /// The scopes the person granted, when the provider says (Google
+    /// always does: the person may untick some on its page).
+    pub scopes: Option<Vec<String>>,
+}
+
+impl Grant {
+    /// Whether the person granted `scope`; None when the provider didn't
+    /// say.
+    pub fn grants(&self, scope: &str) -> Option<bool> {
+        self.scopes
+            .as_ref()
+            .map(|all| all.iter().any(|s| s == scope))
+    }
+}
+
+/// The scopes of a token answer's `scope`, separated by spaces (RFC 6749
+/// section 3.3).
+fn scopes_of(scope: Option<&str>) -> Option<Vec<String>> {
+    let scope = scope?;
+    Some(scope.split_whitespace().map(str::to_owned).collect())
 }
 
 impl fmt::Debug for Grant {
@@ -578,6 +612,7 @@ struct TokenReply {
     access_token: Option<String>,
     refresh_token: Option<String>,
     expires_in: Option<serde_json::Value>,
+    scope: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
 }
@@ -633,6 +668,7 @@ async fn token_request(
                 _ => 3600,
             }
             .min(LONGEST_TOKEN.as_secs()),
+            scopes: scopes_of(reply.scope.as_deref()),
         }),
         // A server error is not a refusal.
         _ if status.is_server_error() || status.as_u16() == 429 => {
@@ -731,6 +767,11 @@ struct State {
     /// A refresh token the provider replaced, not kept yet: kept again at
     /// each use until it is.
     unsaved: bool,
+    /// The scopes the last token answer granted; None until one said.
+    scopes: Option<Vec<String>>,
+    /// Whether a token was asked for to learn the scopes: a provider
+    /// that leaves them out isn't asked again for each question.
+    scopes_asked: bool,
 }
 
 /// An account's sign-in with a provider, for as long as the app runs:
@@ -774,6 +815,8 @@ impl Session {
                 stored,
                 access: None,
                 unsaved: false,
+                scopes: None,
+                scopes_asked: false,
             }),
             on_change: Box::new(on_change),
         }
@@ -791,6 +834,38 @@ impl Session {
     /// `expires_in` seconds.
     pub async fn seed(&self, access: Zeroizing<String>, expires_in: u64) {
         self.state.lock().await.access = Some((access, valid_until(expires_in)));
+    }
+
+    /// Starts with what sign-in just gave: its access token and the
+    /// scopes the person granted.
+    pub async fn seed_grant(&self, grant: &Grant) {
+        let mut state = self.state.lock().await;
+        state.access = Some((grant.access_token.clone(), valid_until(grant.expires_in)));
+        if grant.scopes.is_some() {
+            state.scopes = grant.scopes.clone();
+        }
+    }
+
+    /// Whether the person let Piuma read their contacts with this
+    /// sign-in: None for a provider without a contacts scope. When no
+    /// token answer said which scopes were granted yet, a new token is
+    /// asked for, which does; a provider that never says is taken at its
+    /// word (the server refuses what isn't granted).
+    pub async fn contacts_granted(&self) -> Result<Option<bool>, TokenError> {
+        let Some(scope) = self.provider.contacts_scope.as_deref() else {
+            return Ok(None);
+        };
+        let mut state = self.state.lock().await;
+        if state.scopes.is_none() && !state.scopes_asked {
+            self.renew_locked(&mut state).await?;
+            state.scopes_asked = true;
+        }
+        Ok(Some(
+            state
+                .scopes
+                .as_ref()
+                .is_none_or(|all| all.iter().any(|s| s == scope)),
+        ))
     }
 
     /// A token good for a while yet: the one in hand, or a new one.
@@ -828,6 +903,12 @@ impl Session {
         }
         let until = valid_until(grant.expires_in);
         state.access = Some((grant.access_token.clone(), until));
+        if grant.scopes.is_some() {
+            state.scopes = grant.scopes;
+        }
+        // A token answer came: what it said of the scopes stands, so
+        // [`Self::contacts_granted`] never asks for another to learn them.
+        state.scopes_asked = true;
         Ok(grant.access_token)
     }
 
@@ -868,7 +949,25 @@ mod tests {
         );
         assert!(ms.scopes.iter().any(|s| s == "offline_access"));
         let google = provider("google").unwrap();
-        assert_eq!(google.scopes, ["https://mail.google.com/"]);
+        assert_eq!(
+            google.scopes,
+            [
+                "https://mail.google.com/",
+                "https://www.googleapis.com/auth/carddav"
+            ]
+        );
+        // Mail never needs the contacts scope: unticked, mail still works.
+        assert_eq!(
+            google.contacts_scope.as_deref(),
+            Some("https://www.googleapis.com/auth/carddav")
+        );
+        assert_eq!(
+            google.mail_scopes().collect::<Vec<_>>(),
+            ["https://mail.google.com/"]
+        );
+        assert_eq!(google.params["include_granted_scopes"], "true");
+        assert_eq!(ms.contacts_scope, None);
+        assert_eq!(ms.mail_scopes().count(), ms.scopes.len());
         assert!(google.app_passwords && !ms.app_passwords);
         assert!(ms.refresh_scopes && !google.refresh_scopes);
     }

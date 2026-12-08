@@ -8401,6 +8401,38 @@ class AppLocalizationsPt extends AppLocalizations {
       'O servidor enviou o acesso para outro servidor, então ele não foi seguido. Verifique o endereço.';
 
   @override
+  String contactsProviderNeedsOk(String provider) {
+    return 'O $provider precisa da sua autorização para que o Piuma possa ler seus contatos.';
+  }
+
+  @override
+  String contactsProviderOkNote(String provider) {
+    return 'Abre a página do $provider uma única vez. Os contatos vêm só para este dispositivo; o Piuma nunca os altera.';
+  }
+
+  @override
+  String get contactsAllowInBrowser => 'Permitir no navegador';
+
+  @override
+  String contactsProviderDeclined(String provider) {
+    return 'O $provider não compartilhou seus contatos. Na página do $provider, marque a caixa dos contatos.';
+  }
+
+  @override
+  String get contactsMailKeepsWorking =>
+      'Seu e-mail continua funcionando de qualquer forma.';
+
+  @override
+  String contactsFromProvider(String provider) {
+    return 'CardDAV · $provider';
+  }
+
+  @override
+  String contactsProviderCantRead(String provider) {
+    return 'Não foi possível ler seus contatos do $provider agora.';
+  }
+
+  @override
   String get contactTag => 'Contato';
 
   @override

@@ -2901,6 +2901,12 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   Future<ContactsStatus> syncContacts(int accountId) =>
       contactsStatus(accountId);
 
+  /// Google: asks for the person's OK to read the account's contacts on
+  /// Google's page, in the browser ("Allow in the browser"), then reads
+  /// them when given. Mail keeps working either way.
+  Future<ContactsStatus> allowContacts(int accountId) =>
+      contactsStatus(accountId);
+
   /// Connects the account's contacts to an address typed by the person,
   /// with the account's sign-in or, given [other], with the address
   /// book's own user name and password (never the account's password).

@@ -8,8 +8,8 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account_sign_in`, `activities`, `activity`, `after_mail_check`, `auth`, `choice_and_books`, `choice_key`, `contacts_key`, `current`, `domain_of`, `due`, `forget_account`, `forget_contacts`, `forget_held`, `host_of`, `keep_books`, `keep_connected`, `keep_found`, `keep_looked`, `look`, `move_on`, `problem_code`, `problem_of`, `same_collection`, `set`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_of`, `store`, `sync_account`, `typed_address`, `typed_sign_in`, `write`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Activities`, `Activity`, `Busy`, `Due`, `Ticket`
+// These functions are ignored because they are not marked as `pub`: `account_provider`, `account_sign_in`, `activities`, `activity`, `after_consent`, `after_mail_check`, `auth`, `choice_and_books`, `choice_for`, `choice_key`, `contacts_key`, `contacts_provider`, `current`, `domain_of`, `due_after`, `forget_account`, `forget_contacts`, `forget_held`, `found_or_not`, `host_of`, `keep_books`, `keep_connected`, `keep_found`, `keep_looked`, `login_provider`, `look_provider`, `look`, `move_on`, `problem_code`, `problem_of`, `provider_renewed`, `provider_sign_in`, `readable`, `renewed_dav`, `same_collection`, `set`, `signed_in`, `spawn_sync`, `start`, `status_now`, `status_with`, `store`, `sync_account`, `token_code`, `typed_address`, `typed_sign_in`, `write`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Activities`, `Activity`, `Busy`, `Due`, `ProviderSignIn`, `Ticket`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
@@ -121,8 +121,16 @@ enum ContactsState {
   /// already here stay and are still suggested.
   failed,
 
-  /// An account that signs in with a provider's page: not yet.
+  /// An account that signs in with a provider's page without contacts
+  /// yet (Microsoft): not yet.
   unavailable,
+
+  /// Google, the contacts scope never asked for (an account added
+  /// before): "Allow in the browser" ([allow_contacts]).
+  needsConsent,
+
+  /// Google, the contacts box left unticked on Google's page.
+  consentDeclined,
 }
 
 class ContactsStatus {
@@ -151,6 +159,10 @@ class ContactsStatus {
   final String username;
   final ContactsProblem? problem;
 
+  /// The provider whose page the account signs in with, when it reads
+  /// contacts that way ("Google"); empty otherwise.
+  final String provider;
+
   const ContactsStatus({
     required this.state,
     required this.count,
@@ -162,6 +174,7 @@ class ContactsStatus {
     required this.via,
     required this.username,
     this.problem,
+    required this.provider,
   });
 
   @override
@@ -175,7 +188,8 @@ class ContactsStatus {
       domain.hashCode ^
       via.hashCode ^
       username.hashCode ^
-      problem.hashCode;
+      problem.hashCode ^
+      provider.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -191,7 +205,8 @@ class ContactsStatus {
           domain == other.domain &&
           via == other.via &&
           username == other.username &&
-          problem == other.problem;
+          problem == other.problem &&
+          provider == other.provider;
 }
 
 /// How the address book signs in.
@@ -204,4 +219,8 @@ enum ContactsVia {
 
   /// An address typed by hand, with a user name and password of its own.
   otherSignIn,
+
+  /// The provider's own server, with the account's OAuth sign-in
+  /// ([ContactsStatus::provider]).
+  provider,
 }
