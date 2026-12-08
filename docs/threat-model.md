@@ -49,7 +49,7 @@ and normally redraws a message as one clean column of native widgets (`core/src/
 `javascript:` values removed, a `default-src 'none'` Content-Security-Policy on top, remote images
 shown as placeholders until the user loads them (then fetched by the engine, with size limits, and
 inlined as `data:`), and every navigation stopped and handed to the app. Links ask before opening and
-warn when the text and the target differ (`core/src/impostor.rs`); attachments that can run ask
+warn when the text and the target differ (`reading::suspicious` in `core/src/reading.rs`; impostor senders are `core/src/impostor.rs`); attachments that can run ask
 first; sender authentication results (SPF, DKIM, DMARC) are shown (`core/src/sender_auth.rs`).
 On-device AI only sees messages after the user turns it on, and its output is never executed.
 
@@ -116,6 +116,18 @@ capped at 64 MiB, a card at 1 MiB and its photo at 256 KiB, the photo is decoded
 limits and kept as a 96-pixel thumbnail, and a photo given as a link is never fetched, so a card
 can't make the app call a third party. Cards are copied only to this device's database, never to the
 device-sync space or a report (the log redacts their names and addresses).
+
+A Google account's address book is read from Google's CardDAV server with the account's OAuth access
+token (`Authorization: Bearer`), only once the user granted the separate contacts scope on Google's
+page. That token is restricted to the single origin `https://www.googleapis.com`, over https: none of
+the rules above widen it (not the email's domain, which for Google Workspace is the user's own web
+server, not the mail server, not DNS, not the address book's own origin). Discovery starts at Google's
+documented well-known address on that origin; a redirect or href elsewhere is untrusted, and an
+address book kept on another server is reported and never requested with the token
+(`CardDav::trust_provider`, which also makes a sync or listing refuse any address not trusted
+already). An address typed by hand never gets the token, only a sign-in the user typed for it. A
+token the server refuses is renewed once with the refresh token, and the contacts scope is checked
+again before it is used.
 
 ### Device-sync space
 
@@ -278,16 +290,42 @@ Settings › Privacy & security › Lock Piuma, off by default (`app/lib/lock/`,
 ### Self-hosted companion (planned)
 
 An optional server the user runs themselves, which will also serve the mailbox as webmail. It changes
-the model and must not ship before this section is filled in with its own review. What is known now:
+the model and must not ship before this section is filled in with its own review. The proposed design,
+with its threat model additions, is in [design/companion.md](design/companion.md). What is known now:
 
 - It is the user's server, not ours: "no servers of ours in the data path" still holds.
 - It will hold mail and probably credentials or tokens to the mail servers: the same assets as a
-  device, but reachable from the internet. Its authentication (strong passwords or passkeys, rate
-  limits, sessions), its TLS and its updates become part of the user's attack surface.
+  device, but reachable from the internet. Its authentication (passkeys, with password + TOTP and
+  recovery codes as fallback, rate limits, sessions), its TLS and its updates become part of the user's attack surface.
 - Webmail renders mail content in a browser on the companion's origin: the "mail content → app"
-  defences must be redone for the web (strict Content Security Policy, sandboxed iframes on a separate
-  origin, no scripts, remote content blocked), and cross-site request forgery and session theft
-  become relevant.
+  defences must be redone for the web (strict Content Security Policy, sandboxed iframes without
+  scripts and with an opaque origin, served from a throwaway path with their own CSP, remote content
+  blocked), and cross-site request forgery and session theft become relevant. Sharing the companion's
+  hostname (no second domain) leaves the frame in the app's site and renderer process: the isolation
+  rests on the frame's sandbox and on content headers that a reverse proxy must not strip.
+- Remote images, sender pictures (BIMI logos and site icons, fetched when a message is opened) and
+  one-click unsubscribe requests are made by the server, not the browser, which makes it a
+  request-forgery target: a message could aim it at a cloud metadata endpoint, the Docker network, the
+  LAN or an overlay network. All of them must go through one safe client in `core` that pins the
+  resolved address, refuses private, loopback, link-local, CGNAT, ULA, multicast and reserved ranges
+  (IPv4-mapped forms included), re-checks scheme and address at every redirect (at most 5), ignores
+  proxy settings, and caps bytes per image and per message and the number of images; without it those
+  features stay off on the server. Picture decoding is bounded globally, so large images can't exhaust
+  memory.
+- Scheduled messages handed to the companion are never resent automatically on either side when the
+  outcome is uncertain: an answer of "not found" from a companion that may have forgotten (pruned
+  history, restore, downgrade) turns the device's copy `unknown`, not queued. Whether "not found" can be
+  trusted is decided by the companion's own sequence numbers, not by comparing clocks. A restore (or
+  downgrade) drops the handed messages and handoff history it brought back and marks the companion's
+  own pending messages as possibly sent, in one step, so a backup never sends anything twice by itself.
+  A raw rollback of its volume by the host is a residual risk.
+- It will join the device-sync space as a full member, like a device: a compromised companion could
+  approve a device, remove others or replace the recovery phrase. The design limits this with notices
+  of membership changes on every device, a visible membership history, revocation from any device and
+  no membership actions in its web interface (see the design's threat model additions). Device names
+  in the space are not signed, so notices use names each device first saw. Revocation works only from
+  a device the companion has not removed; after it, the companion's OAuth grants must also be revoked
+  at the provider, since its refresh tokens stay valid.
 - Its releases go through the same chain as the app (container images built, signed and attested the
   same way).
 

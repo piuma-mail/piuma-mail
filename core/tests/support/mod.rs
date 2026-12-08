@@ -87,6 +87,15 @@ pub async fn token_server(rotate: bool) -> (String, Forms) {
                     "400 Bad Request",
                     "{\"error\":\"invalid_grant\",\"error_description\":\"AADSTS70000: revoked\\r\\nTrace ID: 1\"}".to_owned(),
                 ),
+                // Google says which scopes the person granted.
+                Some("refresh_token") if form.get("refresh_token").map(String::as_str) == Some("mail-and-contacts") => (
+                    "200 OK",
+                    format!(r#"{{"access_token":"access-{n}","expires_in":3600,"scope":"mail contacts"}}"#),
+                ),
+                Some("refresh_token") if form.get("refresh_token").map(String::as_str) == Some("mail-only") => (
+                    "200 OK",
+                    format!(r#"{{"access_token":"access-{n}","expires_in":3600,"scope":"mail"}}"#),
+                ),
                 // A broken or hostile endpoint: a lifetime no clock holds.
                 Some("refresh_token") if form.get("refresh_token").map(String::as_str) == Some("huge") => (
                     "200 OK",
