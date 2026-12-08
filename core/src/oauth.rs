@@ -906,6 +906,9 @@ impl Session {
         if grant.scopes.is_some() {
             state.scopes = grant.scopes;
         }
+        // A token answer came: what it said of the scopes stands, so
+        // [`Self::contacts_granted`] never asks for another to learn them.
+        state.scopes_asked = true;
         Ok(grant.access_token)
     }
 

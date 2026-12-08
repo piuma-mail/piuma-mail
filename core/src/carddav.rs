@@ -160,6 +160,10 @@ fn provider(domain: &str) -> Option<(&'static str, &'static str)> {
 /// (`https://developers.google.com/people/carddav`), which redirects to
 /// the principal on the same host.
 pub fn provider_carddav(provider: &str) -> Option<(&'static str, &'static str)> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(server) = provider_for_tests(provider) {
+        return Some(server);
+    }
     match provider {
         "google" => Some((
             "https://www.googleapis.com/.well-known/carddav",
@@ -167,6 +171,38 @@ pub fn provider_carddav(provider: &str) -> Option<(&'static str, &'static str)> 
         )),
         _ => None,
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+type TestProviders = std::sync::Mutex<HashMap<String, (&'static str, &'static str)>>;
+
+#[cfg(any(test, feature = "test-support"))]
+fn test_providers() -> &'static TestProviders {
+    static PROVIDERS: std::sync::OnceLock<TestProviders> = std::sync::OnceLock::new();
+    PROVIDERS.get_or_init(Default::default)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn provider_for_tests(provider: &str) -> Option<(&'static str, &'static str)> {
+    test_providers()
+        .lock()
+        .expect("not poisoned")
+        .get(provider)
+        .copied()
+}
+
+/// Tests only: [`provider_carddav`] gives `origin` (a test server on this
+/// computer, with `jmap::allow_loopback_http_for_tests`) for `provider`,
+/// its well-known address under it, for the rest of the run.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn serve_provider_for_tests(provider: &str, origin: &str) {
+    let origin: &'static str = Box::leak(origin.trim_end_matches('/').to_owned().into_boxed_str());
+    let start: &'static str = Box::leak(format!("{origin}/.well-known/carddav").into_boxed_str());
+    test_providers()
+        .lock()
+        .expect("not poisoned")
+        .insert(provider.to_owned(), (start, origin));
 }
 
 const SERVICE: Service = Service {
@@ -262,9 +298,11 @@ fn srv_url(host: &str, port: u16, path: &str) -> String {
 /// Signs in to a CardDAV server.
 pub struct CardDav {
     dav: Dav,
-    /// Set by [`CardDav::trust_provider`]: a provider's token goes to the
-    /// servers trusted already and nowhere else, so an address book or
-    /// home on another server is refused, never trusted as the caller's.
+    /// Set for a provider's token ([`Auth::Bearer`]) from the start, and by
+    /// [`CardDav::trust_provider`] and [`CardDav::discover_provider`]: the
+    /// token goes to the servers trusted already and nowhere else, so an
+    /// address book or home on another server is refused, never trusted
+    /// as the caller's.
     strict: std::sync::atomic::AtomicBool,
 }
 
@@ -345,7 +383,8 @@ impl CardDav {
     pub fn new(auth: &Auth, pins: &[crate::tls::Pin]) -> Result<Self> {
         Ok(Self {
             dav: Dav::new(auth, pins)?,
-            strict: Default::default(),
+            // A token is never trusted further than its provider's server.
+            strict: std::sync::atomic::AtomicBool::new(matches!(auth, Auth::Bearer(_))),
         })
     }
 
@@ -461,6 +500,8 @@ impl CardDav {
 
     /// Discovery from one start, trusting one origin only.
     async fn discover_only(&self, start: &str, origin: &str) -> Result<Found> {
+        self.strict
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let mut trusted = Trusted::default();
         trusted.add_origin(origin);
         self.dav.trust(&trusted);
@@ -755,6 +796,9 @@ impl CardDav {
                 {
                     return Ok(None)
                 }
+                // Refused on a later page: the sign-in, as for every
+                // other request (a provider's token renewed once).
+                StatusCode::FORBIDDEN => return Err(CardDavError::WrongPassword),
                 s => {
                     return Err(CardDavError::Status {
                         url: answer.url,
@@ -900,6 +944,7 @@ impl CardDav {
             StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => {
                 return self.fetch_each(wanted).await
             }
+            StatusCode::FORBIDDEN => return Err(CardDavError::WrongPassword),
             s => {
                 return Err(CardDavError::Status {
                     url: answer.url,
@@ -1414,6 +1459,72 @@ mod tests {
         // The listing spanned both pages: only what is on neither is gone.
         assert_eq!(removed, [format!("{base}/b/gone.vcf")]);
         assert_eq!(state.sync_token.as_deref(), Some("p2"));
+    }
+
+    #[tokio::test]
+    async fn a_403_on_a_later_page_or_on_the_multiget_is_the_sign_in() {
+        let page1 = multistatus(&format!(
+            "{}<d:response><d:href>/b/</d:href><d:status>HTTP/1.1 507 Insufficient Storage</d:status></d:response><d:sync-token>p1</d:sync-token>",
+            ok("/b/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+        ));
+        let whole = multistatus(&format!(
+            "{}<d:sync-token>t1</d:sync-token>",
+            ok("/c/1.vcf", "<d:getetag>\"a1\"</d:getetag>"),
+        ));
+        let (base, seen) = server(vec![
+            (
+                "REPORT",
+                "/b/|<d:sync-token></d:sync-token>".into(),
+                207,
+                page1,
+            ),
+            // The token refused halfway through the listing.
+            ("REPORT", "/b/|>p1<".into(), 403, String::new()),
+            (
+                "REPORT",
+                "/c/|addressbook-multiget".into(),
+                403,
+                String::new(),
+            ),
+            ("REPORT", "/c/|sync-collection".into(), 207, whole),
+        ])
+        .await;
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        let known = HashMap::new();
+        let err = run(&dav, &format!("{base}/b/"), &BookState::default(), &known)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::WrongPassword), "{err:?}");
+        // Never taken for a server without WebDAV sync: no ctag asked.
+        assert!(!bodies(&seen).iter().any(|r| r.contains("getctag")));
+        // Refused when the cards are fetched: the sign-in too, so a
+        // provider's token is renewed once.
+        let err = run(&dav, &format!("{base}/c/"), &BookState::default(), &known)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::WrongPassword), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_bearer_token_is_strict_from_the_start() {
+        let (evil, seen) = server(vec![("PROPFIND", "/b/".into(), 207, multistatus(""))]).await;
+        let book = format!("{evil}/b/");
+        // Never told which provider: still never trusts a book as the
+        // caller's.
+        let dav = CardDav::new(&bearer(), &[]).unwrap();
+        let err = run(&dav, &book, &BookState::default(), &HashMap::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+        let err = dav.address_books(&book).await.unwrap_err();
+        assert!(matches!(err, CardDavError::Untrusted(_)), "{err:?}");
+        dav.trust_home(&book);
+        assert!(!dav.trusts(&book));
+        assert!(bodies(&seen).is_empty());
+        // A password trusts the book it kept, as before.
+        let dav = CardDav::new(&basic(), &[]).unwrap();
+        dav.trust_home(&book);
+        assert!(dav.trusts(&book));
     }
 
     #[tokio::test]

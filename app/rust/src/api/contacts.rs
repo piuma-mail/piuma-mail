@@ -468,15 +468,16 @@ fn status_with(
             s.total = total;
             ContactsState::Syncing
         }
-        _ if !books.is_empty() && consent_gone => {
-            s.problem = None;
-            ContactsState::NeedsConsent
-        }
         // Left unticked on the provider's page: the cards kept stay
-        // counted, never read again until the person allows it.
+        // counted, never read again until the person allows it. Said so
+        // also over a "consent" a sync kept before the person answered.
         _ if choice == "declined" => {
             s.problem = None;
             ContactsState::ConsentDeclined
+        }
+        _ if !books.is_empty() && consent_gone => {
+            s.problem = None;
+            ContactsState::NeedsConsent
         }
         _ if !books.is_empty() && s.problem.is_some() => ContactsState::Failed,
         _ if !books.is_empty() => ContactsState::On,
@@ -677,6 +678,10 @@ async fn look_provider(
         let found = discover(auth).await;
         // The token refused (401, 403): a new one, once, as mail does.
         if matches!(found, Err(CardDavError::WrongPassword)) && !renewed {
+            // Turned off, or signed in again, meanwhile: no new token.
+            if !busy.ticket.current() {
+                return;
+            }
             renewed = true;
             signed = provider_renewed(&login).await;
             continue;
@@ -1163,10 +1168,17 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
         return;
     };
     let other = (!first.username.is_empty()).then(|| first.username.clone());
+    // Kept on the books being read, or on the first one kept when none
+    // is: what went wrong is said, and the next mail check waits.
     let fail = |books: &[AddressBook], code: &str| {
         if let Some(db) = ticket.store() {
-            for b in books {
-                let _ = db.set_address_book_error(b.id, code, now_secs());
+            let ids: Vec<i64> = if books.is_empty() {
+                vec![first.id]
+            } else {
+                books.iter().map(|b| b.id).collect()
+            };
+            for b in ids {
+                let _ = db.set_address_book_error(b, code, now_secs());
             }
         }
     };
@@ -1205,13 +1217,15 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
     };
     let home = first.home.clone();
     let mut books = books;
+    // Books kept on a server not trusted say so themselves ([skipped]);
+    // this is for those only a listing named, which have no row.
     let mut untrusted = false;
     if let Some(p) = provider {
         // The provider's server and nothing else, whatever was kept: a
         // book anywhere else is never read with the token.
         dav.trust_provider(&p.id);
-        let (on, off): (Vec<_>, Vec<_>) = books.into_iter().partition(|b| dav.trusts(&b.url));
-        untrusted = !off.is_empty();
+        let (on, off) = readable(&dav, books);
+        skipped(ticket, &off);
         books = on;
     } else {
         // The servers its discovery trusted, as it trusted them: another
@@ -1238,6 +1252,9 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
             let listed = dav.address_books(&home).await;
             if let (Err(CardDavError::WrongPassword), Some(p), false) = (&listed, provider, renewed)
             {
+                if !ticket.current() {
+                    return;
+                }
                 renewed = true;
                 match renewed_dav(login, p).await {
                     Ok(d) => {
@@ -1285,17 +1302,22 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
         }
     }
     let (books, off) = readable(&dav, books);
-    untrusted |= off;
+    skipped(ticket, &off);
     let mut failed = false;
     let (mut done, mut total) = (0u32, 0u32);
-    for book in &books {
+    'books: for book in &books {
         if !ticket.current() {
             return;
         }
-        let Ok(known) = store().and_then(|s| Ok(s.contact_etags(book.id)?)) else {
-            continue;
-        };
+        // Counted again from here when the sync starts over.
+        let (done_before, total_before) = (done, total);
         let result = loop {
+            // Read again after a renewal: cards the refused attempt kept
+            // are not fetched twice.
+            let Ok(known) = store().and_then(|s| Ok(s.contact_etags(book.id)?)) else {
+                continue 'books;
+            };
+            (done, total) = (done_before, total_before);
             let result = dav
                 .sync(&book.url, &book.state, &known, |w| {
                     match w {
@@ -1362,14 +1384,27 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
     }
 }
 
-/// The address books a sync may read, and whether some were left out:
-/// only those on a server trusted with the sign-in. One kept from before
+/// The address books a sync may read, and those left out: only those on
+/// a server trusted with the sign-in are read. One kept from before
 /// (`keep_books` keeps those a listing now puts on another server) is
 /// said, never sent the sign-in; `CardDav::sync` refuses them too with a
 /// provider's token.
-fn readable(dav: &CardDav, books: Vec<AddressBook>) -> (Vec<AddressBook>, bool) {
-    let (on, off): (Vec<_>, Vec<_>) = books.into_iter().partition(|b| dav.trusts(&b.url));
-    (on, !off.is_empty())
+fn readable(dav: &CardDav, books: Vec<AddressBook>) -> (Vec<AddressBook>, Vec<AddressBook>) {
+    books.into_iter().partition(|b| dav.trusts(&b.url))
+}
+
+/// Says on each address book left out that its server isn't trusted,
+/// with the time: the next mail check waits [EVERY] before trying again,
+/// as after any other failure, instead of trying each time.
+fn skipped(ticket: Ticket, off: &[AddressBook]) {
+    if off.is_empty() {
+        return;
+    }
+    if let Some(db) = ticket.store() {
+        for b in off {
+            let _ = db.set_address_book_error(b.id, "untrusted", now_secs());
+        }
+    }
 }
 
 /// Keeps what a sync read, while `ticket` still counts.
@@ -1956,8 +1991,16 @@ mod tests {
     /// A Google sign-in that never reaches Google: its token is good for
     /// an hour, and the person granted mail, and contacts when `contacts`.
     fn google_login(contacts: bool) -> Login {
+        google_login_with("never-used", "ya29.test", contacts)
+    }
+
+    /// As [google_login], with the token in hand and the refresh token the
+    /// test server answers for ([GoogleServer]).
+    fn google_login_with(refresh: &str, token: &str, contacts: bool) -> Login {
         use piuma_core::oauth::{Client, Grant, Session, Stored, Zeroizing};
-        let provider = piuma_core::oauth::provider("google").unwrap().clone();
+        let base = &google_server().base;
+        let mut provider = piuma_core::oauth::provider("google").unwrap().clone();
+        provider.token_url = format!("{base}/token");
         let stored = Stored {
             provider: "google".into(),
             client: Client {
@@ -1965,7 +2008,7 @@ mod tests {
                 client_secret: None,
                 tenant: None,
             },
-            refresh_token: "never-used".into(),
+            refresh_token: refresh.into(),
         };
         let session = Session::with_provider(provider, stored, |_| Ok(()));
         let mut scopes = vec!["https://mail.google.com/".to_owned()];
@@ -1973,12 +2016,217 @@ mod tests {
             scopes.push(CARDDAV_SCOPE.into());
         }
         block_on(session.seed_grant(&Grant {
-            access_token: Zeroizing::new("ya29.test".into()),
+            access_token: Zeroizing::new(token.into()),
             refresh_token: None,
             expires_in: 3600,
             scopes: Some(scopes),
         }));
         Login::oauth(std::sync::Arc::new(session))
+    }
+
+    /// What a test server was sent: "METHOD path authorization".
+    type Seen = std::sync::Arc<Mutex<Vec<String>>>;
+
+    /// A server on this computer, one thread per connection, answering
+    /// each request with `answer(method, path, authorization, body)`.
+    fn serve(
+        answer: impl Fn(&str, &str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    ) -> (String, Seen) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Seen = Default::default();
+        let kept = seen.clone();
+        let answer = std::sync::Arc::new(answer);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let (answer, kept) = (answer.clone(), kept.clone());
+                std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let (head, body) = loop {
+                        let n = stream.read(&mut chunk).unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf).to_string();
+                        let Some(end) = text.find("\r\n\r\n") else {
+                            continue;
+                        };
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= end + 4 + length {
+                            break (text[..end].to_owned(), text[end + 4..].to_owned());
+                        }
+                    };
+                    let mut first = head.lines().next().unwrap_or("").split(' ');
+                    let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+                    let auth = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("authorization")
+                                .then(|| v.trim().to_owned())
+                        })
+                        .unwrap_or_default();
+                    kept.lock().unwrap().push(format!("{method} {path} {auth}"));
+                    let (status, body) = answer(method, path, &auth, &body);
+                    let kind = if body.starts_with('{') {
+                        "application/json"
+                    } else {
+                        "application/xml"
+                    };
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    /// Stands for Google in these tests, for the whole run: its CardDAV
+    /// server (one address book, one card, for "tok-good" only; any
+    /// other token is refused) and its token endpoint, which answers by
+    /// refresh token: "rt-renew" a new token with the contacts scope,
+    /// "rt-revoked" one without it, "rt-rejected" a refusal,
+    /// "rt-offline" a server error.
+    struct GoogleServer {
+        base: String,
+        seen: Seen,
+    }
+
+    const LISTS: &str = "/u/lists/";
+    const DEFAULT_BOOK: &str = "/u/lists/default/";
+
+    /// The other address book the listing names, on a server not
+    /// trusted with the token ([untrusted_server]).
+    static ELSEWHERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    fn google_server() -> &'static GoogleServer {
+        static SERVER: std::sync::OnceLock<GoogleServer> = std::sync::OnceLock::new();
+        SERVER.get_or_init(|| {
+            piuma_core::jmap::allow_loopback_http_for_tests();
+            let ms = |inner: &str| {
+                format!(
+                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">{inner}</d:multistatus>"#
+                )
+            };
+            let book_at = |href: &str| {
+                format!("<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:addressbook/></d:resourcetype><d:displayname>Contacts</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+            };
+            let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:1\r\nFN:Ada Lovelace\r\nEMAIL:ada@example.org\r\nEND:VCARD\r\n";
+            let (base, seen) = serve(move |method, path, auth, body| {
+                if method == "POST" && path == "/token" {
+                    let scopes = |contacts: bool| {
+                        let mut s = "https://mail.google.com/".to_owned();
+                        if contacts {
+                            s = format!("{s} {CARDDAV_SCOPE}");
+                        }
+                        s
+                    };
+                    let grant = |scope: String| {
+                        (
+                            200,
+                            format!(r#"{{"access_token":"tok-good","expires_in":3600,"scope":"{scope}"}}"#),
+                        )
+                    };
+                    return if body.contains("refresh_token=rt-renew") {
+                        grant(scopes(true))
+                    } else if body.contains("refresh_token=rt-revoked") {
+                        grant(scopes(false))
+                    } else if body.contains("refresh_token=rt-offline") {
+                        (503, "{}".into())
+                    } else {
+                        (400, r#"{"error":"invalid_grant"}"#.into())
+                    };
+                }
+                // "tok-mixed" is "tok-good" whose listing also names the
+                // book elsewhere.
+                let mixed = auth == "Bearer tok-mixed";
+                if auth != "Bearer tok-good" && !mixed {
+                    return (401, String::new());
+                }
+                match (method, path) {
+                    ("PROPFIND", "/.well-known/carddav") => (
+                        207,
+                        ms(&format!("<d:response><d:href>/.well-known/carddav</d:href><d:propstat><d:prop><c:addressbook-home-set><d:href>{LISTS}</d:href></c:addressbook-home-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")),
+                    ),
+                    ("PROPFIND", LISTS) => {
+                        let mut inner = book_at(DEFAULT_BOOK);
+                        if let Some(other) = ELSEWHERE.get().filter(|_| mixed) {
+                            inner.push_str(&book_at(other));
+                        }
+                        (207, ms(&inner))
+                    }
+                    ("REPORT", DEFAULT_BOOK) if body.contains("addressbook-multiget") => (
+                        207,
+                        ms(&format!(
+                            "<d:response><d:href>{DEFAULT_BOOK}1.vcf</d:href><d:propstat><d:prop><d:getetag>\"e1\"</d:getetag><c:address-data>{card}</c:address-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        )),
+                    ),
+                    ("REPORT", DEFAULT_BOOK) => (
+                        207,
+                        ms(&format!(
+                            "<d:response><d:href>{DEFAULT_BOOK}1.vcf</d:href><d:propstat><d:prop><d:getetag>\"e1\"</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response><d:sync-token>t1</d:sync-token>"
+                        )),
+                    ),
+                    _ => (404, String::new()),
+                }
+            });
+            piuma_core::carddav::serve_provider_for_tests("google", &base);
+            GoogleServer { base, seen }
+        })
+    }
+
+    /// A server not trusted with Google's token: whatever it is sent is
+    /// kept, to show nothing ever was.
+    fn untrusted_server() -> &'static (String, Seen) {
+        static SERVER: std::sync::OnceLock<(String, Seen)> = std::sync::OnceLock::new();
+        SERVER.get_or_init(|| {
+            let (base, seen) = serve(|_, _, _, _| (207, String::new()));
+            let _ = ELSEWHERE.set(format!("{base}/evil/lists/default/"));
+            (base, seen)
+        })
+    }
+
+    /// Keeps Google's address book for `a`, as a look finds it, with
+    /// `more` books besides.
+    fn keep_google_book(a: &Account, more: &[&str]) {
+        let base = &google_server().base;
+        let mut urls = vec![format!("{base}{DEFAULT_BOOK}")];
+        urls.extend(more.iter().map(|u| (*u).to_owned()));
+        let found = Found {
+            home: format!("{base}{LISTS}"),
+            books: urls
+                .into_iter()
+                .map(|url| RemoteBook {
+                    url,
+                    name: "Contacts".into(),
+                })
+                .collect(),
+            untrusted: Vec::new(),
+            trust: base.clone(),
+        };
+        keep_found(&store().unwrap(), a.id, &found, "").unwrap();
+    }
+
+    fn sync_now(a: &Account, login: &Login) {
+        let busy = start(a.id.0, Activity::Syncing { done: 0, total: 0 }).unwrap();
+        block_on(sync_account(a, login, &busy));
+        drop(busy);
     }
 
     fn google_account(email: &str) -> Account {
@@ -2066,8 +2314,11 @@ mod tests {
         let s = contacts_status(id).unwrap();
         assert_eq!(s.state, ContactsState::NeedsConsent);
         assert_eq!(s.provider, "Google");
-        // Looked for on Google's server, not the email's domain.
-        assert_eq!(s.server, "www.googleapis.com");
+        // Looked for on Google's server (here the test server standing
+        // for it), not the email's domain.
+        let (_, origin) = piuma_core::carddav::provider_carddav("google").unwrap();
+        assert_eq!(s.server, host_of(origin));
+        assert_ne!(s.server, "example.com");
         assert!(books_of(&a).is_empty());
         // Left unticked on Google's page: said so, and a look keeps it.
         after_consent(id, "google", Some(false));
@@ -2125,11 +2376,13 @@ mod tests {
     fn a_book_kept_on_another_server_is_never_read_with_google_s_token() {
         open();
         let a = google_account("google.mixed@example.com");
-        let google = "https://www.googleapis.com/carddav/v1/principals/a/lists/default/";
+        // Google's server, as the tests have it ([GoogleServer]).
+        let origin = google_server().base.as_str();
+        let google = &format!("{origin}{DEFAULT_BOOK}");
         let evil = "https://evil.example/carddav/lists/default/";
-        let home = "https://www.googleapis.com/carddav/v1/principals/a/lists/";
+        let home = &format!("{origin}{LISTS}");
         let db = store().unwrap();
-        let mut first = found(&[google, evil], "https://www.googleapis.com");
+        let mut first = found(&[google, evil], origin);
         first.home = home.into();
         keep_found(&db, a.id, &first, "").unwrap();
         // A later listing names the other one on a server not trusted:
@@ -2148,7 +2401,10 @@ mod tests {
         let dav = CardDav::new(&Auth::Bearer("ya29.test".into()), &[]).unwrap();
         dav.trust_provider("google");
         let (read, left_out) = readable(&dav, reloaded);
-        assert!(left_out);
+        assert_eq!(
+            left_out.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(),
+            [evil]
+        );
         assert_eq!(
             read.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(),
             [google]
@@ -2163,10 +2419,10 @@ mod tests {
             &[],
         )
         .unwrap();
-        dav.trust_saved(home, "https://www.googleapis.com", None, None);
+        dav.trust_saved(home, origin, None, None);
         dav.trust_home(home);
         let (read, left_out) = readable(&dav, books_of(&a));
-        assert!(left_out);
+        assert_eq!(left_out.len(), 1);
         assert_eq!(read.len(), 1);
     }
 
@@ -2194,5 +2450,130 @@ mod tests {
             contacts_status(id).unwrap().state,
             ContactsState::NeedsConsent
         );
+    }
+    #[test]
+    fn left_unticked_wins_over_a_consent_a_sync_kept() {
+        let a = account();
+        let kept = status_with(
+            &a,
+            &[book(286, Some(40), Some("consent"), "")],
+            "declined",
+            None,
+            Some("Google"),
+        );
+        assert_eq!(kept.state, ContactsState::ConsentDeclined);
+        assert_eq!((kept.count, kept.problem), (286, None));
+        // As it happens: unticked on Google's page, then a sync with the
+        // sign-in that has no contacts scope keeps "consent".
+        open();
+        let a = google_account("declined.after@example.com");
+        keep_google_book(&a, &[]);
+        after_consent(a.id.0, "google", Some(false));
+        sync_now(&a, &google_login(false));
+        assert_eq!(books_of(&a)[0].error.as_deref(), Some("consent"));
+        assert_eq!(
+            contacts_status(a.id.0).unwrap().state,
+            ContactsState::ConsentDeclined
+        );
+    }
+
+    #[test]
+    fn a_refused_google_token_is_renewed_once_when_looking() {
+        open();
+        // Renewed: the address book is found with the new token.
+        let a = google_account("look.renew@example.com");
+        block_on(look(
+            a.clone(),
+            google_login_with("rt-renew", "tok-stale-look", true),
+        ));
+        let base = &google_server().base;
+        assert_eq!(books_of(&a)[0].url, format!("{base}{DEFAULT_BOOK}"));
+        let seen = google_server().seen.lock().unwrap().clone();
+        // The stale token was tried once, never again after the renewal.
+        assert_eq!(
+            seen.iter()
+                .filter(|r| r.ends_with("Bearer tok-stale-look"))
+                .count(),
+            1
+        );
+        // The scope taken back meanwhile: the card asks for it.
+        let a = google_account("look.revoked@example.com");
+        block_on(look(
+            a.clone(),
+            google_login_with("rt-revoked", "tok-stale", true),
+        ));
+        assert_eq!(choice_of(&a), "consent");
+        assert!(books_of(&a).is_empty());
+        // The refresh token refused: nothing found, looked for again later.
+        let a = google_account("look.rejected@example.com");
+        block_on(look(
+            a.clone(),
+            google_login_with("rt-rejected", "tok-stale", true),
+        ));
+        assert!(choice_of(&a).starts_with("none "));
+        assert!(books_of(&a).is_empty());
+    }
+
+    #[test]
+    fn a_refused_google_token_is_renewed_once_when_syncing() {
+        open();
+        let case = |email: &str, refresh: &str, token: &str| {
+            let a = google_account(email);
+            keep_google_book(&a, &[]);
+            sync_now(&a, &google_login_with(refresh, token, true));
+            books_of(&a).remove(0)
+        };
+        // Renewed: read with the new token.
+        let b = case("sync.renew@example.com", "rt-renew", "tok-stale-sync");
+        assert_eq!((b.error, b.cards), (None, 1));
+        assert!(b.synced.is_some());
+        let seen = google_server().seen.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter()
+                .filter(|r| r.ends_with("Bearer tok-stale-sync"))
+                .count(),
+            1
+        );
+        // The scope taken back: the card asks for it again.
+        let b = case("sync.revoked@example.com", "rt-revoked", "tok-stale");
+        assert_eq!(b.error.as_deref(), Some("consent"));
+        // The refresh token refused: sign in again.
+        let b = case("sync.rejected@example.com", "rt-rejected", "tok-stale");
+        assert_eq!(b.error.as_deref(), Some("sign-in"));
+        // Google's token endpoint not answering: tried again later.
+        let b = case("sync.offline@example.com", "rt-offline", "tok-stale");
+        assert_eq!(b.error.as_deref(), Some("unreachable"));
+        assert!(b.error_at.is_some());
+        assert_eq!(b.synced, None);
+    }
+
+    #[test]
+    fn a_google_sync_reads_its_book_and_never_asks_the_one_kept_elsewhere() {
+        open();
+        let (_, evil_seen) = untrusted_server();
+        let elsewhere = ELSEWHERE.get().unwrap().clone();
+        let a = google_account("mixed.sync@example.com");
+        keep_google_book(&a, &[&elsewhere]);
+        assert_eq!(books_of(&a).len(), 2);
+        let login = google_login_with("never-used", "tok-mixed", true);
+        sync_now(&a, &login);
+        let books = books_of(&a);
+        // Google's listing still names it: its row (and cards) stay.
+        assert_eq!(books.len(), 2);
+        let google = books.iter().find(|b| b.url != elsewhere).unwrap();
+        let other = books.iter().find(|b| b.url == elsewhere).unwrap();
+        assert_eq!((google.cards, google.error.as_deref()), (1, None));
+        assert_eq!(other.error.as_deref(), Some("untrusted"));
+        assert!(other.error_at.is_some());
+        assert_eq!(other.synced, None);
+        // Never sent a request, the token least of all.
+        assert!(evil_seen.lock().unwrap().is_empty());
+        // Said, and not tried again on every mail check: after EVERY.
+        let now = now_secs();
+        assert_eq!(due_after(&books, "", now, EVERY), Due::Nothing);
+        assert_eq!(due_after(&books, "", now + EVERY, EVERY), Due::Sync);
+        // A sync again still sends it nothing.
+        sync_now(&a, &login);
+        assert!(evil_seen.lock().unwrap().is_empty());
     }
 }

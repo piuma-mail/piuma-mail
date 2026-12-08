@@ -306,6 +306,34 @@ void main() {
       await _done(tester);
     });
 
+    testWidgets('$where: turned off and on again before the engine answers, '
+        'Google is still looked for on its own server', (tester) async {
+      final demo = _TurnWaits(now: _now)
+        ..contacts[_work] = ContactsStatus(
+          state: ContactsState.on,
+          count: 12,
+          syncedAt: _now,
+          server: 'www.googleapis.com',
+          domain: 'example.com',
+          via: ContactsVia.provider,
+          provider: 'Google',
+        );
+      await _account(tester, phone: phone, demo: demo);
+      final toggle = find.descendant(
+        of: _card,
+        matching: find.byType(PiumaSwitch),
+      );
+      await tester.tap(toggle);
+      await tester.pump();
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(
+        _inCard('Looking for an address book on www.googleapis.com…'),
+        findsOneWidget,
+      );
+      await _done(tester);
+    });
+
     testWidgets('$where: Microsoft accounts show no card yet', (tester) async {
       final demo = DemoMailSource(now: _now);
       demo.contacts.remove(_work);
@@ -813,6 +841,15 @@ class _TurnOnFails extends DemoMailSource {
     contacts[accountId] = ContactsStatus(domain: contacts[accountId]!.domain);
     throw const AddAccountException(AddAccountError.keychain);
   }
+}
+
+/// A demo where turning contacts off or on never gets an answer.
+class _TurnWaits extends DemoMailSource {
+  _TurnWaits({super.now});
+
+  @override
+  Future<ContactsStatus> setContactsOn(int accountId, bool on) =>
+      Completer<ContactsStatus>().future;
 }
 
 /// A demo whose Google page never answers, counting the sign-ins

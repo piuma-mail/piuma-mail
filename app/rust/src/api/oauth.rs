@@ -373,8 +373,10 @@ pub async fn add_oauth_account(
         Ok(store()?.set_setting(&crate::login::oauth_key(id.0), &p.id)?)
     })?;
     signed.id.store(id.0, std::sync::atomic::Ordering::Relaxed);
-    super::contacts::after_consent(id.0, &p.id, signed.contacts);
+    // The new sign-in first: a look or sync started once the old ones
+    // stop counting (`after_consent`) reads with it.
     crate::login::remember_session(id, signed.session);
+    super::contacts::after_consent(id.0, &p.id, signed.contacts);
     let added = store()?
         .account(id)?
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "just added"))?;
@@ -401,8 +403,10 @@ async fn sign_in_again(account_id: i64) -> Result<(), EngineError> {
     let signed = finish(account.clone(), &email).await?;
     credentials::keep(id, &signed.stored.to_secret())?;
     store()?.set_setting(&crate::login::oauth_key(account_id), &provider)?;
-    super::contacts::after_consent(account_id, &provider, signed.contacts);
+    // The new sign-in first: a look or sync started once the old ones
+    // stop counting (`after_consent`) reads with it.
     crate::login::remember_session(id, signed.session);
+    super::contacts::after_consent(account_id, &provider, signed.contacts);
     stop_watching(id);
     watch_account(account)
 }

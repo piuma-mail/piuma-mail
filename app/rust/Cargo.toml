@@ -19,6 +19,9 @@ tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "time"] }
 url = "2.5.8"
 
 [dev-dependencies]
+# Switches only tests may use: plain http to the test servers on 127.0.0.1
+# that stand for a provider's CardDAV server.
+piuma-core = { path = "../../core", features = ["test-support"] }
 # test-util: paused time, so the watcher restart test doesn't wait for real.
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "sync", "time", "test-util"] }
 

@@ -157,7 +157,15 @@ class _ContactsCardState extends State<ContactsCard> {
       return;
     }
     _run(
-      ContactsStatus(state: ContactsState.off, domain: s.domain),
+      // As the engine will say: an account that reads its provider's
+      // server still names it.
+      ContactsStatus(
+        state: ContactsState.off,
+        domain: s.domain,
+        provider: s.provider,
+        server: s.provider.isEmpty ? '' : s.server,
+        via: s.provider.isEmpty ? ContactsVia.account : s.via,
+      ),
       () => widget.source.setContactsOn(_id, false),
     );
   }
@@ -174,6 +182,7 @@ class _ContactsCardState extends State<ContactsCard> {
         domain: s.domain,
         via: s.via,
         username: s.username,
+        provider: s.provider,
       ),
       () => widget.source.syncContacts(_id),
     );
