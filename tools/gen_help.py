@@ -50,7 +50,7 @@ KEYS = ("palette", "compose", "archive", "snooze", "reply", "reply-all",
         "forward", "star", "next", "previous", "delete", "zoom-in",
         "zoom-out", "zoom-reset", "report", "help")
 
-ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$")
+ID = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$")
 ANCHOR = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 HASH = re.compile(r"^[0-9a-f]{8}$")
 
@@ -290,6 +290,8 @@ def parse_body(body: str, where: str, p: Problems):
             if anchor is not None and not ANCHOR.match(anchor):
                 p.error(at, f"anchor `{anchor}` is lowercase letters, digits and hyphens")
                 anchor = None
+            if LINK.search(text) or "](" in text:
+                p.error(at, "no links in headings: put the link in the text below")
             check_inline(text, at, p, [])
             headings.append({"level": len(m.group(1)), "text": strip_inline(text),
                              "anchor": anchor})
@@ -371,7 +373,8 @@ def load_articles(p: Problems) -> dict:
                 p.error(where, "only <id>.md files belong in a locale folder")
                 continue
             try:
-                text = path.read_text(encoding="utf-8")
+                # Bytes, not read_text: universal newlines would hide \r\n.
+                text = path.read_bytes().decode("utf-8")
             except UnicodeDecodeError:
                 p.error(where, "not UTF-8")
                 continue
@@ -646,7 +649,7 @@ def main() -> int:
 
     size = size_of_help()
     if size > BUDGET:
-        print(f"error: app/assets/help/ is {size // 1024} KB, over the "
+        print(f"error: app/assets/help/ is {(size + 1023) // 1024} KB, over the "
               f"{BUDGET // 1024} KB budget", file=sys.stderr)
         return 1
     return 0

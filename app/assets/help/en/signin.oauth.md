@@ -29,7 +29,7 @@ If you close the browser tab, or go back to Piuma before allowing access, nothin
 
 Some copies of Piuma can't sign in to a provider by themselves, and some organizations only allow apps they registered. If you have your own app registration with Google or Microsoft, open **Advanced: your own client ID** and enter its client ID; the tenant is optional, for Microsoft organizations. Leave it empty to use the client this copy of Piuma came with.
 
-> On Android, Piuma can only sign in with the client it was built with. Use an app password there, or a build made with your client.
+> For Google on Android, Piuma can only sign in with the client it was built with. Use an app password there, or a build made with your client.
 
 ## Settings that stay fixed {#servers}
 
