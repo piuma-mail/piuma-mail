@@ -3147,7 +3147,12 @@ impl Store {
                     session_url: jmap_url.unwrap_or_default(),
                     username: username.unwrap_or_else(|| email.clone()),
                 },
-                other => return Err(StoreError::UnknownKind(other.to_owned())),
+                // A kind a newer build added, synced from another device:
+                // left out, not a failure of the whole list.
+                other => {
+                    log::warn!("account {}: unknown kind {other:?}, skipped", id.0);
+                    continue;
+                }
             };
             out.push(Account {
                 id,
@@ -13048,6 +13053,295 @@ From: <help@bank.example>\r\n\r\nHi";
         assert_eq!(phone.address_groups().unwrap().len(), 1);
         // The phone's own account stays: absence removes nothing.
         assert!(phone.account(p).unwrap().is_some());
+    }
+
+    /// An account of a kind a newer build added (POP3, design/proposals/
+    /// pop3-accounts.md § 5 "Older builds and the sync space") neither
+    /// breaks the list nor goes in here: it stays in the space, its rows
+    /// wait, and it is taken once this build can read it.
+    #[test]
+    fn an_account_of_an_unknown_kind_is_left_in_the_space() {
+        use crate::space_merge::{self, Local};
+        let mut mac = Store::open_in_memory().unwrap();
+        let w = mac
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        let h = mac
+            .add_account(&imap_account("Home", "teo@posta.it", "#E0782F"))
+            .unwrap();
+        mac.add_alias(h, "casa@posta.it").unwrap();
+        // A rule for its mail only, and a group whose signature is its own.
+        mac.save_rule(&Rule {
+            id: 0,
+            account: Some(h),
+            field: RuleField::Sender,
+            op: RuleOp::Contains,
+            value: "@club.it".into(),
+            action: RuleAction::MoveTo("Club".into()),
+            enabled: true,
+            last_run: None,
+            matched: 0,
+        })
+        .unwrap();
+        let sig = mac
+            .save_signature(&Signature {
+                account: h,
+                label: "Home".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        mac.save_address_group(&AddressGroup {
+            name: "Family".into(),
+            color: "#E0782F".into(),
+            signature: Some(sig),
+            ..Default::default()
+        })
+        .unwrap();
+        mac.conn
+            .execute("UPDATE account SET kind = 'pop3' WHERE id = ?1", [h.0])
+            .unwrap();
+        // The list leaves it out instead of failing.
+        let listed: Vec<AccountId> = mac.accounts().unwrap().iter().map(|a| a.id).collect();
+        assert_eq!(listed, [w]);
+        assert!(mac.account(h).unwrap().is_none());
+
+        let mut phone = Store::open_in_memory().unwrap();
+        carry(&mut mac, &mut phone);
+        let emails: Vec<String> = phone
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.email)
+            .collect();
+        assert_eq!(emails, ["matteo@studio.it"]);
+        let n: u32 = phone
+            .conn
+            .query_row("SELECT COUNT(*) FROM account", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        let gid = space_merge::account_id("teo@posta.it");
+        let local = phone.space_local().unwrap();
+        let row = &local.doc["account"][&gid];
+        assert!(!row.del);
+        assert_eq!(row.v["kind"], "pop3");
+        assert!(!local.here.contains(&Local::key("account", &gid)));
+        // What points at it waits too: a rule left for every account, or a
+        // group without its signature, would be written back everywhere.
+        assert!(phone.rules().unwrap().is_empty());
+        assert!(phone.signatures().unwrap().is_empty());
+        assert!(phone.address_groups().unwrap().is_empty());
+
+        // A later look here neither removes it nor writes it again.
+        let mut local = phone.space_local().unwrap();
+        let digest = |g: &str, v: &str| format!("{g}:{v}");
+        let changed = phone
+            .space_scan(
+                &mut local,
+                &[],
+                &digest,
+                "to",
+                space_merge::now_ms(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!changed);
+        assert!(!local.doc["account"][&gid].del);
+
+        // Once it can be read, it goes in with what waited for it. (As a
+        // newer build would write it: this one, on the mac, keeps its own
+        // account from being written over one it can't read.)
+        mac.conn
+            .execute("UPDATE account SET kind = 'imap' WHERE id = ?1", [h.0])
+            .unwrap();
+        let mut theirs = mac.space_local().unwrap();
+        let s = theirs.tick("from", space_merge::now_ms());
+        let row = theirs
+            .doc
+            .get_mut("account")
+            .unwrap()
+            .get_mut(&gid)
+            .unwrap();
+        row.v.insert("kind".into(), "imap".into());
+        row.s = s;
+        mac.set_space_local(&theirs).unwrap();
+        carry(&mut mac, &mut phone);
+        let home = phone
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.email == "teo@posta.it")
+            .unwrap()
+            .id;
+        assert_eq!(phone.aliases(home).unwrap(), ["casa@posta.it"]);
+        let rules = phone.rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].account, Some(home));
+        let groups = phone.address_groups().unwrap();
+        let sigs = phone.signatures().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(sigs.len(), 1);
+        assert_eq!(groups[0].signature, Some(sigs[0].id));
+    }
+
+    /// An account here whose address another device's newer build turned
+    /// into a kind this one can't read (POP3): the account here is not
+    /// written over it, nor its password, nor removed from the space when
+    /// it goes; a removal waiting here is called off, as for any account
+    /// written again.
+    #[test]
+    fn an_account_turned_into_an_unknown_kind_is_not_written_back() {
+        use crate::space_merge::{self, Local};
+        let digest = |g: &str, v: &str| format!("{g}:{v}");
+        let scan = |store: &mut Store, secrets: &[(String, String)]| {
+            let mut local = store.space_local().unwrap();
+            let changed = store
+                .space_scan(
+                    &mut local,
+                    secrets,
+                    &digest,
+                    "to",
+                    space_merge::now_ms(),
+                    None,
+                    None,
+                )
+                .unwrap();
+            store.set_space_local(&local).unwrap();
+            changed
+        };
+        let mut mac = Store::open_in_memory().unwrap();
+        let h = mac
+            .add_account(&imap_account("Home", "teo@posta.it", "#E0782F"))
+            .unwrap();
+        let mut phone = Store::open_in_memory().unwrap();
+        carry(&mut mac, &mut phone);
+        let mine = phone.accounts().unwrap()[0].id;
+        let gid = space_merge::account_id("teo@posta.it");
+        assert!(phone
+            .space_local()
+            .unwrap()
+            .here
+            .contains(&Local::key("account", &gid)));
+        // The space removed it; the removal waits here.
+        let mut local = phone.space_local().unwrap();
+        local.removing.insert(gid.clone());
+        phone.set_space_local(&local).unwrap();
+
+        mac.conn
+            .execute("UPDATE account SET kind = 'pop3' WHERE id = ?1", [h.0])
+            .unwrap();
+        carry(&mut mac, &mut phone);
+        let local = phone.space_local().unwrap();
+        assert!(local.removing.is_empty());
+        assert_eq!(local.doc["account"][&gid].v["kind"], "pop3");
+        // The account here stays as it is, and is not written over it.
+        assert_eq!(phone.accounts().unwrap()[0].id, mine);
+        let secrets = [("teo@posta.it".to_owned(), "imap-pw".to_owned())];
+        assert!(!scan(&mut phone, &secrets));
+        let local = phone.space_local().unwrap();
+        assert_eq!(local.doc["account"][&gid].v["kind"], "pop3");
+        assert!(!local
+            .doc
+            .get(space_merge::SECRETS)
+            .is_some_and(|t| t.contains_key(&gid)));
+        // Removed here: the space keeps it.
+        phone.remove_account(mine).unwrap();
+        assert!(!scan(&mut phone, &[]));
+        assert!(!phone.space_local().unwrap().doc["account"][&gid].del);
+    }
+
+    /// Away since before the horizon, a device takes the space's word for
+    /// rows it doesn't have here either: an account of a kind it can't read
+    /// (and its rows) removed meanwhile, their tombstones dropped since, go
+    /// instead of coming back.
+    #[test]
+    fn an_unknown_kind_removed_while_away_does_not_come_back() {
+        use crate::space_merge;
+        let mut mac = Store::open_in_memory().unwrap();
+        mac.add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        let h = mac
+            .add_account(&imap_account("Home", "teo@posta.it", "#E0782F"))
+            .unwrap();
+        mac.add_alias(h, "casa@posta.it").unwrap();
+        mac.conn
+            .execute("UPDATE account SET kind = 'pop3' WHERE id = ?1", [h.0])
+            .unwrap();
+        let mut phone = Store::open_in_memory().unwrap();
+        carry(&mut mac, &mut phone);
+        let gid = space_merge::account_id("teo@posta.it");
+        let mut local = phone.space_local().unwrap();
+        let stamp = local.doc["account"][&gid].s.t;
+        local.last_merge = stamp;
+        // The space as it is now: the account and its alias gone, with
+        // no tombstones left.
+        let mut remote = local.doc.clone();
+        remote.get_mut("account").unwrap().remove(&gid);
+        let aliases: Vec<String> = local.doc["account_alias"].keys().cloned().collect();
+        assert_eq!(aliases.len(), 1);
+        remote.remove("account_alias");
+        let digest = |g: &str, v: &str| format!("{g}:{v}");
+        phone
+            .space_scan(
+                &mut local,
+                &[],
+                &digest,
+                "to",
+                space_merge::now_ms(),
+                Some(&remote),
+                Some(stamp + 1),
+            )
+            .unwrap();
+        assert!(local.doc["account"][&gid].del);
+        assert!(local.doc["account_alias"][&aliases[0]].del);
+        assert!(local
+            .doc
+            .get("account")
+            .unwrap()
+            .iter()
+            .any(|(g, r)| g != &gid && !r.del));
+    }
+
+    /// An account kind that isn't a string is one this build can't read
+    /// either: left in the space, not taken as text.
+    #[test]
+    fn an_account_kind_that_is_not_a_string_is_left_in_the_space() {
+        use crate::space_merge;
+        let digest = |g: &str, v: &str| format!("{g}:{v}");
+        let now = space_merge::now_ms();
+        let mut mac = Store::open_in_memory().unwrap();
+        mac.add_account(&imap_account("Home", "teo@posta.it", "#E0782F"))
+            .unwrap();
+        let mut a = mac.space_local().unwrap();
+        mac.space_scan(&mut a, &[], &digest, "from", now, None, None)
+            .unwrap();
+        let gid = space_merge::account_id("teo@posta.it");
+        a.doc
+            .get_mut("account")
+            .unwrap()
+            .get_mut(&gid)
+            .unwrap()
+            .v
+            .insert("kind".into(), 7.into());
+        let mut phone = Store::open_in_memory().unwrap();
+        let mut b = phone.space_local().unwrap();
+        b.observe(&a.doc);
+        let mut merged = b.doc.clone();
+        let won = space_merge::merge(&mut merged, &a.doc);
+        phone
+            .space_apply(&mut b, &merged, &won, None, &digest)
+            .unwrap();
+        b.doc = merged;
+        b.started = true;
+        let n: u32 = phone
+            .conn
+            .query_row("SELECT COUNT(*) FROM account", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+        assert!(!phone
+            .space_scan(&mut b, &[], &digest, "to", now, None, None)
+            .unwrap());
+        assert_eq!(b.doc["account"][&gid].v["kind"], 7);
     }
 
     #[test]

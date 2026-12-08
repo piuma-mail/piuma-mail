@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{from_json, refile_inbox, to_json, Result, Store, StoreError};
 use crate::space_merge::{self, Key, Local, Row, Tables, SECRETS, SYNCED};
-use crate::AccountId;
+use crate::{AccountId, AccountKind};
 
 /// Where the space's bookkeeping is kept, in `space_state`.
 const STATE: &str = "local";
@@ -63,6 +63,105 @@ pub struct Applied {
 
 /// The local rowid of each synced row here, by "table/gid".
 pub(crate) type Index = HashMap<String, i64>;
+
+/// An account row of a kind this build can't read (a newer build's, as
+/// "pop3"; design/proposals/pop3-accounts.md § 5): it stays in the space
+/// as it is. A kind that isn't a string is one too.
+fn unknown_kind(row: &Row) -> bool {
+    !row.v
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(AccountKind::is_known)
+}
+
+/// The global ids of the live accounts in `tables` this build can't read.
+fn unreadable(tables: &Tables) -> BTreeSet<String> {
+    tables
+        .get("account")
+        .into_iter()
+        .flatten()
+        .filter(|(_, r)| !r.del && unknown_kind(r))
+        .map(|(g, _)| g.clone())
+        .collect()
+}
+
+/// What belongs to the accounts in `unreadable` ("table/gid"): the
+/// account and its password, and every row that points at them, directly
+/// or through another such row (a group through its signature, a calendar
+/// through its source), in any of `versions` (the space's, another
+/// device's, this one's). This build can't tell which of those rows are
+/// still that account's, so it leaves them all as the space has them:
+/// never written from here, removed from the space, or taken in. Their
+/// edits here wait for an update.
+fn shadowed(unreadable: &BTreeSet<String>, versions: &[&Tables]) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = unreadable
+        .iter()
+        .flat_map(|g| [Local::key("account", g), Local::key(SECRETS, g)])
+        .collect();
+    if unreadable.is_empty() {
+        return out;
+    }
+    // Each table after the ones it points at: one pass takes every chain.
+    for spec in SYNCED {
+        for tables in versions {
+            for (gid, row) in tables.get(spec.table).into_iter().flatten() {
+                if row.del {
+                    continue;
+                }
+                let depends = if spec.table == "setting" {
+                    let key = row.v.get("key").and_then(Value::as_str).unwrap_or_default();
+                    space_merge::setting_in(key, |g| (!unreadable.contains(g)).then_some(0))
+                        .is_none()
+                        && space_merge::setting_in(key, |_| Some(0)).is_some()
+                } else {
+                    spec.refs.iter().any(|(col, target)| {
+                        row.v
+                            .get(*col)
+                            .and_then(Value::as_str)
+                            .is_some_and(|g| out.contains(&Local::key(target, g)))
+                    })
+                };
+                if depends {
+                    out.insert(Local::key(spec.table, gid));
+                    // A connected calendar's password goes with its source,
+                    // wherever it is (or isn't) yet.
+                    if spec.table == "calendar_source" {
+                        out.insert(Local::key(SECRETS, gid));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `row` of `table`, as the space has it, waits for a row it points
+/// at: live in `doc` but not in this device's tables (`here`), as an
+/// account of a kind this build can't read and what points at it. The
+/// version here is then behind the space's, not edited.
+fn waits(doc: &Tables, here: &BTreeSet<String>, table: &str, row: &Row) -> bool {
+    let missing = |target: &str, g: &str| {
+        !here.contains(&Local::key(target, g))
+            && doc
+                .get(target)
+                .and_then(|t| t.get(g))
+                .is_some_and(|r| !r.del)
+    };
+    if table == "setting" {
+        let key = row.v.get("key").and_then(Value::as_str).unwrap_or_default();
+        return space_merge::setting_in(key, |g| (!missing("account", g)).then_some(0)).is_none()
+            && space_merge::setting_in(key, |_| Some(0)).is_some();
+    }
+    let Some(spec) = SYNCED.iter().find(|s| s.table == table) else {
+        return false;
+    };
+    spec.refs.iter().any(|(col, target)| {
+        row.v
+            .get(*col)
+            .and_then(Value::as_str)
+            .is_some_and(|g| missing(target, g))
+    })
+}
 
 fn columns(conn: &rusqlite::Connection, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
@@ -311,6 +410,39 @@ impl Store {
     ) -> Result<bool> {
         let adopt = remote.filter(|_| !local.started);
         let (rows, _) = self.space_rows(secrets, !local.started)?;
+        // Accounts the space has as a kind this build can't read, as last
+        // merged or as the space has them now (a newer build may have just
+        // changed one, or this device is joining): an account here with the
+        // same address (another kind before a newer build changed it) is
+        // neither written over them nor removed from the space when it goes
+        // here; it is as if not here. So is all that belongs to them, its
+        // password and the rows that point at it, whatever this device
+        // holds or does to its own. The space's version counts only where it
+        // wins over the one this device last merged (or stamped since): a
+        // change made here later (the account added, edited or removed and
+        // added again, offline) is this device's, and wins at the merge.
+        let mut unreadable = unreadable(&local.doc);
+        if let Some(r) = remote {
+            let known = local.doc.get("account");
+            unreadable.extend(
+                r.get("account")
+                    .into_iter()
+                    .flatten()
+                    .filter(|(g, row)| {
+                        !row.del
+                            && unknown_kind(row)
+                            && (!local.started
+                                || known.and_then(|t| t.get(*g)).is_none_or(|p| row.beats(p)))
+                    })
+                    .map(|(g, _)| g.clone()),
+            );
+        }
+        let shadow = {
+            let mut versions = vec![&local.doc, &rows];
+            versions.extend(remote);
+            shadowed(&unreadable, &versions)
+        };
+        local.here.retain(|k| !shadow.contains(k));
         // Accounts whose removal waits (for the person, or to be carried
         // out), with their password and rows: neither stamped nor removed.
         let held: BTreeSet<String> = local
@@ -347,16 +479,43 @@ impl Store {
         }
         let mut changed = false;
         let mut present = BTreeSet::new();
-        for (table, table_rows) in &rows {
+        // Each table after the ones it points at, so what a row waits for
+        // is settled first.
+        let order = SYNCED.iter().map(|s| s.table).chain([SECRETS]);
+        for (table, table_rows) in order.filter_map(|t| rows.get_key_value(t)) {
             for (gid, row) in table_rows {
                 let key = Local::key(table, gid);
                 present.insert(key.clone());
+                if shadow.contains(&key) {
+                    if table == "account" {
+                        local.removing.remove(gid);
+                        local.confirmed.remove(gid);
+                        local.held.remove(gid);
+                    }
+                    continue;
+                }
                 if held.contains(&key) {
                     continue;
                 }
                 let doc = local.doc.entry(table.clone()).or_default();
                 let prev = doc.get(gid).cloned();
                 if table == SECRETS {
+                    // Its account (or connected calendar) not here as the
+                    // space has it (it waits, or belonged to an account of a
+                    // kind this build couldn't read before an update), or
+                    // the space's password not put in here yet: the one here
+                    // is behind, not changed, and the space's goes in at the
+                    // merge.
+                    let owner = match row.v.get("for").and_then(Value::as_str) {
+                        Some("calendar") => Local::key("calendar_source", gid),
+                        _ => Local::key("account", gid),
+                    };
+                    let live = prev.as_ref().is_some_and(|p| !p.del);
+                    if local.started
+                        && (!local.here.contains(&owner) || (live && !local.here.contains(&key)))
+                    {
+                        continue;
+                    }
                     let value = row
                         .v
                         .get("value")
@@ -369,12 +528,12 @@ impl Store {
                             .map(str::to_owned)
                             .or_else(|| Some(digest(gid, p.v.get("value")?.as_str()?)))
                     });
-                    local.here.insert(key);
                     match (prev, known) {
                         (Some(mut p), Some(d)) if d == mine => {
                             // The same: the value is here to write.
                             p.v = row.v.clone();
                             doc.insert(gid.clone(), p);
+                            local.here.insert(key);
                         }
                         _ if !local.started
                             && adopt.is_some_and(|a| {
@@ -393,6 +552,7 @@ impl Store {
                                     v: row.v.clone(),
                                 },
                             );
+                            local.here.insert(key);
                             changed = true;
                         }
                     }
@@ -414,6 +574,16 @@ impl Store {
                             .insert(gid.clone(), Row::tombstone(p.s));
                         local.here.insert(key);
                     }
+                    // The space's version waits for a row it points at:
+                    // the one here is behind it, not edited, and is taken
+                    // again once it can be.
+                    Some(p) if !p.del && waits(&local.doc, &local.here, table, &p) => {
+                        local.here.remove(&key);
+                    }
+                    // Not put in here as the space has it (it waited, or
+                    // couldn't go in): the row here is behind, not edited,
+                    // and the space's version is put in again at the merge.
+                    Some(p) if !p.del && local.started && !local.here.contains(&key) => {}
                     Some(mut p) if !p.del => {
                         if local.here.contains(&key)
                             && new_cols.is_some_and(|c| c.iter().any(|c| p.v.contains_key(c)))
@@ -493,7 +663,38 @@ impl Store {
                 }
             }
         }
-        // Rows that were here and are gone: removed on this device.
+        // Away since before the horizon: rows not looked at above (waiting,
+        // or belonging to an account of a kind this build can't read) that
+        // the space no longer has were removed elsewhere too, with their old
+        // stamp: nothing written. Passwords go with their account, when the
+        // merged rows are compacted.
+        if let (Some(h), Some(r)) = (stale_before, remote) {
+            let last_merge = local.last_merge;
+            for (table, rows) in local.doc.iter_mut() {
+                if table == SECRETS {
+                    continue;
+                }
+                for (gid, p) in rows.iter_mut() {
+                    let key = Local::key(table, gid);
+                    // What belongs to an account of a kind this build
+                    // can't read is not looked at above, even when here.
+                    let skipped = !present.contains(&key) || shadow.contains(&key);
+                    if !p.del
+                        && skipped
+                        && !held.contains(&key)
+                        && p.s.t < h
+                        && p.s.t <= last_merge
+                        && r.get(table).and_then(|t| t.get(gid)).is_none()
+                    {
+                        *p = Row::tombstone(p.s.clone());
+                    }
+                }
+            }
+        }
+        // Rows that were here and are gone: removed on this device. (What
+        // belongs to an account this build can't read is no longer marked
+        // here: it is never removed from the space from here.)
+        let mut removed = BTreeSet::new();
         let gone: Vec<String> = local
             .here
             .iter()
@@ -528,23 +729,23 @@ impl Store {
                     .entry(table.to_owned())
                     .or_default()
                     .insert(gid.to_owned(), Row::tombstone(s));
+                // Only these take their password along (see below).
+                if matches!(table, "account" | "calendar_source") {
+                    removed.insert(gid.to_owned());
+                }
                 changed = true;
             }
         }
-        // An account removed here takes its passwords along.
+        // An account (or connected calendar) removed here takes its
+        // password along. Only those: a password whose account went
+        // elsewhere goes when the merged rows are compacted, never with a
+        // new stamp from here that could win over one written again since.
         let dead: Vec<String> = local
             .doc
             .get(SECRETS)
             .into_iter()
             .flatten()
-            .filter(|(gid, r)| {
-                !r.del
-                    && local
-                        .doc
-                        .iter()
-                        .filter(|(t, _)| t.as_str() != SECRETS)
-                        .any(|(_, rows)| rows.get(*gid).is_some_and(|o| o.del))
-            })
+            .filter(|(gid, r)| !r.del && removed.contains(*gid))
             .map(|(gid, _)| gid.clone())
             .collect();
         for gid in dead {
@@ -594,6 +795,27 @@ impl Store {
         digest: &dyn Fn(&str, &str) -> String,
     ) -> Result<Applied> {
         let (_, mut index) = self.space_rows(&[], false)?;
+        // What belongs to an account of a kind this build can't read (one
+        // here with the same address too, changed on a newer build): as if
+        // not here, neither taken in nor removed, nor marked here, so it is
+        // never written from here either (see [Store::space_scan]). A removal
+        // waiting for it is called off, as for any account written again.
+        let unreadable = unreadable(merged);
+        // By the merged rows only: a row this device still has pointing at
+        // that account, that a newer build since pointed elsewhere or
+        // removed, is taken in (or removed) like any other. (space_scan
+        // also looks at the rows here, so what only they point there is
+        // never written from here.)
+        let shadow = shadowed(&unreadable, &[merged]);
+        for key in &shadow {
+            index.remove(key);
+            local.here.remove(key);
+        }
+        for gid in &unreadable {
+            local.removing.remove(gid);
+            local.confirmed.remove(gid);
+            local.held.remove(gid);
+        }
         let mut out = Applied::default();
         let tx = self.conn.transaction()?;
         let mut settings = false;
@@ -713,7 +935,10 @@ impl Store {
                 let wanted = won.contains(&(spec.table.to_owned(), gid.clone()))
                     || !local.here.contains(&key)
                     || local.catchup.contains(&key);
-                if !wanted {
+                // Of an account of a kind a newer build added: not taken,
+                // and not marked here, so it stays in the space as it is and
+                // is looked at again each round (an update takes it).
+                if !wanted || shadow.contains(&key) {
                     continue;
                 }
                 if spec.table == "account" {
@@ -734,9 +959,18 @@ impl Store {
                             None => values.push((c.clone(), rusqlite::types::Value::Null)),
                             Some(g) => match index.get(&Local::key(target, g)) {
                                 Some(&id) => values.push((c.clone(), id.into())),
-                                // Gone, or not here yet: an optional link
-                                // is left empty, a required one waits.
-                                None if !required.contains(c) => {
+                                // Gone: an optional link is left empty.
+                                // Not here yet (live in the space, as an
+                                // account of a kind this build can't read),
+                                // a required link, or a rule's account
+                                // (empty would be every account): it waits.
+                                None if !required.contains(c)
+                                    && !(spec.table == "rule" && c == "account")
+                                    && !merged
+                                        .get(*target)
+                                        .and_then(|t| t.get(g))
+                                        .is_some_and(|r| !r.del) =>
+                                {
                                     values.push((c.clone(), rusqlite::types::Value::Null))
                                 }
                                 None => {
@@ -763,7 +997,15 @@ impl Store {
                     }
                     values.push((c.clone(), from_json(v)));
                 }
-                if !ok || values.is_empty() {
+                if !ok {
+                    // Taken again at a later round, not left behind; what
+                    // points at it waits with it (it isn't here as the
+                    // space has it).
+                    local.here.remove(&key);
+                    index.remove(&key);
+                    continue;
+                }
+                if values.is_empty() {
                     continue;
                 }
                 let names: Vec<&str> = values.iter().map(|(c, _)| c.as_str()).collect();
@@ -854,6 +1096,7 @@ impl Store {
         for (gid, row) in merged.get(SECRETS).into_iter().flatten() {
             let key = Local::key(SECRETS, gid);
             if row.del
+                || shadow.contains(&key)
                 || !(won.contains(&(SECRETS.to_owned(), gid.clone())) || !local.here.contains(&key))
             {
                 continue;

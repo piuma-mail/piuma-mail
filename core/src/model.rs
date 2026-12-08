@@ -59,6 +59,15 @@ pub enum AccountKind {
 }
 
 impl AccountKind {
+    /// The `account.kind` tags this build can read. A newer build may sync
+    /// an account of another kind ("pop3"): this one leaves it alone.
+    pub const KNOWN: &'static [&'static str] = &["imap", "jmap"];
+
+    /// Whether this build can read an account of `tag`.
+    pub fn is_known(tag: &str) -> bool {
+        Self::KNOWN.contains(&tag)
+    }
+
     fn tag(&self) -> &'static str {
         match self {
             AccountKind::Imap { .. } => "imap",

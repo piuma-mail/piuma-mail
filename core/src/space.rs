@@ -158,6 +158,11 @@ pub struct Device {
     /// ([crate::space_log]), is signed with it.
     #[serde(default, with = "b64")]
     pub sign: Vec<u8>,
+    /// The highest synced schema ([space_merge::SCHEMA]) the device
+    /// understands; 0 from builds before it was written. It only rises:
+    /// merged as a maximum, so an older copy of the list never lowers it.
+    #[serde(default)]
+    pub schema: u32,
 }
 
 /// A device's signing key, made from its secret: nothing more to keep.
@@ -299,6 +304,7 @@ impl Content {
                 d.kind.clone_from(&device.kind);
                 d.public.clone_from(&device.public);
                 d.last_seen = now;
+                d.schema = d.schema.max(device.schema);
             }
             None => self.devices.push(Device {
                 last_seen: now,
@@ -1124,6 +1130,7 @@ mod tests {
                 last_seen: 0,
                 public: public_key(&secret),
                 sign: sign_public(&secret),
+                schema: space_merge::SCHEMA,
             },
             secret,
         )
@@ -1257,6 +1264,36 @@ mod tests {
             tables,
             ..Default::default()
         }
+    }
+
+    /// `schema` travels with the device; a list written before it existed
+    /// reads as 0; marking a device seen never lowers it
+    /// (design/proposals/pop3-accounts.md § 5).
+    #[test]
+    fn a_device_says_which_schema_it_understands() {
+        let (mut mac, _) = device("mac", "MacBook");
+        mac.schema = 2;
+        let json = serde_json::to_value(&mac).unwrap();
+        assert_eq!(json["schema"], 2);
+        assert_eq!(serde_json::from_value::<Device>(json.clone()).unwrap(), mac);
+
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("schema");
+        assert_eq!(serde_json::from_value::<Device>(old).unwrap().schema, 0);
+
+        let mut content = Content::default();
+        content.touch(&mac, 10);
+        content.touch(
+            &Device {
+                schema: 1,
+                ..mac.clone()
+            },
+            20,
+        );
+        assert_eq!(content.devices[0].schema, 2);
+        assert_eq!(content.devices[0].last_seen, 20);
+        content.touch(&Device { schema: 3, ..mac }, 30);
+        assert_eq!(content.devices[0].schema, 3);
     }
 
     #[test]
