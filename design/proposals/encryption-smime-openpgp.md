@@ -59,7 +59,7 @@ What adding `pgp` does to `cargo deny` (all handled in PR 1, which is the first 
 
 | Need | Recommended | Notes |
 | --- | --- | --- |
-| Parse and build CMS (SignedData, EnvelopedData, AuthEnvelopedData) | RustCrypto **`cms`** + `der` + `x509-cert` + `spki` (Apache-2.0 OR MIT) | Has builders for SignedData and EnvelopedData. Alternative: grow today's hand-written `core/src/smime.rs` (DER-only, PEC receipts). Recommendation: move `smime.rs` onto `cms` in PR 1 and keep its tests, so there is one CMS parser. **BER**: `der` (and so `cms` and `pkcs12`) rejects indefinite lengths and constructed OCTET STRINGs, which Outlook, Apple Mail, many gateways and old `.p12` files write. PR 1 adds a small, bounded **BER-to-DER normalizer** (`core/src/ber.rs`: depth 32, output never larger than the input plus a fixed margin, total size under the message cap, fuzzed) that runs before `cms`/`pkcs12`. A signature over BER content is verified over the bytes as sent (eContent is hashed as its octets, not re-encoded). |
+| Parse and build CMS (SignedData, EnvelopedData, AuthEnvelopedData) | RustCrypto **`cms`** + `der` + `x509-cert` + `spki` (Apache-2.0 OR MIT) | Has builders for SignedData and EnvelopedData. Alternative: grow today's hand-written `core/src/smime.rs` (DER-only, PEC receipts). Recommendation: move `smime.rs` onto `cms` in PR 1 and keep its tests, so there is one CMS parser. **BER**: `der` (and so `cms` and `pkcs12`) rejects indefinite lengths and constructed OCTET STRINGs, which Outlook, Apple Mail, many gateways and old `.p12` files write. PR 1 adds a small, bounded **BER-to-DER normalizer** (`core/src/ber.rs`: depth 32, output never larger than the input plus a fixed margin, total size under the message cap, fuzzed) that runs before `cms`/`pkcs12`. It normalizes only the outer CMS and PFX layers (ContentInfo, SignedData, EnvelopedData, the PFX bags and their OCTET STRING wrappers); embedded definite-length elements (each `Certificate`, CRL and `signedAttrs`) are copied byte for byte, never re-encoded, since re-encoding would break their CA signatures. A signature over BER content is verified over the bytes as sent (eContent is hashed as its octets, not re-encoded). |
 | Signature and key arithmetic | **aws-lc-rs** (already shipped) | RSA PKCS #1 v1.5 and PSS, ECDSA P-256/P-384, RSA-OAEP decryption, ECDH. RSA PKCS #1 v1.5 *decryption* (still what most S/MIME mail uses for key transport) must be confirmed in the aws-lc-rs API during the spike; never via the `rsa` crate (Marvin). |
 | Content encryption | `aes` + `cbc` (read: AES-CBC, legacy 3DES read-only), `aes-gcm` (AuthEnvelopedData, RFC 5083/5084) | Write AES-256-GCM AuthEnvelopedData when every recipient's certificate advertises it (S/MIME Capabilities), else AES-256-CBC (RFC 8551 still requires CBC support). |
 | Certificate chains | `rustls-webpki` (already shipped, 0.103) with the `emailProtection` EKU, plus our own checks | If webpki's custom-EKU path doesn't fit, `smime.rs` (which today walks PEC chains) grows the missing checks. Either way the chain check covers what `smime.rs` lacks today: EKU on intermediates (if present, it must allow `emailProtection` or `anyExtendedKeyUsage`), NameConstraints (rfc822Name and directoryName), pathLenConstraint and basicConstraints. Leaf rules: a signing certificate needs KeyUsage `digitalSignature` or `contentCommitment` (when KeyUsage is present); an encryption certificate needs `keyEncipherment` (RSA) or `keyAgreement` (ECDH). The address is matched against rfc822Name SANs; the Subject DN `emailAddress` counts only when the certificate has no SAN at all (RFC 8550). |
@@ -84,29 +84,80 @@ license in the allow list (bzip2 is left out, above).
 
 Engine details:
 
-- **Detection at sync.** Today sync parses every body (`parse_body` in `imap.rs` and `jmap.rs`) and
-  `set_full_body` writes it to `message_body` (indexed by the FTS5 trigger), `inline_image`, the
-  preview, `message_asks` and `found_dates`. Before `set_full_body`, the engine looks at the root:
-  - an **encrypted** root (`application/pkcs7-mime` enveloped/authEnveloped, `multipart/encrypted`
-    with `application/pgp-encrypted`, or an inline `BEGIN PGP MESSAGE` body) stores no body at all:
-    preview "Encrypted message", no `message_body` row, no inline images, no asks or dates, no
-    attachment rows for parts inside or beside the ciphertext; only a `crypto_result` row
-    (`encrypted = 'pending'`) for the list's lock icon (E9). Unprotected parts beside it are never
-    indexed either, since they are the attacker's channel;
-  - a **signed** root (`multipart/signed`, opaque `signed-data`) is indexed as today (it is plain
+- **What sync writes today, and when.** Sync writes a message in steps, and the body comes last:
+  1. the summary (`fetch_heads` in `imap.rs`, `SUMMARY_PROPERTIES` in `jmap.rs`) writes the
+     `message` row with its preview (IMAP: from the text fetched with the headers, or from
+     `html_previews` through BODYSTRUCTURE; JMAP: the server's `preview`). The preview is indexed
+     (FTS), and each new message goes to `report.arrived`, which feeds notifications;
+  2. step 7 (`files_unchecked`, then `set_listed_files`) writes `attachment` rows from
+     BODYSTRUCTURE;
+  3. only then do some bodies come whole: `fetch_bodies` takes the 30 newest Inbox messages up to
+     512 KiB, newsletters and Vault candidates, and calls `set_full_body`, which writes
+     `message_body` (FTS), `inline_image`, `message_asks`, the preview and `sender_check`. Other
+     mail reaches `set_full_body` only when opened (`full_body` in `imap.rs`, `jmap.rs` and the
+     engine).
+
+  So detection can't wait for the body. It happens at summary time, from the root's
+  Content-Type:
+  - **Where.** IMAP: `Content-Type` is added to the header fields `fetch_heads` asks for, and
+    `html_previews`' BODYSTRUCTURE confirms it. JMAP: `bodyStructure` and `header:Content-Type` are
+    added to `SUMMARY_PROPERTIES`.
+  - **An encrypted root** (`application/pkcs7-mime` enveloped/authEnveloped, `multipart/encrypted`
+    with `application/pgp-encrypted`), in the same transaction as the summary: the preview is
+    forced to "Encrypted message" (the server's preview is dropped and `html_previews` skips the
+    message), a `crypto_result` row is written with `encrypted = 'pending'` for the list's lock
+    icon (E9), and the arrival handed to notifications carries the forced preview. Step 7 skips it:
+    no `attachment` rows for parts inside or beside the ciphertext (`smime.p7m`, `encrypted.asc`,
+    unprotected siblings, which are the attacker's channel).
+  - **Inline PGP** (`BEGIN PGP MESSAGE` in a `text/plain` body) can't be seen in the outline. Its
+    server preview is armor, not plaintext, so nothing leaks before the body comes; the guard in
+    `set_full_body` below recognises it the first time the body is fetched and switches the message
+    to the same state (preview, `crypto_result`, no body row, attachments removed).
+  - **Body queries skip encrypted mail.** `inbox_without_body`, `newsletters_without_body`,
+    `vault_unchecked`, `files_unchecked` and `previews_to_mend` pick messages that have no
+    `message_body` row, so without a change they would fetch an encrypted message again every
+    round. Each gains "and no `crypto_result` row with `encrypted` set". Filling `message_raw` has
+    its own bounded query (newest first, at most 20 messages and 32 MiB per round, the 16 MiB
+    per-message cap of "Raw bytes" below).
+  - **The outer sender check still runs.** `sender_check` (`dmarc_failed`, `dmarc_pass`, …) and
+    `message_body.verified` are written today only inside `set_full_body`; the DKIM/DMARC warnings
+    (section 4) and Autocrypt's DMARC gate (section 5) need them. For encrypted mail a separate
+    store call runs the same `sender_auth::checked` and `verified` on the outer message, when its
+    raw bytes are fetched (for `message_raw` or on open), and writes `sender_check` only: no
+    `message_body`, `inline_image`, `message_asks` or preview. The reader takes `verified` from the
+    same check, in memory.
+  - **Guards on every body path.** `set_full_body` refuses a body whose root is encrypted (or
+    inline PGP), writing only the outer check and the state above, so a missed caller can't store
+    it. Above it, `full_body` in `imap.rs`, `jmap.rs` and the engine (`engine.rs`) return the
+    encrypted marker instead of a parsed body, and each engine entry point routes or refuses:
+    `message_readable` takes the memory-only path (section 6); `message_body` returns an error;
+    `answer_invite` refuses (no invite card or answer for encrypted mail in PR 2); `attachment_thumb`
+    makes no thumbnail; `save_attachment` decrypts in memory and hands the bytes to the save flow;
+    `message_original` refuses (section 6).
+  - **Dates and invites.** `found_dates` are not written at sync: `message_readable` computes them
+    in memory (`calendars::found_dates`) and saves one only when the person taps it
+    (`add_found_date`). For encrypted mail the reader offers neither found dates nor an invite card
+    in PR 2 (see the questions at the end).
+  - **A signed root** (`multipart/signed`, opaque `signed-data`) is indexed as today (it is plain
     text), and verified when opened.
 - **Raw bytes.** The engine does **not** keep raw MIME today: `.eml` export, View source and Forward as
   attachment fetch it again from the server (`raw_message` in `app/rust/src/api/reply.rs`). Signed and
   encrypted mail needs the exact bytes, so PR 1 adds a **raw cache for crypto mail only**:
-  `message_raw (account, mailbox, uid, raw BLOB)`, foreign key to `message` with `ON DELETE CASCADE`,
-  filled at sync for messages detected above (each up to 16 MiB; larger ones are fetched again when
-  opened, like `.eml` export) and capped at 512 MiB per device, oldest-opened first out. It holds
+  `message_raw (account, mailbox, uid, raw BLOB, size INTEGER NOT NULL, last_opened INTEGER NOT
+  NULL)`, foreign key to `message` with `ON DELETE CASCADE`, filled at sync for messages detected
+  above by the bounded query above (each up to 16 MiB; larger ones are fetched again when opened,
+  like `.eml` export) and capped at 512 MiB per device, lowest `last_opened` first out
+  (`last_opened` starts at the time the row is written and is updated on each open). It holds
   ciphertext or signed plain text, never decrypted text, so it doesn't conflict with E9. Opening a
   crypto message offline without a cached copy says "Not downloaded yet" as for any body.
 - **Byte ranges.** Verification hashes the signed part exactly as sent (CRLF, transfer encoding),
   never a re-serialised copy: the range comes from the raw bytes, by boundary, with the rule
   `pec.rs` already uses in `detached()` (the CRLF before the closing boundary belongs to the
-  boundary, RFC 1847/2046), generalised and shared. `mail-parser`'s offsets are only a cross-check.
+  boundary, RFC 1847/2046), generalised and shared. The shared version is stricter than today's:
+  the search starts after the root's headers (the first empty line), never inside them, and a line
+  counts as a delimiter only if `--boundary` is followed by optional spaces or tabs and the end of
+  the line, or by `--` for the closing one (RFC 2046 5.1.1); `--boundaryX` is body text. PEC keeps
+  using it, with its tests. `mail-parser`'s offsets are only a cross-check.
 - **Nesting.** Decrypt, then parse the inner MIME again with the same limits as any mail
   (`guard.rs`): at most 3 cryptographic layers, a dedicated cap `DECRYPTED_MAX = 64 MiB` for
   decrypted content (`guard::MESSAGE_MAX` is 160 MiB and `eml::EML_MAX` 50 MiB; neither fits), and no
@@ -136,6 +187,13 @@ Engine details:
   headers still drive threading until the message is opened (so the list never needs the
   plaintext, E9). Signed-only mail gets `hp="clear"` inner headers so tampering with the outer
   Subject is detected (shown as E1 state 3 for the subject).
+- **Replies use the protected headers.** Today `message_envelope` (`app/rust/src/api/reply.rs`)
+  builds reply targets from the outer headers kept in the database, which the server can change: a
+  tampered outer `Reply-To` or `Cc` would send the decrypted reply somewhere else. When replying to
+  or forwarding an open encrypted message, or a signed one with valid `hp="clear"` inner headers,
+  compose takes Subject, From, Reply-To, To and Cc from the inner headers of the memory-only path,
+  never written to the database (`set_envelope` is not called for it). Where outer and inner differ,
+  the inner ones are used, as the reader shows.
 - **Sent copy and drafts.** Encrypted to the recipients and to the sender's own key, so Sent and
   Drafts on the server stay readable on every device that has the key.
 - **Nothing in plain text on the device while it waits.** Today `queue_draft`
@@ -155,7 +213,13 @@ Engine details:
     with the same `batch`; Undo, Cancel, Send later, retries and the companion handoff act on the
     batch as a whole (all or none);
   - a `file_in_sent` flag per row: only the To/Cc copy is filed in Sent. On JMAP, Bcc copies are
-    submitted with `onSuccessDestroyEmail`, so they don't stay in Sent. Gmail's SMTP files every
+    submitted with `onSuccessDestroyEmail`, so they don't stay in Sent. That breaks today's check
+    after a lost response: `was_sent` (`remote.rs`) asks `sent_state`, which looks for the
+    Message-ID in Drafts and Sent and maps "found nothing" to "not sent", so a destroyed Bcc copy
+    would go out twice. So for these rows the outbox stores the imported email's `emailId` before
+    `EmailSubmission/set`, and `was_sent` answers: a submission found for it → sent; the draft
+    still there and not submitted → not sent; the draft gone → uncertain (`None`, the row stays
+    `unknown` as for SMTP), never "not sent". Gmail's SMTP files every
     message it sends by itself; Piuma can't prevent that, so on Gmail each Bcc copy also appears in
     Sent (each one readable, being encrypted to the sender too); written in the E4 help text, not
     hidden;
@@ -192,17 +256,26 @@ exceeds.
 - **Sealed blob format:** `version (1) || flags (1) || argon2 m, t, p (12) || salt (16) || nonce (24)
   || ciphertext`. The sealing key is HKDF-SHA256 over the wrapping key alone, or over the wrapping key
   and the Argon2id key when the key has a passphrase (so neither alone opens it). The associated data
-  binds `version, account, kind, fingerprint, passphrase flag`, so a blob can't be moved to another
-  row or have its passphrase flag cleared.
+  is the whole unencrypted header before the nonce (version, flags with the passphrase flag, Argon2
+  parameters, salt) plus `account, kind, fingerprint`, so a blob can't be moved to another row and
+  no header field (passphrase flag, weaker Argon2 parameters, another salt) can be changed.
 - Optional passphrase per key (E7): Argon2id with at least the app lock's parameters and the same
   bounds check on read (`core/src/app_lock.rs`: minimum 19 MiB, 2 passes, 1 lane; refuses absurd
   values). Unlocked keys stay in memory (`zeroize` on drop) until the app quits, the app lock locks,
   or the key is removed, revoked or its passphrase changed, which all wipe it.
 - **Removal leaves nothing behind.** The database runs in WAL mode (`store.rs`), so a deleted row
   survives in `-wal`, free pages and `piuma.db.before-update` (the copy made before an update,
-  `engine.rs`). The keys migration turns on `PRAGMA secure_delete = ON`; removing a key overwrites
-  `sealed` with a `zeroblob` of the same length, deletes the row, then runs
-  `wal_checkpoint(TRUNCATE)`. `piuma.db.before-update` (kept for a failed update) can still hold a
+  `engine.rs`). `PRAGMA secure_delete = ON` is per connection and not saved in the file, so it is set
+  in `Store::init` on every open, next to `foreign_keys`, for the store and every reader. Removing a
+  key overwrites `sealed` with a `zeroblob` of the same length, deletes the row, then runs
+  `wal_checkpoint(TRUNCATE)` and reads its result: while a `reader()` or `bulk_reader()` holds a
+  snapshot it returns busy without truncating (today's `Store::checkpoint` ignores that). On busy, a
+  pending checkpoint is kept and retried when the readers are idle and on close, until it reports
+  done. **Undo of a removal (E8):** the unlocked key is wiped from memory at once and the key is
+  unusable from the tap; the row gets `removing` set, and the overwrite, delete and checkpoint run
+  when the 10-second Undo expires, or at once on app lock or exit. A start that finds a row with
+  `removing` set (the app was killed in the window) finishes the removal before anything else.
+  `piuma.db.before-update` (kept for a failed update) can still hold a
   removed key's sealed row until the next update replaces the copy; it stays sealed under `keys-wrap`,
   an accepted residual risk (section 8). "Remove Piuma's data" deletes the copy and the wrapping
   key together.
@@ -225,8 +298,12 @@ CREATE TABLE crypto_secret_key (
   passphrase INTEGER NOT NULL DEFAULT 0,
   sealed BLOB NOT NULL,            -- versioned header + XChaCha20-Poly1305 (format above)
   backed_up INTEGER,               -- unix seconds of the last backup Piuma saved
+  removing INTEGER,                -- set while a removal waits for its Undo (section 3)
   UNIQUE (account, kind, fingerprint)
 );
+-- Which kind an account writes with when it has keys of both (E3 "the account's default kind").
+-- A synced account setting: 'openpgp' | 'smime', set to the kind of the account's first key.
+ALTER TABLE account ADD COLUMN crypto_default_kind TEXT;
 CREATE UNIQUE INDEX crypto_secret_key_default
   ON crypto_secret_key(account, kind) WHERE is_default = 1;
 
@@ -254,21 +331,31 @@ CREATE TABLE crypto_gossip_key (   -- keys learned from Autocrypt-Gossip, kept a
 
 CREATE TABLE crypto_result (       -- what was found when a message was first checked
   account INTEGER NOT NULL, mailbox TEXT NOT NULL, uid INTEGER NOT NULL,
-  signed TEXT, encrypted TEXT,     -- states of E1 and E2
-  signer TEXT, signer_fpr TEXT,
+  signed TEXT, encrypted TEXT,     -- states of E1 and E2 (the worst signer's state)
   checked_at INTEGER NOT NULL,     -- local time of the first check
   reference_at INTEGER NOT NULL,   -- time validity was judged at (section 4)
   PRIMARY KEY (account, mailbox, uid),
   FOREIGN KEY (account, mailbox, uid) REFERENCES message(account, mailbox, uid) ON DELETE CASCADE
 ) WITHOUT ROWID;
+
+CREATE TABLE crypto_result_signer ( -- every signer of a checked message, not only the first
+  account INTEGER NOT NULL, mailbox TEXT NOT NULL, uid INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL, address TEXT NOT NULL, state TEXT NOT NULL,
+  PRIMARY KEY (account, mailbox, uid, fingerprint),
+  FOREIGN KEY (account, mailbox, uid) REFERENCES crypto_result(account, mailbox, uid)
+    ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX crypto_result_signer_fpr ON crypto_result_signer(fingerprint);
 ```
 
 `crypto_result` holds no plaintext: only states and fingerprints (the list's lock icon, E9). Its
 `mailbox` is the folder name, like `message`, and it goes with the message (`clear_mailbox` after a
 UIDVALIDITY change relies on the cascade, so a reused UID never inherits an old pill). It is a cache,
 not a verdict: when a message is opened, its kept result is re-checked against the signer's current
-row in `crypto_peer_key` (revoked, forgotten, replaced, checked or trusted since), and any change of
-a peer key's state clears the results that name its fingerprint. A key revoked since shows E1 state 3
+row in `crypto_peer_key` for **each** signer in `crypto_result_signer` (revoked, forgotten,
+replaced, checked or trusted since), and any change of a peer key's state clears every result that
+has its fingerprint among the signers (by the index above), so a second signer's key change is not
+missed. A key revoked since shows E1 state 3
 ("the key was withdrawn"), as the approved E1 rules say.
 
 ## 4. Trust model
@@ -296,7 +383,17 @@ a peer key's state clears the results that name its fingerprint. A key revoked s
   an old folder) is judged at its arrival time, so "a key that expired after it signed still
   verifies (state 1)", as the approved E1 rules say, without trusting the signer's clock. A key not
   valid at the reference time gives E1 state 3 ("the key had expired when this email arrived");
-  no new state is added. Residual: a hostile mail server can backdate `INTERNALDATE`, which only
+  no new state is added. `received_at` is 0 when the server gave no arrival time (`imap.rs` and
+  `jmap.rs` default it), and 0 is ignored: the reference time is then `checked_at` alone.
+- **The signature's time against the key.** The signer's claimed time must also fall inside the
+  key's or certificate's validity (as `smime.rs` already does for PEC: valid now and at signing):
+  a `signingTime` or OpenPGP creation time before the key's creation or after its expiry or
+  revocation makes the signature invalid (E1 state 3), even when the key is valid at the reference
+  time.
+- **OpenPGP key structure.** A subkey counts only with a valid binding signature from the primary
+  key, and a signing subkey only with its back-signature (the primary key binding signature,
+  RFC 9580 5.2.1); a signature by a subkey without them is invalid (E1 state 3). The User ID that
+  names the address needs a valid self-signature. Residual: a hostile mail server can backdate `INTERNALDATE`, which only
   helps someone who also holds an expired key (section 8).
 - **Signer vs From.** Green only if the signing key or certificate names the `From` address, the
   message has a single `From` with a single address, and (with header protection) the signer matches
@@ -324,8 +421,13 @@ a peer key's state clears the results that name its fingerprint. A key revoked s
     key later seen directly (signed mail or the person's own `Autocrypt:` header), which always wins.
 - **Imported and looked-up keys** (files, WKD, keys.openpgp.org) are kept only if they contain a
   valid, non-revoked, non-expired key with an encryption-capable subkey and a self-signed User ID
-  whose address is the one asked for (or, for files, a listed address); anything else in the key
-  (other User IDs, photo IDs, third-party certifications) is dropped on import.
+  whose address is the one asked for (or, for files, a listed address).
+- **Stripping on every import path.** Whatever the source (keys riding in signed mail, `Autocrypt:`
+  and `Autocrypt-Gossip:` headers, files, WKD, keys.openpgp.org), one function keeps only the
+  primary key, its subkeys with valid binding signatures (and back-signatures for signing subkeys,
+  section 4), revocations, and the self-signed User ID for the address; other User IDs, photo IDs
+  and third-party certifications are dropped before the key is stored. The size caps of section 7
+  apply to the stripped key.
 - **Autocrypt Setup Message.** Read (import a key sent from another Autocrypt app, with its
   36-digit code). Our backups use the same format (E7), so they import in other apps.
 - **WKD** (`openpgpkey.<domain>` and direct method): only on tap by default (E5, decision 6), https
@@ -348,8 +450,9 @@ Chosen (decision 7, option A): **no decrypted text is ever written to the databa
   only), from `crypto_result`.
 - **Reading never writes.** Today `message_readable` (`app/rust/src/api/engine.rs`) loads the body
   with `full_body`, which on a miss fetches it and calls `set_full_body` (`message_body` and its FTS
-  trigger, `inline_image`, the preview, `message_asks`, `found_dates`); `attachment_thumb` keeps
-  thumbnails. For encrypted mail the engine takes a separate, **memory-only** path: raw ciphertext
+  trigger, `inline_image`, the preview, `message_asks`, `sender_check`); found dates are computed in
+  memory and saved only on tap; `attachment_thumb` keeps thumbnails. Section 2 lists the guards on
+  each of these entry points. For encrypted mail the engine takes a separate, **memory-only** path: raw ciphertext
   (from `message_raw` or fetched) → decrypt → parse → the reader's `Readable`, with no call to
   `set_full_body`, no thumbnail written, no `inline_image` row; `cid:` images are resolved only from
   the decrypted inner MIME tree, never from parts outside the protected root. Attachments are
@@ -371,7 +474,7 @@ Chosen (decision 7, option A): **no decrypted text is ever written to the databa
 - **Replies.** The quote in a reply comes only from the protected root as shown: unprotected sibling
   parts are never quoted, and a message refused for missing integrity (section 8) can't be replied
   to with a quote. Replying to S/MIME CBC mail that is not signed (no integrity) quotes as usual, as
-  in the approved E4; see the question in section 8 (reply oracle).
+  in the approved E4; the reply-oracle risk is accepted (section 8, decided on December 8).
 - Option B (a per-device switch that indexes decrypted text like any mail) is not chosen, and no PR
   builds it.
 
@@ -384,10 +487,14 @@ Chosen (decision 5, option A):
   `space_merge::SCHEMA`.
 - **Keeping the space small.** Space notes are capped at 16 MiB each and 64 MiB in all
   (`SPACE_NOTE_MAX`, `SPACE_NOTES_BUDGET` in `imap.rs` and `jmap.rs`), and keys come from mail anyone
-  can send. So: keys are stripped on import (section 5), a synced key is at most 64 KiB (larger ones
-  stay on the device that saw them), and only keys of people the person dealt with are synced
-  (`checked`, `trusted`, written to, or in the address book), at most 2,000 rows, least recently seen
-  first out. Gossip keys never sync.
+  can send, and a note grows by about 1.8x through JSON and base64. So: keys are stripped on import
+  (section 5); a synced key is at most 32 KiB after stripping (larger ones stay on the device that
+  saw them); only keys of people the person dealt with are synced (`checked`, `trusted`, written to,
+  or in the address book); and all synced `crypto_peer_key` rows together stay under **4 MiB** of
+  key bytes (about 7 MiB in the note, under the 16 MiB note cap with room for the other settings).
+  Over the budget, unchecked and untrusted rows leave the space first, least recently seen first;
+  `checked` and `trusted` rows are kept, and if they alone would pass it, the most recently seen
+  beyond it stay on their device only. Gossip keys never sync.
 - **A checked key is never overwritten by a merge.** If the space brings a different `current` key
   for an address this device has `checked` or `trusted`, it arrives as `offered` and shows E1 state 4
   on the next signed message, whichever device (the companion included) wrote it.
@@ -401,21 +508,34 @@ Chosen (decision 5, option A):
   run SPAKE2 on a code the person *types*, `core/src/space.rs`) and is not reused here, since E10
   shows the code on both screens. The transfer is a commit-then-reveal exchange (as in Bluetooth
   numeric comparison):
-  1. the receiving device R makes a fresh X25519 key pair and a 32-byte nonce, and posts a note with
-     `commit = SHA-256(pk_R || n_R)`;
+  1. the receiving device R picks a random 16-byte `transfer_id`, makes a fresh X25519 key pair and
+     a 32-byte nonce, and posts a note with `commit = SHA-256(pk_R || n_R)`;
   2. the sending device S answers with its fresh X25519 public key `pk_S` and nonce `n_S`;
   3. R then reveals `pk_R` and `n_R`; S checks them against `commit`;
-  4. both show `SAS = 6 digits of SHA-256("piuma key copy" || id_S || id_R || pk_S || pk_R || n_S ||
-     n_R || fingerprint of the key copied)`; the person confirms on both;
+  4. both show `SAS = 6 digits of SHA-256("piuma key copy" || transcript)`; the person confirms on
+     both;
   5. S seals the secret key (its sealed-blob plaintext, not the blob) with XChaCha20-Poly1305 under
-     HKDF of the X25519 shared secret and the transcript hash, posts it once; R imports it and deletes
-     every note of the exchange.
-  Every note is signed with the sending device's space signing key (`space::sign`) and checked
-  against the current membership (`space_trust`), so only linked devices can take part, and the
-  commitment leaves a hostile member a single one-in-a-million guess. Ephemeral keys and the shared
+     HKDF of the X25519 shared secret and the transcript hash, with associated data `transfer_id,
+     account, kind, fingerprint, transcript hash`, and posts it once; R imports it and deletes every
+     note of the exchange.
+
+  Rules for every step:
+  - each note carries `transfer_id`, `step`, `id_S`, `id_R`, the `fingerprint` of the key copied
+    and `at`, and is signed with the device's space signing key (`space::sign`) and checked against
+    the current membership (`space_trust`);
+  - the signer is fixed per step: `id_R` for steps 1 and 3, `id_S` for steps 2 and 5; a note signed
+    by anyone else, for another `transfer_id`, or out of order is ignored;
+  - the transcript is the list `transfer_id, id_S, id_R, account, kind, fingerprint, commit, pk_S,
+    n_S, pk_R, n_R`, each field length-prefixed (4 bytes, big-endian) before hashing, so no two
+    transcripts hash alike by moving bytes between fields;
+  - an all-zero (non-contributory) X25519 shared secret aborts the transfer.
+
+  So only linked devices can take part, and the commitment leaves a hostile member a single
+  one-in-a-million guess. Ephemeral keys and the shared
   secret are zeroized after use. The device names on both screens come from the local **device
   directory** (first-seen names, `docs/design/companion.md`), never from `Content.devices`, which any
-  member can rewrite. A device of kind `companion` is never offered as a target (decision 5: secret
+  member can rewrite. That directory is only planned (companion PR 0.5, not in `store.rs` yet): PR 8
+  depends on it and waits for it. A device of kind `companion` is never offered as a target (decision 5: secret
   keys stay on the person's devices; see the question at the end). The sender asks for device unlock
   first. A note older than 5 minutes is ignored and deleted.
 - `crypto_secret_key` rows can say which linked devices hold a key (fingerprint only, synced), so
@@ -481,7 +601,7 @@ To add to `docs/threat-model.md` in PR 1 (the first PR that moves a trust bounda
   `piuma.db.before-update` until the next update; a hostile mail server that backdates arrival
   times helps someone holding an expired key; on Gmail each Bcc copy also appears in Sent; replying
   with a quote to unsigned S/MIME CBC mail can return text an attacker altered (EFAIL reply oracle),
-  pending the maintainer's answer below.
+  accepted by the maintainer on December 8, 2026.
 
 ## 9. Tests
 
@@ -500,26 +620,49 @@ To add to `docs/threat-model.md` in PR 1 (the first PR that moves a trust bounda
   malformed PKCS #12, certificates with 10,000 SANs, signatures by `From`-mismatching keys, two
   `From` headers, inner/outer `From` mismatch, a valid and an invalid signer together, nested
   `multipart/signed` inside `multipart/mixed` and `message/rfc822`, a signature over ciphertext,
-  backdated `signingTime` with an expired key, Gossip for an address outside To/Cc, Autocrypt in
-  mail failing DMARC, a 1 MiB key with photo IDs.
+  backdated `signingTime` with an expired key, a `signingTime` after the key's expiry with a key
+  valid now, a message with `received_at = 0`, a subkey without a binding signature and a signing
+  subkey without a back-signature, Gossip for an address outside To/Cc, Autocrypt in mail failing
+  DMARC, a 1 MiB key with photo IDs (stripped on every import path), a `multipart/signed` whose root
+  headers contain a line `--boundary` and whose body has `--boundaryX` lines (the range must not
+  change), BER content holding a certificate (its bytes and CA signature unchanged after
+  normalizing).
 - **Fuzzing** (`cargo fuzz`, CI weekly): CMS parser, PGP packet parser, Autocrypt header parser.
 - **Trust state machine** unit tests: every transition of TOFU and S/MIME continuity, with time
   travel (expiry before/after signing).
 - **Storage:** sealed blobs round trip, wrong wrap key fails closed, a blob moved to another row or
-  with its passphrase flag cleared fails closed, Windows keychain entry stays under 2,560 bytes,
-  removal leaves no secret in the database file or its `-wal` (scan the bytes of both).
+  with any header field changed (passphrase flag, Argon2 parameters, salt) fails closed, Windows
+  keychain entry stays under 2,560 bytes, removal leaves no secret in the database file or its
+  `-wal` (scan the bytes of both). Two more cases: after closing and opening the database again
+  (`secure_delete` set by `Store::init`, not by the migration), and with a `bulk_reader()` snapshot
+  held during the removal (the checkpoint reports busy, stays pending, and the scan passes once the
+  reader is released). A removal killed during its Undo window is finished at the next start.
 - **No plaintext at rest:** after syncing, opening, replying to and queueing (Undo, Send later, Bcc)
   an encrypted message whose body holds a marker string, scan `piuma.db` and `-wal` for the marker:
   it must not appear (covers `message_body`/FTS, `inline_image`, thumbnails, `outbox`,
-  `outbox_file`, `outbox_image`, `draft_waiting`).
+  `outbox_file`, `outbox_image`, `draft_waiting`). The same with a server preview and an unprotected
+  sibling part that hold the marker (IMAP and JMAP test servers): the preview, `report.arrived` and
+  `attachment` never carry it.
+- **Sync of encrypted mail:** an encrypted message in the Inbox, in another folder and over 512 KiB
+  gets the forced preview, a `crypto_result` row and no `attachment` rows at summary time; two sync
+  rounds fetch its body at most once (the body queries skip it); `sender_check` is filled for it
+  without a `message_body` row, so a DMARC failure still warns and blocks its `Autocrypt:` header;
+  inline PGP is switched to the encrypted state when its body first comes.
 - **Background guards:** a test that `notify`, `watch::text`, `message_original`, the Vault scanner
   and sync's `set_full_body` never reach the decryptor (the decryptor panics in those test builds),
-  and that `message_original` and `watch::text` refuse encrypted mail.
+  and that `message_original`, `watch::text`, `message_body`, `answer_invite` and `attachment_thumb`
+  refuse encrypted mail, and `set_full_body` given an encrypted body writes no `message_body` row.
 - **Bcc and outbox:** a batch is undone, cancelled and handed over as a whole; only the To/Cc copy is
   filed; no copy carries `Bcc` or a Bcc recipient's key; redating leaves the signed part and inner
-  `Date` untouched.
-- **Key copy:** a wrong commitment, an unsigned or non-member note, a companion target and a
-  stale note are all refused; the SAS changes with each of its inputs.
+  `Date` untouched. JMAP with the response lost after `onSuccessDestroyEmail`: `was_sent` answers
+  uncertain, never "not sent", and the copy is not sent again. Replying to an encrypted message
+  whose outer `Reply-To` and `Cc` were changed goes to the inner ones.
+- **Key copy:** a wrong commitment, an unsigned or non-member note, a note signed by the wrong
+  device for its step, a note from another `transfer_id`, a companion target, an all-zero shared
+  secret and a stale note are all refused; the SAS changes with each of its inputs, and moving bytes
+  between two transcript fields changes it too.
+- **Space budget:** 5,000 large peer keys keep the synced rows under 4 MiB of key bytes and the note
+  under 16 MiB; checked and trusted keys stay.
 - **App:** golden screenshots of every E-board state, light and dark, phone and desktop
   (`app/test/goldens/`), widget tests for compose's Encrypt rules (mixed recipients, Bcc, reply).
 - **Manual interop matrix** before release: Thunderbird, Outlook, Apple Mail, Delta Chat,
@@ -532,23 +675,32 @@ Each PR ships phone and desktop together (project rule), with goldens.
 1. **Threat model + reading signatures.** `docs/threat-model.md` additions; BER normalizer and
    `cms`-based CMS parsing (PEC moves onto it); rPGP (`deny.toml`: RUSTSEC-2023-0071 with its reason,
    no bzip2, the curve25519 reason); email roots generator; `message_raw`; verify multipart/signed
-   and opaque signed; `crypto_peer_key` (from signed mail), `crypto_result`; E1 in the reader. E1
+   and opaque signed, with the stricter shared boundary rule; `crypto_peer_key` (from signed mail,
+   stripped), `crypto_result` and `crypto_result_signer`; E1 in the reader. E1
    actions that ship in PR 1: the pill and its details sheet, *Compare* (mark the fingerprint
    checked), *It's their new key*, and marking an S/MIME certificate trusted (2b). Anything that
    needs a later PR (*Look for a key*, QR) is not shown until that PR. No secret keys yet.
 2. **Secret keys and decryption.** Storage (`keys-wrap`, Android Keystore handoff, sealed blobs,
-   secure delete), import `.p12`/`.pfx` and OpenPGP secret keys, E6 card (read-only parts), detection
-   at sync, the memory-only reading path and the refusals of section 6, decrypt S/MIME and PGP/MIME,
-   EFAIL rules, E2, E9 list and notification behaviour.
-3. **Key management.** Make an OpenPGP key, backup/export, extend, revoke, remove (E6, E7, E8).
-4. **Writing: sign.** multipart/signed for both kinds, account default "Sign every email".
-5. **Writing: encrypt.** Compose rules (E3/E4: mixed recipients, Bcc copies as outbox batches,
-   replies, drafts and Sent encrypted to self, nothing in plain text in the outbox), header
-   protection RFC 9788, redating rule.
+   `secure_delete` in `Store::init`, the checked checkpoint), import `.p12`/`.pfx` and OpenPGP
+   secret keys, E6 card (read-only parts), detection at sync (summary step, body queries, the outer
+   sender check, the guards of section 2), the memory-only reading path and the refusals of section
+   6, decrypt S/MIME and PGP/MIME, EFAIL rules, E2, E9 list and notification behaviour. Mail synced
+   before PR 2 kept only ciphertext and the server's preview of it, never plaintext; its rows are
+   switched to the encrypted state (forced preview, `crypto_result`, no `attachment` rows) by the
+   `full_body` guard the first time it is opened, and the body queries skip it from then on.
+3. **Key management.** Make an OpenPGP key, backup/export, extend, revoke, remove with its Undo
+   window (E6, E7, E8).
+4. **Writing: sign.** multipart/signed for both kinds, account default "Sign every email", the
+   account's default kind (`crypto_default_kind`).
+5. **Writing: encrypt.** Compose rules (E3/E4: mixed recipients, Bcc copies as outbox batches with
+   the JMAP `emailId` kept for `was_sent`, replies and forwards from the protected headers, drafts
+   and Sent encrypted to self, nothing in plain text in the outbox), header protection RFC 9788,
+   redating rule.
 6. **Autocrypt.** Header out and in, peer state, Gossip, Setup Message import.
 7. **Lookups.** Settings › Privacy & security › Finding keys, WKD and keys.openpgp.org on tap (E5).
-8. **Devices.** Public keys and decisions in the sync space (size caps, `space_merge::SCHEMA` bump);
-   copy a key between linked devices with the commit-then-reveal code (E10); companion behaviour.
+8. **Devices.** Public keys and decisions in the sync space (size caps and the 4 MiB budget,
+   `space_merge::SCHEMA` bump); copy a key between linked devices with the commit-then-reveal code
+   (E10); companion behaviour. Needs the device directory of companion PR 0.5 merged first.
 
 PRs 1 and 2 are the security-critical ones: Antigravity review at high, plus a second read of the
 EFAIL and storage parts.
@@ -598,3 +750,17 @@ Matteo answered on December 8, 2026.
    quote as in the approved E4 and accept the risk (section 8).
 3. **A key that had expired when the mail arrived.** **Decided:** E1 state 3 with the reason
    "the key had expired when this email arrived", like "the key was withdrawn"; no new state on E1.
+
+## Questions after the second review (2026-12-08)
+
+The second review's fixes keep every decision above and add no UI. Two points need Matteo's answer;
+until then the plan keeps the safe default.
+
+1. **Invites and found dates in encrypted mail.** The reader computes found dates and the invite
+   card from the body; for encrypted mail that body exists only in memory, and saving a date or
+   answering an invite would write what came from it (an event, a reply). **Default in the plan:**
+   PR 2 shows neither for encrypted mail. Showing them later, on tap only, would be a new decision.
+2. **Choosing the account's default kind.** E3 says "the account's default kind is used" when an
+   account has both an OpenPGP key and an S/MIME certificate, but no board shows how to change it.
+   **Default in the plan:** the kind of the account's first key, kept in `crypto_default_kind` and
+   synced. A control on E6 to change it would be new UI, so it waits for the maintainer.

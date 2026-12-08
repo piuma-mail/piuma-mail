@@ -738,7 +738,7 @@ button{font:inherit;cursor:pointer;border:0;background:transparent;color:inherit
   </div>
   <div class="homebar"></div>
 </div>
-<div class="note"><b>Why A (chosen, December 7, 2026)</b><ul><li>The sync space can be opened with the 24-word recovery phrase. With B, that phrase would also open every encrypted email the person ever got: a second key to the house, kept on paper.</li><li>OAuth refresh tokens already never travel through the space; secret keys follow the same rule.</li><li>Copying is rare (a new phone every few years) and A makes it one deliberate step, checked by a code like linking itself (SPAKE2 is already in the engine).</li></ul><b>What syncs</b>: recipients' public keys and certificates, their sources, "checked", "new key accepted", "forget"; the account switches of E6 (sign, encrypt when possible, share); Finding keys settings (E5). Never: secret keys, passphrases, decrypted text.</div>
+<div class="note"><b>Why A (chosen, December 7, 2026)</b><ul><li>The sync space can be opened with the 24-word recovery phrase. With B, that phrase would also open every encrypted email the person ever got: a second key to the house, kept on paper.</li><li>OAuth refresh tokens already never travel through the space; secret keys follow the same rule.</li><li>Copying is rare (a new phone every few years) and A makes it one deliberate step, checked by a code shown on both screens (a commit-then-reveal exchange, so a hostile server gets a single guess).</li></ul><b>What syncs</b>: recipients' public keys and certificates, their sources, "checked", "new key accepted", "forget"; the account switches of E6 (sign, encrypt when possible, share); Finding keys settings (E5). Never: secret keys, passphrases, decrypted text.</div>
 </div>
 </section>
 
