@@ -8448,6 +8448,16 @@ class AppLocalizationsDe extends AppLocalizations {
   }
 
   @override
+  String contactsFromGraph(String provider) {
+    return 'Graph · $provider';
+  }
+
+  @override
+  String contactsGraphDeclined(String provider) {
+    return '$provider hat deine Kontakte nicht freigegeben. Erlaube es auf der Seite von $provider; bei einem Arbeitskonto muss es eventuell dein Administrator erlauben.';
+  }
+
+  @override
   String contactsProviderCantRead(String provider) {
     return 'Deine Kontakte von $provider können gerade nicht gelesen werden.';
   }

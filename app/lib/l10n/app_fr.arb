@@ -2003,6 +2003,8 @@
   "contactsProviderDeclined": "{provider} n’a pas partagé vos contacts. Sur la page de {provider}, cochez la case des contacts.",
   "contactsMailKeepsWorking": "Vos e-mails fonctionnent dans tous les cas.",
   "contactsFromProvider": "CardDAV · {provider}",
+  "contactsFromGraph": "Graph · {provider}",
+  "contactsGraphDeclined": "{provider} n’a pas partagé vos contacts. Autorisez-le sur la page de {provider} ; pour un compte professionnel, votre administrateur devra peut-être l’autoriser.",
   "contactsProviderCantRead": "Impossible de lire vos contacts {provider} pour le moment.",
   "contactTag": "Contact",
   "contactLabelWork": "travail",

@@ -523,3 +523,84 @@ async fn whether_contacts_were_granted_comes_from_the_token_answers() {
         Err(TokenError::Rejected(_))
     ));
 }
+
+#[tokio::test]
+async fn contacts_on_another_server_get_a_token_of_their_own() {
+    let (base, forms) = token_server(false).await;
+    // As Microsoft: mail is Outlook's, contacts are Graph's.
+    let mut p = provider(&base, Mechanism::Xoauth2);
+    p.scopes = vec!["mail".into(), "offline_access".into()];
+    p.contacts_scope = Some("graph".into());
+    p.contacts_own_token = true;
+    p.refresh_scopes = true;
+    let kept: Arc<Mutex<Vec<String>>> = Arc::default();
+    let keep = kept.clone();
+    let s = Session::with_provider(p.clone(), stored("refresh-0"), move |s| {
+        keep.lock().unwrap().push(s.refresh_token.clone());
+        Ok(())
+    });
+    // Mail's token asks for mail's scopes alone.
+    let mail = s.access_token().await.unwrap();
+    let scope = |i: usize| forms.lock().unwrap()[i].get("scope").cloned();
+    assert_eq!(scope(0).as_deref(), Some("mail offline_access"));
+    // The contacts token is another, asked for with the contacts scope.
+    assert_eq!(s.contacts_granted().await.unwrap(), Some(true));
+    let contacts = s.contacts_token().await.unwrap().unwrap();
+    assert!(contacts.starts_with("graph-"));
+    assert_ne!(*contacts, *mail);
+    assert_eq!(scope(1).as_deref(), Some("graph offline_access"));
+    // Kept: no new one while it is good.
+    assert_eq!(forms.lock().unwrap().len(), 2);
+    assert_eq!(s.contacts_token().await.unwrap(), Some(contacts.clone()));
+    assert_eq!(forms.lock().unwrap().len(), 2);
+    // The refresh token Microsoft replaced is kept, and mail's token
+    // is still the one in hand.
+    assert_eq!(kept.lock().unwrap().as_slice(), ["graph-rt-2"]);
+    assert_eq!(s.access_token().await.unwrap(), mail);
+    // Renewed on demand, after the server refused it.
+    let renewed = s.renew_contacts_token().await.unwrap().unwrap();
+    assert_ne!(renewed, contacts);
+    assert_eq!(forms.lock().unwrap().len(), 3);
+
+    // Never allowed (the person, or their organization): None, not a
+    // sign-in to redo; mail is not concerned.
+    let s = Session::with_provider(p.clone(), stored("graph-not-allowed"), |_| Ok(()));
+    assert_eq!(s.contacts_granted().await.unwrap(), Some(false));
+    assert_eq!(s.contacts_token().await.unwrap(), None);
+    assert_eq!(s.renew_contacts_token().await.unwrap(), None);
+    assert!(s.access_token().await.is_ok());
+    // A refresh token revoked: refused, as for mail.
+    let s = Session::with_provider(p.clone(), stored("revoked"), |_| Ok(()));
+    assert!(matches!(
+        s.contacts_token().await,
+        Err(TokenError::Rejected(_))
+    ));
+
+    // The sign-in page asks for mail alone; the Contacts card's page
+    // asks for contacts too.
+    let signin = Request::new(&p, &client(), "", "http://127.0.0.1:9/");
+    assert_eq!(query(&signin.url)["scope"], "mail offline_access");
+    let request = Request::for_contacts(&p, &client(), "", "http://127.0.0.1:9/");
+    assert_eq!(query(&request.url)["scope"], "mail offline_access graph");
+    // The code is traded for mail's token alone.
+    let before = forms.lock().unwrap().len();
+    request.exchange("a-code").await.unwrap();
+    assert_eq!(
+        forms.lock().unwrap()[before]
+            .get("scope")
+            .map(String::as_str),
+        Some("mail offline_access")
+    );
+}
+
+#[test]
+fn a_missing_consent_is_told_from_a_revoked_sign_in() {
+    use piuma_core::oauth::needs_consent;
+    assert!(needs_consent(&TokenError::Rejected(
+        "invalid_grant (consent_required): AADSTS65001: not consented".into()
+    )));
+    assert!(!needs_consent(&TokenError::Rejected(
+        "invalid_grant: AADSTS70000: revoked".into()
+    )));
+    assert!(!needs_consent(&TokenError::Offline("503".into())));
+}

@@ -96,6 +96,19 @@ pub async fn token_server(rotate: bool) -> (String, Forms) {
                     "200 OK",
                     format!(r#"{{"access_token":"access-{n}","expires_in":3600,"scope":"mail"}}"#),
                 ),
+                // Microsoft: one server's token per request. The contacts
+                // scope ("graph") gets its own token, or, for
+                // "graph-not-allowed", a refusal for want of consent.
+                Some("refresh_token")
+                    if form.get("scope").is_some_and(|s| s.contains("graph"))
+                        && form.get("refresh_token").map(String::as_str) == Some("graph-not-allowed") => (
+                    "400 Bad Request",
+                    "{\"error\":\"invalid_grant\",\"suberror\":\"consent_required\",\"error_description\":\"AADSTS65001: The user or administrator has not consented\\r\\nTrace ID: 1\"}".to_owned(),
+                ),
+                Some("refresh_token") if form.get("scope").is_some_and(|s| s.contains("graph")) => (
+                    "200 OK",
+                    format!(r#"{{"access_token":"graph-{n}","refresh_token":"graph-rt-{n}","expires_in":3600,"scope":"graph"}}"#),
+                ),
                 // A broken or hostile endpoint: a lifetime no clock holds.
                 Some("refresh_token") if form.get("refresh_token").map(String::as_str) == Some("huge") => (
                     "200 OK",

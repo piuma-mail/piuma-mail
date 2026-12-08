@@ -26,15 +26,16 @@ enum ContactsState {
   /// The last read failed; the contacts already here stay (state 4).
   failed,
 
-  /// Signs in with a provider's page without contacts yet (Microsoft).
-  /// The card isn't shown.
+  /// Signs in with a provider's page without contacts. The card isn't
+  /// shown.
   unavailable,
 
-  /// Google, for an account added before contacts: its OK is needed,
-  /// once, in the browser (state 5).
+  /// Google, for an account added before contacts, or Microsoft, until
+  /// the person allows it: its OK is needed, once, in the browser
+  /// (state 5).
   needsConsent,
 
-  /// Google, the contacts box left unticked on its page (state 6).
+  /// Google or Microsoft, contacts not granted on its page (state 6).
   consentDeclined,
 }
 
@@ -78,6 +79,7 @@ class ContactsStatus {
     this.username = '',
     this.problem,
     this.provider = '',
+    this.graph = false,
   });
 
   static const unavailable = ContactsStatus(state: ContactsState.unavailable);
@@ -108,6 +110,9 @@ class ContactsStatus {
   /// contacts that way ("Google"); empty otherwise.
   final String provider;
 
+  /// Read from Microsoft Graph rather than CardDAV ("Graph · Microsoft").
+  final bool graph;
+
   /// The switch is on: contacts are (being) kept.
   bool get isOn =>
       state == ContactsState.on ||
@@ -130,5 +135,6 @@ class ContactsStatus {
     username: username,
     problem: problem,
     provider: provider,
+    graph: graph,
   );
 }

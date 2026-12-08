@@ -104,11 +104,23 @@ pub struct Provider {
     /// provider's own mail servers: the only ones its tokens go to.
     #[serde(default)]
     pub server_domains: Vec<String>,
-    /// The scope (one of [`Self::scopes`]) that lets Piuma read the
-    /// person's contacts (Google: CardDAV). The person may leave it
-    /// unticked on the provider's page: mail works without it.
+    /// The scope that lets Piuma read the person's contacts (Google:
+    /// CardDAV; Microsoft: Graph's `Contacts.Read`). The person may leave
+    /// it unticked on the provider's page: mail works without it. When it
+    /// is one of [`Self::scopes`] (Google) the sign-in page asks for it
+    /// too; otherwise (Microsoft, where an organization that lets only
+    /// its admins consent would stop the whole sign-in) only the
+    /// Contacts card does, with [`Request::for_contacts`].
     #[serde(default)]
     pub contacts_scope: Option<String>,
+    /// The contacts scope is another server's (Microsoft Graph, while
+    /// mail is Outlook's): its access token is a separate one, asked for
+    /// with the same refresh token ([`Session::contacts_token`]). The mail
+    /// token never carries it, and the code and refreshes for mail ask
+    /// for the mail scopes alone, as Microsoft wants one server's scopes
+    /// per token.
+    #[serde(default)]
+    pub contacts_own_token: bool,
 }
 
 /// The app's own URL scheme on Android: a reverse domain name the project
@@ -369,6 +381,36 @@ impl Request {
     /// A new request for `login_hint`'s account, coming back to
     /// `redirect_uri`.
     pub fn new(provider: &Provider, client: &Client, login_hint: &str, redirect_uri: &str) -> Self {
+        Self::asking(provider, client, login_hint, redirect_uri, false)
+    }
+
+    /// As [`Self::new`], with the provider's contacts scope asked for too
+    /// even when the sign-in page leaves it out ("Allow in the browser"
+    /// on the Contacts card). The code is still traded for mail's token;
+    /// the contacts token comes from the refresh token
+    /// ([`Session::contacts_token`]).
+    pub fn for_contacts(
+        provider: &Provider,
+        client: &Client,
+        login_hint: &str,
+        redirect_uri: &str,
+    ) -> Self {
+        Self::asking(provider, client, login_hint, redirect_uri, true)
+    }
+
+    fn asking(
+        provider: &Provider,
+        client: &Client,
+        login_hint: &str,
+        redirect_uri: &str,
+        contacts: bool,
+    ) -> Self {
+        let mut scopes: Vec<&str> = provider.scopes.iter().map(String::as_str).collect();
+        if let Some(scope) = provider.contacts_scope.as_deref().filter(|_| contacts) {
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
         // 64 characters: within RFC 7636's 43 to 128.
         let verifier = Zeroizing::new(random(48));
         let state = random(24);
@@ -379,7 +421,7 @@ impl Request {
             q.append_pair("response_type", "code")
                 .append_pair("client_id", &client.client_id)
                 .append_pair("redirect_uri", redirect_uri)
-                .append_pair("scope", &provider.scopes.join(" "))
+                .append_pair("scope", &scopes.join(" "))
                 .append_pair("state", &state)
                 .append_pair("code_challenge", &challenge(&verifier))
                 .append_pair("code_challenge_method", "S256");
@@ -437,19 +479,23 @@ impl Request {
         code.filter(|c| !c.is_empty()).ok_or(FlowError::NoCode)
     }
 
-    /// Trades the code for tokens.
+    /// Trades the code for tokens. When the contacts scope is another
+    /// server's, the token asked for is mail's: the page may have asked
+    /// the person for both ([`Self::for_contacts`]), and the contacts
+    /// token comes later from the refresh token
+    /// ([`Session::contacts_token`]).
     pub async fn exchange(&self, code: &str) -> Result<Grant, TokenError> {
-        token_request(
-            &self.provider,
-            &self.client,
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", &self.redirect_uri),
-                ("code_verifier", &self.verifier),
-            ],
-        )
-        .await
+        let mail = self.provider.mail_scopes().collect::<Vec<_>>().join(" ");
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", &self.redirect_uri),
+            ("code_verifier", &self.verifier),
+        ];
+        if self.provider.contacts_own_token {
+            form.push(("scope", &mail));
+        }
+        token_request(&self.provider, &self.client, &form).await
     }
 }
 
@@ -614,6 +660,8 @@ struct TokenReply {
     expires_in: Option<serde_json::Value>,
     scope: Option<String>,
     error: Option<String>,
+    /// Microsoft's finer reason ("consent_required").
+    suberror: Option<String>,
     error_description: Option<String>,
 }
 
@@ -676,6 +724,10 @@ async fn token_request(
         }
         (_, error) => {
             let error = error.unwrap_or_else(|| status.to_string());
+            let error = match reply.suberror.filter(|s| !s.is_empty()) {
+                Some(sub) => format!("{error} ({sub})"),
+                None => error,
+            };
             Err(TokenError::Rejected(match reply.error_description {
                 // Microsoft's descriptions carry trace ids on new lines.
                 Some(d) => format!("{error}: {}", d.lines().next().unwrap_or("")),
@@ -685,13 +737,19 @@ async fn token_request(
     }
 }
 
-/// A new access token from a refresh token.
+/// A new access token from a refresh token, for mail.
 pub async fn refresh(
     provider: &Provider,
     client: &Client,
     refresh_token: &str,
 ) -> Result<Grant, TokenError> {
-    let scopes = provider.scopes.join(" ");
+    // Mail's alone: a provider whose contacts scope is another server's
+    // gives one server's token per request.
+    let scopes = if provider.contacts_own_token {
+        provider.mail_scopes().collect::<Vec<_>>().join(" ")
+    } else {
+        provider.scopes.join(" ")
+    };
     let mut form = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
@@ -700,6 +758,41 @@ pub async fn refresh(
         form.push(("scope", &scopes));
     }
     token_request(provider, client, &form).await
+}
+
+/// A new access token for `scope` alone (another server's than mail's)
+/// from the same refresh token.
+async fn refresh_for(
+    provider: &Provider,
+    client: &Client,
+    refresh_token: &str,
+    scope: &str,
+) -> Result<Grant, TokenError> {
+    token_request(
+        provider,
+        client,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("scope", scope),
+        ],
+    )
+    .await
+}
+
+/// Whether the provider refused a token only because the person (or
+/// their organization) never allowed the scope asked for: Microsoft's
+/// `consent_required` (AADSTS65001). Signing in again with the scope on
+/// the page fixes it; mail is not concerned.
+pub fn needs_consent(e: &TokenError) -> bool {
+    match e {
+        TokenError::Rejected(why) => {
+            why.contains("consent_required")
+                || why.contains("AADSTS65001")
+                || why.starts_with("interaction_required")
+        }
+        TokenError::Offline(_) => false,
+    }
 }
 
 /// What the keychain keeps for an account signed in with OAuth, in place
@@ -772,6 +865,9 @@ struct State {
     /// Whether a token was asked for to learn the scopes: a provider
     /// that leaves them out isn't asked again for each question.
     scopes_asked: bool,
+    /// The contacts token, when the contacts scope is another server's
+    /// ([`Provider::contacts_own_token`]).
+    contacts: Option<(Zeroizing<String>, Instant)>,
 }
 
 /// An account's sign-in with a provider, for as long as the app runs:
@@ -817,6 +913,7 @@ impl Session {
                 unsaved: false,
                 scopes: None,
                 scopes_asked: false,
+                contacts: None,
             }),
             on_change: Box::new(on_change),
         }
@@ -856,6 +953,12 @@ impl Session {
             return Ok(None);
         };
         let mut state = self.state.lock().await;
+        if self.provider.contacts_own_token {
+            self.keep_unsaved(&mut state);
+            // Granted when its own token comes.
+            let token = self.own_contacts_token(&mut state, false).await?;
+            return Ok(Some(token.is_some()));
+        }
         if state.scopes.is_none() && !state.scopes_asked {
             self.renew_locked(&mut state).await?;
             state.scopes_asked = true;
@@ -866,6 +969,80 @@ impl Session {
                 .as_ref()
                 .is_none_or(|all| all.iter().any(|s| s == scope)),
         ))
+    }
+
+    /// A token for the provider's contacts server, good for a while yet:
+    /// None when the person didn't grant the contacts scope (or took it
+    /// back). For a provider whose contacts scope is another server's,
+    /// its own token; else the mail token, which carries the scope.
+    pub async fn contacts_token(&self) -> Result<Option<Zeroizing<String>>, TokenError> {
+        if self.provider.contacts_own_token {
+            let mut state = self.state.lock().await;
+            self.keep_unsaved(&mut state);
+            return self.own_contacts_token(&mut state, false).await;
+        }
+        if self.contacts_granted().await? != Some(true) {
+            return Ok(None);
+        }
+        self.access_token().await.map(Some)
+    }
+
+    /// As [`Self::contacts_token`], a new one whatever the one in hand:
+    /// after the contacts server refused it.
+    pub async fn renew_contacts_token(&self) -> Result<Option<Zeroizing<String>>, TokenError> {
+        if self.provider.contacts_own_token {
+            let mut state = self.state.lock().await;
+            return self.own_contacts_token(&mut state, true).await;
+        }
+        let token = self.renew().await?;
+        Ok((self.contacts_granted().await? == Some(true)).then_some(token))
+    }
+
+    /// The contacts scope's own token: the one in hand unless `renew`, or
+    /// a new one; None when the provider says it was never granted.
+    async fn own_contacts_token(
+        &self,
+        state: &mut State,
+        renew: bool,
+    ) -> Result<Option<Zeroizing<String>>, TokenError> {
+        let Some(scope) = self.provider.contacts_scope.as_deref() else {
+            return Ok(None);
+        };
+        if !renew {
+            if let Some((token, until)) = &state.contacts {
+                if until.saturating_duration_since(Instant::now()) > RENEW_BEFORE {
+                    return Ok(Some(token.clone()));
+                }
+            }
+        }
+        state.contacts = None;
+        let scope = format!("{scope} offline_access");
+        let grant = match refresh_for(
+            &self.provider,
+            &state.stored.client,
+            &state.stored.refresh_token,
+            &scope,
+        )
+        .await
+        {
+            Ok(grant) => grant,
+            Err(e) if needs_consent(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        self.take_refresh_token(state, &grant);
+        state.contacts = Some((grant.access_token.clone(), valid_until(grant.expires_in)));
+        Ok(Some(grant.access_token))
+    }
+
+    /// Keeps a refresh token the provider replaced.
+    fn take_refresh_token(&self, state: &mut State, grant: &Grant) {
+        if let Some(new) = &grant.refresh_token {
+            if **new != state.stored.refresh_token {
+                state.stored.refresh_token = new.to_string();
+                state.unsaved = true;
+                self.keep_unsaved(state);
+            }
+        }
     }
 
     /// A token good for a while yet: the one in hand, or a new one.
@@ -894,13 +1071,7 @@ impl Session {
             &state.stored.refresh_token,
         )
         .await?;
-        if let Some(new) = grant.refresh_token {
-            if *new != state.stored.refresh_token {
-                state.stored.refresh_token = new.to_string();
-                state.unsaved = true;
-                self.keep_unsaved(state);
-            }
-        }
+        self.take_refresh_token(state, &grant);
         let until = valid_until(grant.expires_in);
         state.access = Some((grant.access_token.clone(), until));
         if grant.scopes.is_some() {
@@ -966,8 +1137,23 @@ mod tests {
             ["https://mail.google.com/"]
         );
         assert_eq!(google.params["include_granted_scopes"], "true");
-        assert_eq!(ms.contacts_scope, None);
+        // Microsoft's contacts are Graph's: a token of their own, never
+        // asked for with mail's, nor on the sign-in page.
+        assert_eq!(
+            ms.contacts_scope.as_deref(),
+            Some("https://graph.microsoft.com/Contacts.Read")
+        );
+        assert!(ms.contacts_own_token && !google.contacts_own_token);
+        assert!(!ms.scopes.iter().any(|s| s.contains("Contacts")));
         assert_eq!(ms.mail_scopes().count(), ms.scopes.len());
+        assert_eq!(
+            ms.mail_scopes().collect::<Vec<_>>(),
+            [
+                "https://outlook.office.com/IMAP.AccessAsUser.All",
+                "https://outlook.office.com/SMTP.Send",
+                "offline_access"
+            ]
+        );
         assert!(google.app_passwords && !ms.app_passwords);
         assert!(ms.refresh_scopes && !google.refresh_scopes);
     }
@@ -1089,6 +1275,36 @@ mod tests {
         assert_eq!(q["login_hint"], "me@outlook.com");
         assert_eq!(q["redirect_uri"], "http://127.0.0.1:5000");
         assert!(q["scope"].contains("IMAP.AccessAsUser.All"));
+        // Microsoft's sign-in asks for mail alone; contacts only from
+        // the Contacts card.
+        assert!(!q["scope"].contains("Contacts.Read"));
+        let consent = Request::for_contacts(p, &client, "", "http://127.0.0.1:5000");
+        let consent = url::Url::parse(&consent.url).unwrap();
+        let q2: BTreeMap<_, _> = consent.query_pairs().into_owned().collect();
+        assert_eq!(
+            q2["scope"],
+            format!("{} https://graph.microsoft.com/Contacts.Read", q["scope"])
+        );
+        // Google's asks for contacts on the sign-in page already: the same.
+        let g = provider("google").unwrap();
+        let scope_of = |r: Request| {
+            url::Url::parse(&r.url)
+                .unwrap()
+                .query_pairs()
+                .find(|(k, _)| k == "scope")
+                .unwrap()
+                .1
+                .into_owned()
+        };
+        assert_eq!(
+            scope_of(Request::new(g, &client, "", "http://127.0.0.1:5000")),
+            scope_of(Request::for_contacts(
+                g,
+                &client,
+                "",
+                "http://127.0.0.1:5000"
+            ))
+        );
         assert_eq!(q["state"].len(), 32);
         assert!(r.verifier.len() >= 43);
         // Two requests never share a state or a verifier.

@@ -2003,6 +2003,8 @@
   "contactsProviderDeclined": "{provider} no compartió tus contactos. En la página de {provider}, marca la casilla de los contactos.",
   "contactsMailKeepsWorking": "Tu correo sigue funcionando de todos modos.",
   "contactsFromProvider": "CardDAV · {provider}",
+  "contactsFromGraph": "Graph · {provider}",
+  "contactsGraphDeclined": "{provider} no compartió tus contactos. Permítelo en la página de {provider}; en una cuenta de trabajo, puede que tu administrador tenga que permitirlo.",
   "contactsProviderCantRead": "Ahora no se pueden leer tus contactos de {provider}.",
   "contactTag": "Contacto",
   "contactLabelWork": "trabajo",

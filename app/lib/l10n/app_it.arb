@@ -2013,6 +2013,8 @@
   "contactsProviderDeclined": "{provider} non ha condiviso i tuoi contatti. Nella pagina di {provider}, spunta la casella dei contatti.",
   "contactsMailKeepsWorking": "La posta funziona comunque.",
   "contactsFromProvider": "CardDAV · {provider}",
+  "contactsFromGraph": "Graph · {provider}",
+  "contactsGraphDeclined": "{provider} non ha condiviso i tuoi contatti. Consentilo nella pagina di {provider}; per un account di lavoro può servire l’ok dell’amministratore.",
   "contactsProviderCantRead": "Al momento non riesco a leggere i tuoi contatti da {provider}.",
   "contactTag": "Contatto",
   "contactLabelWork": "lavoro",

@@ -26,6 +26,7 @@ pub mod features;
 pub mod feedback;
 pub mod files;
 pub mod flowed;
+pub mod graph;
 pub mod groups;
 pub mod guard;
 #[cfg(test)]

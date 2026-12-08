@@ -14,15 +14,20 @@
 //! (new sign-ins ask for it; accounts added before ask once, from the
 //! card: [`ContactsState::NeedsConsent`]). The token goes to Google's
 //! CardDAV server alone (`carddav::provider_carddav`), never to an
-//! address typed by hand. Microsoft accounts come later: they say
-//! [`ContactsState::Unavailable`].
+//! address typed by hand. Microsoft accounts read theirs from Microsoft
+//! Graph (`piuma_core::graph`, `Contacts.Read`), with a token of its own
+//! that goes to `graph.microsoft.com` alone; the same states and choices
+//! apply, but the sign-in asks for mail alone, so a Microsoft account
+//! starts at [`ContactsState::NeedsConsent`] and `Contacts.Read` is asked
+//! for only from the card ("Allow in the browser").
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use flutter_rust_bridge::frb;
 use piuma_core::carddav::{Auth, CardDav, CardDavError, Found, RemoteBook};
-use piuma_core::contacts::ContactWrite;
+use piuma_core::contacts::{BookState, ContactWrite};
+use piuma_core::graph::Graph;
 use piuma_core::store::AddressBook;
 use piuma_core::{Account, AccountId, AccountKind, Login, Store};
 
@@ -38,9 +43,9 @@ const LOOK_AGAIN: i64 = 7 * 86_400;
 /// What the person chose, or what discovery found, kept per account in
 /// the settings (never synced to other devices): "off", "none <unix>"
 /// (nothing found then), "manual" (an address typed by hand), "oauth" (a
-/// provider without contacts yet), "consent" (Google: the contacts scope
-/// never granted), "declined" (left unticked on Google's page), or
-/// nothing.
+/// provider Piuma reads no contacts from), "consent" (Google, Microsoft: the
+/// contacts scope never granted), "declined" (not granted on the
+/// provider's page), or nothing.
 fn choice_key(account: i64) -> String {
     format!("contacts.{account}")
 }
@@ -69,13 +74,15 @@ pub enum ContactsState {
     /// The last read failed ([ContactsStatus::problem]); the cards
     /// already here stay and are still suggested.
     Failed,
-    /// An account that signs in with a provider's page without contacts
-    /// yet (Microsoft): not yet.
+    /// An account that signs in with the page of a provider Piuma reads
+    /// no contacts from.
     Unavailable,
-    /// Google, the contacts scope never asked for (an account added
-    /// before): "Allow in the browser" ([allow_contacts]).
+    /// The contacts scope never granted: a Google account added before
+    /// contacts, or any Microsoft account until the person allows it
+    /// (the sign-in asks for mail alone). "Allow in the browser"
+    /// ([allow_contacts]).
     NeedsConsent,
-    /// Google, the contacts box left unticked on Google's page.
+    /// The contacts scope not granted on the provider's page.
     ConsentDeclined,
 }
 
@@ -126,7 +133,7 @@ pub struct ContactsStatus {
     pub username: String,
     pub problem: Option<ContactsProblem>,
     /// The provider whose page the account signs in with, when it reads
-    /// contacts that way ("Google"); empty otherwise.
+    /// contacts that way ("Google", "Microsoft"); empty otherwise.
     pub provider: String,
 }
 
@@ -353,12 +360,82 @@ fn auth(account: &Account, login: &Login, other: Option<&str>) -> Option<Auth> {
     }
 }
 
-/// The provider whose contacts an OAuth sign-in reads (its id: "google"),
-/// when it has a contacts scope and a CardDAV server.
+/// The provider whose contacts an OAuth sign-in reads (its id: "google",
+/// "microsoft"), when it has a contacts scope and a server for them:
+/// CardDAV, or Microsoft Graph.
 fn contacts_provider(provider: &str) -> Option<&'static piuma_core::oauth::Provider> {
     piuma_core::oauth::provider(provider).filter(|p| {
-        p.contacts_scope.is_some() && piuma_core::carddav::provider_carddav(&p.id).is_some()
+        p.contacts_scope.is_some()
+            && (piuma_core::carddav::provider_carddav(&p.id).is_some()
+                || piuma_core::graph::serves(&p.id))
     })
+}
+
+/// The address book kind a provider's contacts are kept as.
+fn provider_kind(provider: &piuma_core::oauth::Provider) -> &'static str {
+    if piuma_core::graph::serves(&provider.id) {
+        "graph"
+    } else {
+        "carddav"
+    }
+}
+
+/// What reads an account's address books: a CardDAV client, or Graph.
+enum Reader {
+    Dav(CardDav),
+    Graph(Graph),
+}
+
+impl Reader {
+    /// Reads the provider's server with `auth`, its token: Graph, or its
+    /// CardDAV server alone (`CardDav::trust_provider`).
+    fn for_provider(
+        auth: &Auth,
+        login: &Login,
+        provider: &piuma_core::oauth::Provider,
+    ) -> Result<Self, CardDavError> {
+        if piuma_core::graph::serves(&provider.id) {
+            let Auth::Bearer(token) = auth else {
+                return Err(CardDavError::WrongPassword);
+            };
+            return Ok(Reader::Graph(Graph::new(token)?));
+        }
+        let dav = CardDav::new(auth, &login.pins)?;
+        dav.trust_provider(&provider.id);
+        Ok(Reader::Dav(dav))
+    }
+
+    /// The address book kind it reads.
+    fn kind(&self) -> &'static str {
+        match self {
+            Reader::Dav(_) => "carddav",
+            Reader::Graph(_) => "graph",
+        }
+    }
+
+    /// Whether a request to `url` may carry the sign-in now.
+    fn trusts(&self, url: &str) -> bool {
+        match self {
+            Reader::Dav(dav) => dav.trusts(url),
+            Reader::Graph(graph) => graph.trusts(url),
+        }
+    }
+
+    async fn sync<F>(
+        &self,
+        book: &str,
+        state: &BookState,
+        known: &HashMap<String, String>,
+        write: F,
+    ) -> Result<piuma_core::carddav::Synced, CardDavError>
+    where
+        F: FnMut(ContactWrite<'_>) -> Result<(), String>,
+    {
+        match self {
+            Reader::Dav(dav) => dav.sync(book, state, known, write).await,
+            Reader::Graph(graph) => graph.sync(book, state, known, write).await,
+        }
+    }
 }
 
 /// As [contacts_provider], for a login.
@@ -406,10 +483,12 @@ pub fn contacts_status(account_id: i64) -> Result<ContactsStatus, EngineError> {
     // Before a book is kept, the provider's server is where it is looked
     // for: not the email's domain (a Google Workspace one).
     if s.server.is_empty() {
-        if let Some((_, origin)) =
-            provider.and_then(|p| piuma_core::carddav::provider_carddav(&p.id))
-        {
-            s.server = host_of(origin);
+        if let Some(p) = provider {
+            if piuma_core::graph::serves(&p.id) {
+                s.server = host_of(piuma_core::graph::origin());
+            } else if let Some((_, origin)) = piuma_core::carddav::provider_carddav(&p.id) {
+                s.server = host_of(origin);
+            }
         }
     }
     Ok(s)
@@ -526,13 +605,15 @@ async fn look(account: Account, login: Login) {
     let Some((choice, has_books)) = choice_and_books(account.id) else {
         return;
     };
-    if choice == "off" || choice == "manual" || has_books {
+    // Left unticked on the provider's page: never asked again until the
+    // person allows it ([after_consent] clears it then).
+    if choice == "off" || choice == "manual" || choice == "declined" || has_books {
         return;
     }
     if login.is_oauth() {
         match login_provider(&login) {
             Some(provider) => look_provider(account, login, provider).await,
-            // Microsoft: a later version.
+            // A provider without contacts.
             None => {
                 if let Ok(db) = store() {
                     let _ = db.set_setting(&choice_key(id), "oauth");
@@ -552,11 +633,11 @@ async fn look(account: Account, login: Login) {
         Ok(dav) => dav.discover(&account.email, mail_host.as_deref()).await,
         Err(e) => Err(e),
     };
-    found_or_not(account, login, busy, found);
+    found_or_not(account, login, busy, found, "carddav");
 }
 
 /// What the account's OAuth sign-in lets it read: a token for the
-/// provider's CardDAV server, or why not.
+/// provider's contacts server, or why not.
 enum ProviderSignIn {
     Token(Auth),
     /// The person never granted the contacts scope, or took it back.
@@ -564,19 +645,14 @@ enum ProviderSignIn {
     Failed(piuma_core::oauth::TokenError),
 }
 
+/// The token for the provider's contacts server: Google's mail token,
+/// which carries the contacts scope, or Microsoft's own for Graph
+/// (`Session::contacts_token`).
 async fn provider_sign_in(login: &Login) -> ProviderSignIn {
     let Some(session) = login.session() else {
         return ProviderSignIn::NoConsent;
     };
-    match session.contacts_granted().await {
-        Ok(Some(true)) => {}
-        Ok(_) => return ProviderSignIn::NoConsent,
-        Err(e) => return ProviderSignIn::Failed(e),
-    }
-    match session.access_token().await {
-        Ok(token) => ProviderSignIn::Token(Auth::Bearer(token.to_string())),
-        Err(e) => ProviderSignIn::Failed(e),
-    }
+    signed_with(session.contacts_token().await)
 }
 
 /// After the provider's server refused the token in hand (401 or 403): a
@@ -586,13 +662,15 @@ async fn provider_renewed(login: &Login) -> ProviderSignIn {
     let Some(session) = login.session() else {
         return ProviderSignIn::NoConsent;
     };
-    let token = match session.renew().await {
-        Ok(token) => token,
-        Err(e) => return ProviderSignIn::Failed(e),
-    };
-    match session.contacts_granted().await {
-        Ok(Some(true)) => ProviderSignIn::Token(Auth::Bearer(token.to_string())),
-        Ok(_) => ProviderSignIn::NoConsent,
+    signed_with(session.renew_contacts_token().await)
+}
+
+fn signed_with(
+    token: Result<Option<piuma_core::oauth::Zeroizing<String>>, piuma_core::oauth::TokenError>,
+) -> ProviderSignIn {
+    match token {
+        Ok(Some(token)) => ProviderSignIn::Token(Auth::Bearer(token.to_string())),
+        Ok(None) => ProviderSignIn::NoConsent,
         Err(e) => ProviderSignIn::Failed(e),
     }
 }
@@ -605,17 +683,15 @@ fn token_code(e: &piuma_core::oauth::TokenError) -> &'static str {
     }
 }
 
-/// A client for the provider's CardDAV server, with a new token after
-/// the one in hand was refused; else the code the address books keep.
-async fn renewed_dav(
+/// A reader of the provider's server, with a new token after the one in
+/// hand was refused; else the code the address books keep.
+async fn renewed_reader(
     login: &Login,
     provider: &piuma_core::oauth::Provider,
-) -> Result<CardDav, &'static str> {
+) -> Result<Reader, &'static str> {
     match provider_renewed(login).await {
         ProviderSignIn::Token(auth) => {
-            let dav = CardDav::new(&auth, &login.pins).map_err(|e| problem_code(&e))?;
-            dav.trust_provider(&provider.id);
-            Ok(dav)
+            Reader::for_provider(&auth, login, provider).map_err(|e| problem_code(&e))
         }
         ProviderSignIn::NoConsent => Err("consent"),
         ProviderSignIn::Failed(e) => Err(token_code(&e)),
@@ -623,8 +699,8 @@ async fn renewed_dav(
 }
 
 /// [look] for an account that signs in with a provider's page: its
-/// provider's CardDAV server alone, with its token, once the person
-/// granted the contacts scope. Without it, the card asks for it.
+/// provider's server alone (CardDAV, or Graph), with its token, once the
+/// person granted the contacts scope. Without it, the card asks for it.
 async fn look_provider(
     account: Account,
     login: Login,
@@ -634,10 +710,24 @@ async fn look_provider(
     let Some(busy) = start(id, Activity::Looking) else {
         return;
     };
+    let kind = provider_kind(provider);
     let discover = |auth: Auth| {
         let pins = login.pins.clone();
         let email = account.email.clone();
         async move {
+            if kind == "graph" {
+                let Auth::Bearer(token) = &auth else {
+                    return Err(CardDavError::WrongPassword);
+                };
+                // Graph's contacts folders: the default one always is.
+                let listed = Graph::new(token)?.books().await?;
+                return Ok(Found {
+                    home: piuma_core::graph::home(),
+                    books: listed.books,
+                    untrusted: Vec::new(),
+                    trust: String::new(),
+                });
+            }
             match CardDav::new(&auth, &pins) {
                 Ok(dav) => dav
                     .discover_provider(&provider.id)
@@ -688,16 +778,22 @@ async fn look_provider(
         }
         break found;
     };
-    found_or_not(account, login, busy, found);
+    found_or_not(account, login, busy, found, kind);
 }
 
-/// Keeps what a look found and starts reading it, or says nothing was
-/// found.
-fn found_or_not(account: Account, login: Login, busy: Busy, found: Result<Found, CardDavError>) {
+/// Keeps what a look found (address books of `kind`) and starts reading
+/// it, or says nothing was found.
+fn found_or_not(
+    account: Account,
+    login: Login,
+    busy: Busy,
+    found: Result<Found, CardDavError>,
+    kind: &str,
+) {
     let id = account.id.0;
     let ticket = busy.ticket;
     let kept = match found {
-        Ok(found) => keep_looked(ticket, &found),
+        Ok(found) => keep_looked(ticket, &found, kind),
         Err(e) => {
             piuma_core::feedback::log(
                 piuma_core::feedback::Level::Info,
@@ -705,15 +801,17 @@ fn found_or_not(account: Account, login: Login, busy: Busy, found: Result<Found,
                 &format!("account {id}: no address book ({})", problem_code(&e)),
             );
             if let Some(db) = ticket.store() {
-                let typed = db
+                // Typed by hand, or left unticked on the provider's page
+                // meanwhile: stays said so.
+                let kept = db
                     .setting(&choice_key(id))
                     .ok()
                     .flatten()
-                    .is_some_and(|c| c == "manual");
+                    .is_some_and(|c| c == "manual" || c == "declined");
                 let has_books = db
                     .address_books(Some(account.id))
                     .is_ok_and(|b| !b.is_empty());
-                if !typed && !has_books {
+                if !kept && !has_books {
                     let _ = db.set_setting(&choice_key(id), &format!("none {}", now_secs()));
                 }
             }
@@ -726,11 +824,15 @@ fn found_or_not(account: Account, login: Login, busy: Busy, found: Result<Found,
     }
 }
 
-/// After a sign-in with the provider's page that asked for contacts too
-/// (a new account, signing in again, "Allow in the browser"): what the
-/// person granted decides what the card says next. Granted, the account
-/// looks for its address book again; left unticked, the card says so.
-pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<bool>) {
+/// After a sign-in with the provider's page (a new account, signing in
+/// again, "Allow in the browser"): what the person granted decides what
+/// the card says next. Granted, the account looks for its address book
+/// again; left unticked, the card says so. A page that didn't ask for
+/// contacts (`asked` false: Microsoft's sign-in, which asks for mail
+/// alone) changes the card only when contacts were granted before; else
+/// it stays as it was, and a new account's card asks for the OK
+/// ([`ContactsState::NeedsConsent`]).
+pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<bool>, asked: bool) {
     if contacts_provider(provider).is_none() {
         return;
     }
@@ -752,6 +854,18 @@ pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<boo
     if choice == "off" || choice == "manual" {
         return;
     }
+    // Not asked on this page, and not granted before: nothing new said,
+    // but for a new account the card asks for the OK straight away,
+    // without a look that would only learn so.
+    if !asked && granted != Some(true) {
+        let has_books = db
+            .address_books(Some(AccountId(account_id)))
+            .is_ok_and(|b| !b.is_empty());
+        if granted == Some(false) && choice.is_empty() && !has_books {
+            let _ = db.set_setting(&choice_key(account_id), "consent");
+        }
+        return;
+    }
     let next = match granted {
         Some(false) => "declined",
         // Granted, or not said: looked for again.
@@ -765,7 +879,7 @@ pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<boo
 /// Keeps what a look found, unless it no longer counts: contacts turned
 /// off or the account removed meanwhile, or an address typed by hand (or
 /// found by another look) since, which stays.
-fn keep_looked(ticket: Ticket, found: &Found) -> bool {
+fn keep_looked(ticket: Ticket, found: &Found, kind: &str) -> bool {
     let account = AccountId(ticket.account);
     let Some(db) = ticket.store() else {
         return false;
@@ -782,7 +896,7 @@ fn keep_looked(ticket: Ticket, found: &Found) -> bool {
     {
         return false;
     }
-    keep_found(&db, account, found, "").is_ok()
+    keep_found(&db, account, found, "", kind).is_ok()
         && db.set_setting(&choice_key(ticket.account), "").is_ok()
 }
 
@@ -795,15 +909,20 @@ fn keep_found(
     account: AccountId,
     found: &Found,
     username: &str,
+    kind: &str,
 ) -> Result<(), EngineError> {
     keep_books(
         db,
         account,
-        &found.home,
-        &found.books,
-        &[],
-        &found.trust,
-        username,
+        BooksFound {
+            kind,
+            home: &found.home,
+            books: &found.books,
+            untrusted: &[],
+            trust: &found.trust,
+            username,
+            replace_all: true,
+        },
     )?;
     if !found.untrusted.is_empty() {
         if let Some(first) = db.address_books(Some(account))?.first() {
@@ -813,28 +932,48 @@ fn keep_found(
     Ok(())
 }
 
+/// Address books a look or a listing found.
+struct BooksFound<'a> {
+    /// "carddav" or "graph".
+    kind: &'a str,
+    home: &'a str,
+    books: &'a [RemoteBook],
+    /// Left out of the listing only because their server is not trusted.
+    untrusted: &'a [String],
+    /// The servers their discovery trusted.
+    trust: &'a str,
+    username: &'a str,
+    /// Whether they replace every address book the account had (a look,
+    /// an address typed), or only those of their `kind` (a listing).
+    replace_all: bool,
+}
+
 /// Keeps `books` as the account's address books, each with `trust` (the
 /// servers their discovery trusted: a book that comes in later is
 /// trusted as those found with it, never more). Those it had and no
 /// longer lists go, with their cards, except those in `untrusted` (left
 /// out of a listing only because their server is not trusted: forgetting
 /// them would delete their cards).
-fn keep_books(
-    db: &Store,
-    account: AccountId,
-    home: &str,
-    books: &[RemoteBook],
-    untrusted: &[String],
-    trust: &str,
-    username: &str,
-) -> Result<(), EngineError> {
+fn keep_books(db: &Store, account: AccountId, found: BooksFound) -> Result<(), EngineError> {
+    let BooksFound {
+        kind,
+        home,
+        books,
+        untrusted,
+        trust,
+        username,
+        replace_all,
+    } = found;
     let old = db.address_books(Some(account))?;
     for b in books {
-        let id = db.add_address_book(Some(account), "carddav", home, &b.url, &b.name, username)?;
+        let id = db.add_address_book(Some(account), kind, home, &b.url, &b.name, username)?;
         db.set_address_book_trust(id, trust)?;
     }
     for b in old {
-        if !books.iter().any(|f| f.url == b.url) && !untrusted.contains(&b.url) {
+        // A listing only of books of its kind: Graph's folders say
+        // nothing of a CardDAV book, and the other way round.
+        let replaced = replace_all || b.kind == kind;
+        if replaced && !books.iter().any(|f| f.url == b.url) && !untrusted.contains(&b.url) {
             db.delete_address_book(b.id)?;
         }
     }
@@ -957,7 +1096,7 @@ fn keep_connected(
         }
         None => None,
     };
-    let kept = keep_found(&db, account, found, username)
+    let kept = keep_found(&db, account, found, username, "carddav")
         .and_then(|()| Ok(db.set_setting(&choice_key(account.0), "manual")?));
     if let Err(e) = kept {
         if other.is_some() {
@@ -1031,12 +1170,28 @@ pub(crate) fn forget_account(account_id: i64) {
 /// gives where they stand after.
 pub async fn sync_contacts(account_id: i64) -> Result<ContactsStatus, EngineError> {
     let (account, login) = signed_in(account_id)?;
-    if store()?.address_books(Some(account.id))?.is_empty() {
+    sync_or_look(account, login).await?;
+    status_now(account_id)
+}
+
+/// As [sync_contacts], once signed in: looks for an address book when
+/// there is none, and reads them otherwise. Nothing once turned off, or
+/// while the provider's page was left unticked (as [look] and
+/// [due_after]): no token asked for, no "Syncing" shown.
+async fn sync_or_look(account: Account, login: Login) -> Result<(), EngineError> {
+    let (choice, empty) = {
+        let db = store()?;
+        let choice = db.setting(&choice_key(account.id.0))?.unwrap_or_default();
+        (choice, db.address_books(Some(account.id))?.is_empty())
+    };
+    if empty {
         look(account, login).await;
-    } else if let Some(busy) = start(account_id, Activity::Syncing { done: 0, total: 0 }) {
+    } else if matches!(choice.as_str(), "off" | "declined") {
+        // Nothing to read with.
+    } else if let Some(busy) = start(account.id.0, Activity::Syncing { done: 0, total: 0 }) {
         sync_account(&account, &login, &busy).await;
     }
-    status_now(account_id)
+    Ok(())
 }
 
 /// Android only, where the app keeps passwords in the Android Keystore:
@@ -1208,8 +1363,12 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
             }
         },
     };
-    let mut dav = match CardDav::new(&auth, &login.pins) {
-        Ok(dav) => dav,
+    let made = match provider {
+        Some(p) => Reader::for_provider(&auth, login, p),
+        None => CardDav::new(&auth, &login.pins).map(Reader::Dav),
+    };
+    let mut reader = match made {
+        Ok(reader) => reader,
         Err(e) => {
             fail(&books, problem_code(&e));
             return;
@@ -1220,45 +1379,57 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
     // Books kept on a server not trusted say so themselves ([skipped]);
     // this is for those only a listing named, which have no row.
     let mut untrusted = false;
-    if let Some(p) = provider {
+    match (&reader, provider) {
         // The provider's server and nothing else, whatever was kept: a
         // book anywhere else is never read with the token.
-        dav.trust_provider(&p.id);
-        let (on, off) = readable(&dav, books);
-        skipped(ticket, &off);
-        books = on;
-    } else {
-        // The servers its discovery trusted, as it trusted them: another
-        // shard of the same provider stays trusted, nothing else does.
-        // Only a book found with the account's own sign-in may fall back
-        // on the account's email domain and mail server; one typed by
-        // hand, or with a sign-in of its own, never widens to them.
-        let (_, mail_host) = account_sign_in(account);
-        let email = (other.is_none() && choice != "manual").then_some(account.email.as_str());
-        dav.trust_saved(&home, &first.trust, email, mail_host.as_deref());
-        // The home is the caller's, listed or not (`address_books`).
-        dav.trust_home(&home);
+        (_, Some(_)) => {
+            let (on, off) = readable(&reader, books);
+            skipped(ticket, &off);
+            books = on;
+        }
+        (Reader::Dav(dav), None) => {
+            // The servers its discovery trusted, as it trusted them:
+            // another shard of the same provider stays trusted, nothing
+            // else does. Only a book found with the account's own sign-in
+            // may fall back on the account's email domain and mail
+            // server; one typed by hand, or with a sign-in of its own,
+            // never widens to them.
+            let (_, mail_host) = account_sign_in(account);
+            let email = (other.is_none() && choice != "manual").then_some(account.email.as_str());
+            dav.trust_saved(&home, &first.trust, email, mail_host.as_deref());
+            // The home is the caller's, listed or not (`address_books`).
+            dav.trust_home(&home);
+        }
+        (Reader::Graph(_), None) => {}
     }
     // A provider's server refused the token: a new one, once.
     let mut renewed = false;
     // Address books added on the server since come in; those gone go.
     // A listing that fails changes nothing: the books kept are read. An
     // address book's own address, typed as the home, has nothing more to
-    // list (and listing it would name every card on every sync).
+    // list (and listing it would name every card on every sync). Graph
+    // lists its contacts folders.
     let home_is_book = books.iter().any(|b| same_collection(&b.url, &home));
-    let home_listed = provider.is_none() || dav.trusts(&home);
-    if !home.is_empty() && !home_is_book && home_listed {
+    let home_listed = provider.is_none() || reader.trusts(&home);
+    let listing = match &reader {
+        Reader::Dav(_) => !home.is_empty() && !home_is_book && home_listed,
+        Reader::Graph(_) => true,
+    };
+    if listing {
         let listed = loop {
-            let listed = dav.address_books(&home).await;
+            let listed = match &reader {
+                Reader::Dav(dav) => dav.address_books(&home).await,
+                Reader::Graph(graph) => graph.books().await,
+            };
             if let (Err(CardDavError::WrongPassword), Some(p), false) = (&listed, provider, renewed)
             {
                 if !ticket.current() {
                     return;
                 }
                 renewed = true;
-                match renewed_dav(login, p).await {
-                    Ok(d) => {
-                        dav = d;
+                match renewed_reader(login, p).await {
+                    Ok(r) => {
+                        reader = r;
                         continue;
                     }
                     Err(code) => {
@@ -1269,6 +1440,11 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
             }
             break listed;
         };
+        let kind = reader.kind();
+        let home = match &reader {
+            Reader::Dav(_) => home.clone(),
+            Reader::Graph(_) => piuma_core::graph::home(),
+        };
         match listed {
             Ok(remote) => {
                 if !remote.books.is_empty() {
@@ -1276,11 +1452,15 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
                         let kept = keep_books(
                             &db,
                             account.id,
-                            &home,
-                            &remote.books,
-                            &remote.untrusted,
-                            &first.trust,
-                            other.as_deref().unwrap_or(""),
+                            BooksFound {
+                                kind,
+                                home: &home,
+                                books: &remote.books,
+                                untrusted: &remote.untrusted,
+                                trust: &first.trust,
+                                username: other.as_deref().unwrap_or(""),
+                                replace_all: false,
+                            },
                         );
                         if kept.is_ok() {
                             if let Ok(b) = db.address_books(Some(account.id)) {
@@ -1301,7 +1481,7 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
             Err(_) => {}
         }
     }
-    let (books, off) = readable(&dav, books);
+    let (books, off) = readable(&reader, books);
     skipped(ticket, &off);
     let mut failed = false;
     let (mut done, mut total) = (0u32, 0u32);
@@ -1318,7 +1498,7 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
                 continue 'books;
             };
             (done, total) = (done_before, total_before);
-            let result = dav
+            let result = reader
                 .sync(&book.url, &book.state, &known, |w| {
                     match w {
                         ContactWrite::Planned(n) => {
@@ -1348,9 +1528,9 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
                     return;
                 }
                 renewed = true;
-                match renewed_dav(login, p).await {
-                    Ok(d) => {
-                        dav = d;
+                match renewed_reader(login, p).await {
+                    Ok(r) => {
+                        reader = r;
                         continue;
                     }
                     Err(code) => {
@@ -1384,13 +1564,15 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
     }
 }
 
-/// The address books a sync may read, and those left out: only those on
-/// a server trusted with the sign-in are read. One kept from before
-/// (`keep_books` keeps those a listing now puts on another server) is
-/// said, never sent the sign-in; `CardDav::sync` refuses them too with a
-/// provider's token.
-fn readable(dav: &CardDav, books: Vec<AddressBook>) -> (Vec<AddressBook>, Vec<AddressBook>) {
-    books.into_iter().partition(|b| dav.trusts(&b.url))
+/// The address books a sync may read, and those left out: only those of
+/// the reader's kind, on a server trusted with the sign-in, are read. One
+/// kept from before (`keep_books` keeps those a listing now puts on
+/// another server) is said, never sent the sign-in; `CardDav::sync` and
+/// `Graph::sync` refuse them too with a provider's token.
+fn readable(reader: &Reader, books: Vec<AddressBook>) -> (Vec<AddressBook>, Vec<AddressBook>) {
+    books
+        .into_iter()
+        .partition(|b| b.kind == reader.kind() && reader.trusts(&b.url))
 }
 
 /// Says on each address book left out that its server isn't trusted,
@@ -1775,11 +1957,37 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let a = store.add_account(&account()).unwrap();
         let first = found(&["https://dav.example.com/alex/a/"], "kept-trust");
-        keep_books(&store, a, &first.home, &first.books, &[], &first.trust, "").unwrap();
+        keep_books(
+            &store,
+            a,
+            BooksFound {
+                kind: "carddav",
+                home: &first.home,
+                books: &first.books,
+                untrusted: &[],
+                trust: &first.trust,
+                username: "",
+                replace_all: false,
+            },
+        )
+        .unwrap();
         // The next listing: the first book gone, another one in.
         let kept = store.address_books(Some(a)).unwrap()[0].trust.clone();
         let next = found(&["https://dav.example.com/alex/b/"], "");
-        keep_books(&store, a, &next.home, &next.books, &[], &kept, "").unwrap();
+        keep_books(
+            &store,
+            a,
+            BooksFound {
+                kind: "carddav",
+                home: &next.home,
+                books: &next.books,
+                untrusted: &[],
+                trust: &kept,
+                username: "",
+                replace_all: false,
+            },
+        )
+        .unwrap();
         let books = store.address_books(Some(a)).unwrap();
         assert_eq!(
             books
@@ -1800,7 +2008,8 @@ mod tests {
         // The look that was on its way finds a book: it isn't kept.
         assert!(!keep_looked(
             look.ticket,
-            &found(&["https://dav.example.com/alex/c/"], "")
+            &found(&["https://dav.example.com/alex/c/"], ""),
+            "carddav"
         ));
         assert!(books_of(&a).is_empty());
         assert_eq!(
@@ -1814,7 +2023,8 @@ mod tests {
         let ticket = start(id, Activity::Looking).unwrap();
         assert!(keep_looked(
             ticket.ticket,
-            &found(&["https://dav.example.com/alex/c/"], "")
+            &found(&["https://dav.example.com/alex/c/"], ""),
+            "carddav"
         ));
         drop(ticket);
         let sync = start(id, Activity::Syncing { done: 0, total: 0 }).unwrap();
@@ -1844,7 +2054,8 @@ mod tests {
         forget_account(id);
         assert!(!keep_looked(
             look.ticket,
-            &found(&["https://dav.example.com/alex/c/"], "")
+            &found(&["https://dav.example.com/alex/c/"], ""),
+            "carddav"
         ));
         assert!(books_of(&a).is_empty());
         drop(look);
@@ -1865,12 +2076,13 @@ mod tests {
         {
             let db = store().unwrap();
             let typed = found(&["https://contacts.example.org/alex/"], "");
-            keep_found(&db, a.id, &typed, "alex2").unwrap();
+            keep_found(&db, a.id, &typed, "alex2", "carddav").unwrap();
             db.set_setting(&choice_key(id), "manual").unwrap();
         }
         assert!(!keep_looked(
             look.ticket,
-            &found(&["https://dav.example.com/alex/c/"], "")
+            &found(&["https://dav.example.com/alex/c/"], ""),
+            "carddav"
         ));
         let books = books_of(&a);
         assert_eq!(
@@ -2220,7 +2432,7 @@ mod tests {
             untrusted: Vec::new(),
             trust: base.clone(),
         };
-        keep_found(&store().unwrap(), a.id, &found, "").unwrap();
+        keep_found(&store().unwrap(), a.id, &found, "", "carddav").unwrap();
     }
 
     fn sync_now(a: &Account, login: &Login) {
@@ -2281,7 +2493,8 @@ mod tests {
         assert_eq!(choice_for("oauth".into(), false), "oauth");
         assert_eq!(choice_for("consent".into(), true), "consent");
         assert!(contacts_provider("google").is_some());
-        assert!(contacts_provider("microsoft").is_none());
+        assert!(contacts_provider("microsoft").is_some());
+        assert!(contacts_provider("nobody").is_none());
     }
 
     #[test]
@@ -2321,7 +2534,7 @@ mod tests {
         assert_ne!(s.server, "example.com");
         assert!(books_of(&a).is_empty());
         // Left unticked on Google's page: said so, and a look keeps it.
-        after_consent(id, "google", Some(false));
+        after_consent(id, "google", Some(false), true);
         assert_eq!(
             contacts_status(id).unwrap().state,
             ContactsState::ConsentDeclined
@@ -2331,7 +2544,7 @@ mod tests {
         // Granted: looked for again. A look or sync on its way with the
         // old sign-in stops counting, and the account is free at once.
         let busy = start(id, Activity::Looking).unwrap();
-        after_consent(id, "google", Some(true));
+        after_consent(id, "google", Some(true), true);
         assert_eq!(choice_of(&a), "");
         assert!(!busy.ticket.current());
         assert!(busy.ticket.store().is_none());
@@ -2342,16 +2555,16 @@ mod tests {
             .unwrap()
             .set_setting(&choice_key(id), "off")
             .unwrap();
-        after_consent(id, "google", Some(true));
+        after_consent(id, "google", Some(true), true);
         assert_eq!(choice_of(&a), "off");
         // A provider without contacts changes nothing.
         store().unwrap().set_setting(&choice_key(id), "").unwrap();
-        after_consent(id, "microsoft", Some(false));
+        after_consent(id, "nobody", Some(false), true);
         assert_eq!(choice_of(&a), "");
         // An account removed meanwhile gets no choice back.
         let gone = google_account("gone@example.com");
         store().unwrap().remove_account(gone.id).unwrap();
-        after_consent(gone.id.0, "google", Some(false));
+        after_consent(gone.id.0, "google", Some(false), true);
         assert_eq!(choice_of(&gone), "");
     }
 
@@ -2384,7 +2597,7 @@ mod tests {
         let db = store().unwrap();
         let mut first = found(&[google, evil], origin);
         first.home = home.into();
-        keep_found(&db, a.id, &first, "").unwrap();
+        keep_found(&db, a.id, &first, "", "carddav").unwrap();
         // A later listing names the other one on a server not trusted:
         // its row is kept (its cards stay), as `sync_account` does...
         let remote = [RemoteBook {
@@ -2392,7 +2605,20 @@ mod tests {
             name: "Contacts".into(),
         }];
         let trust = db.address_books(Some(a.id)).unwrap()[0].trust.clone();
-        keep_books(&db, a.id, home, &remote, &[evil.into()], &trust, "").unwrap();
+        keep_books(
+            &db,
+            a.id,
+            BooksFound {
+                kind: "carddav",
+                home,
+                books: &remote,
+                untrusted: &[evil.into()],
+                trust: &trust,
+                username: "",
+                replace_all: false,
+            },
+        )
+        .unwrap();
         let reloaded = db.address_books(Some(a.id)).unwrap();
         drop(db);
         assert_eq!(reloaded.len(), 2);
@@ -2400,7 +2626,7 @@ mod tests {
         // said.
         let dav = CardDav::new(&Auth::Bearer("ya29.test".into()), &[]).unwrap();
         dav.trust_provider("google");
-        let (read, left_out) = readable(&dav, reloaded);
+        let (read, left_out) = readable(&Reader::Dav(dav), reloaded);
         assert_eq!(
             left_out.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(),
             [evil]
@@ -2421,7 +2647,7 @@ mod tests {
         .unwrap();
         dav.trust_saved(home, origin, None, None);
         dav.trust_home(home);
-        let (read, left_out) = readable(&dav, books_of(&a));
+        let (read, left_out) = readable(&Reader::Dav(dav), books_of(&a));
         assert_eq!(left_out.len(), 1);
         assert_eq!(read.len(), 1);
     }
@@ -2434,7 +2660,7 @@ mod tests {
         // A book kept on another server (a copy changed by hand, say):
         // never read with the token, and no request is made at all.
         let elsewhere = found(&["https://dav.example.com/alex/contacts/"], "");
-        keep_found(&store().unwrap(), a.id, &elsewhere, "").unwrap();
+        keep_found(&store().unwrap(), a.id, &elsewhere, "", "carddav").unwrap();
         let busy = start(id, Activity::Syncing { done: 0, total: 0 }).unwrap();
         block_on(sync_account(&a, &google_login(true), &busy));
         drop(busy);
@@ -2468,7 +2694,7 @@ mod tests {
         open();
         let a = google_account("declined.after@example.com");
         keep_google_book(&a, &[]);
-        after_consent(a.id.0, "google", Some(false));
+        after_consent(a.id.0, "google", Some(false), true);
         sync_now(&a, &google_login(false));
         assert_eq!(books_of(&a)[0].error.as_deref(), Some("consent"));
         assert_eq!(
@@ -2574,6 +2800,376 @@ mod tests {
         assert_eq!(due_after(&books, "", now + EVERY, EVERY), Due::Sync);
         // A sync again still sends it nothing.
         sync_now(&a, &login);
+        assert!(evil_seen.lock().unwrap().is_empty());
+    }
+
+    /// Stands for Microsoft in these tests, for the whole run: Graph (no
+    /// folders, one contact in the default one, for "gtok-good" only; any
+    /// other token is refused) and the token endpoint. Mail's token is
+    /// asked for with Outlook's scopes; the contacts token with Graph's, by
+    /// refresh token: "ms-ok" a good one, "ms-stale-…" a stale one the
+    /// first time, "ms-noconsent" a refusal for want of consent,
+    /// "ms-rejected" a refusal, "ms-offline" a server error.
+    struct MicrosoftServer {
+        base: String,
+        seen: Seen,
+    }
+
+    fn microsoft_server() -> &'static MicrosoftServer {
+        static SERVER: std::sync::OnceLock<MicrosoftServer> = std::sync::OnceLock::new();
+        SERVER.get_or_init(|| {
+            piuma_core::jmap::allow_loopback_http_for_tests();
+            let asked: Mutex<std::collections::HashSet<String>> = Default::default();
+            let base_at: std::sync::Arc<std::sync::OnceLock<String>> = Default::default();
+            let base_of = base_at.clone();
+            let (base, seen) = serve(move |method, path, auth, body| {
+                let base = base_of.get().cloned().unwrap_or_default();
+                if method == "POST" && path == "/token" {
+                    let refresh = url::form_urlencoded::parse(body.as_bytes())
+                        .find(|(k, _)| k == "refresh_token")
+                        .map(|(_, v)| v.into_owned())
+                        .unwrap_or_default();
+                    if !body.contains("graph.microsoft.com") {
+                        // Mail's own token: never good on Graph.
+                        return (200, r#"{"access_token":"mail-token","expires_in":3600}"#.into());
+                    }
+                    let token = match refresh.as_str() {
+                        "ms-ok" => "gtok-good".to_owned(),
+                        r if r.starts_with("ms-stale") => {
+                            if asked.lock().unwrap().insert(r.to_owned()) {
+                                format!("gtok-stale-{r}")
+                            } else {
+                                "gtok-good".to_owned()
+                            }
+                        }
+                        "ms-noconsent" => {
+                            return (
+                                400,
+                                r#"{"error":"invalid_grant","suberror":"consent_required","error_description":"AADSTS65001: not consented"}"#.into(),
+                            )
+                        }
+                        "ms-offline" => return (503, "{}".into()),
+                        _ => return (400, r#"{"error":"invalid_grant"}"#.into()),
+                    };
+                    return (
+                        200,
+                        format!(r#"{{"access_token":"{token}","expires_in":3600}}"#),
+                    );
+                }
+                if auth != "Bearer gtok-good" {
+                    return (401, String::new());
+                }
+                let (route, query) = path.split_once('?').unwrap_or((path, ""));
+                match (method, route) {
+                    ("GET", "/v1.0/me/contactFolders") => (200, r#"{"value":[]}"#.into()),
+                    // The default folder's id, from one of its contacts.
+                    ("GET", "/v1.0/me/contacts") => {
+                        (200, r#"{"value":[{"id":"m1","parentFolderId":"DEF"}]}"#.into())
+                    }
+                    ("GET", "/v1.0/me/contactFolders/DEF/contacts/delta") => {
+                        let value = if query.contains("deltatoken") {
+                            String::new()
+                        } else {
+                            r#"{"id":"m1","changeKey":"k1","displayName":"Ada Lovelace","emailAddresses":[{"address":"ada@example.org"}]}"#.into()
+                        };
+                        (
+                            200,
+                            format!(
+                                r#"{{"value":[{value}],"@odata.deltaLink":"{base}/v1.0/me/contactFolders/DEF/contacts/delta?$deltatoken=d1"}}"#
+                            ),
+                        )
+                    }
+                    _ => (404, String::new()),
+                }
+            });
+            let _ = base_at.set(base.clone());
+            piuma_core::graph::serve_graph_for_tests(&base);
+            MicrosoftServer { base, seen }
+        })
+    }
+
+    /// A Microsoft sign-in whose token endpoint is [microsoft_server]'s,
+    /// with mail's token in hand.
+    fn microsoft_login(refresh: &str) -> Login {
+        use piuma_core::oauth::{Client, Grant, Session, Stored, Zeroizing};
+        let base = &microsoft_server().base;
+        let mut provider = piuma_core::oauth::provider("microsoft").unwrap().clone();
+        provider.token_url = format!("{base}/token");
+        let stored = Stored {
+            provider: "microsoft".into(),
+            client: Client {
+                client_id: "test".into(),
+                client_secret: None,
+                tenant: None,
+            },
+            refresh_token: refresh.into(),
+        };
+        let session = Session::with_provider(provider, stored, |_| Ok(()));
+        block_on(session.seed_grant(&Grant {
+            access_token: Zeroizing::new("mail-token".into()),
+            refresh_token: None,
+            expires_in: 3600,
+            scopes: Some(vec![
+                "https://outlook.office.com/IMAP.AccessAsUser.All".into(),
+                "https://outlook.office.com/SMTP.Send".into(),
+            ]),
+        }));
+        Login::oauth(std::sync::Arc::new(session))
+    }
+
+    fn microsoft_account(email: &str) -> Account {
+        let a = added(email);
+        store()
+            .unwrap()
+            .set_setting(&crate::login::oauth_key(a.id.0), "microsoft")
+            .unwrap();
+        a
+    }
+
+    /// Keeps Graph's default folder for `a`, as a look finds it.
+    fn keep_graph_book(a: &Account) {
+        let found = Found {
+            home: piuma_core::graph::home(),
+            books: vec![RemoteBook {
+                url: piuma_core::graph::default_book(),
+                name: "Contacts".into(),
+            }],
+            untrusted: Vec::new(),
+            trust: String::new(),
+        };
+        keep_found(&store().unwrap(), a.id, &found, "", "graph").unwrap();
+    }
+
+    #[test]
+    fn microsoft_reads_its_contacts_from_graph_alone() {
+        open();
+        let server = microsoft_server();
+        let a = microsoft_account("graph.look@example.com");
+        let id = a.id.0;
+        // Kept by a version without Microsoft contacts: looked at again.
+        store()
+            .unwrap()
+            .set_setting(&choice_key(id), "oauth")
+            .unwrap();
+        assert_eq!(contacts_status(id).unwrap().state, ContactsState::Unknown);
+        // Looked for on Graph, not the email's domain.
+        assert_eq!(contacts_status(id).unwrap().server, host_of(&server.base));
+        block_on(look(a.clone(), microsoft_login("ms-ok")));
+        let books = books_of(&a);
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0].kind, "graph");
+        assert_eq!(books[0].url, format!("{}/v1.0/me/contacts", server.base));
+        let s = contacts_status(id).unwrap();
+        assert_eq!(
+            (s.via, s.provider.as_str()),
+            (ContactsVia::Provider, "Microsoft")
+        );
+        // Read with the mail check's sync: Graph's token, never mail's.
+        let b = microsoft_account("graph.sync@example.com");
+        keep_graph_book(&b);
+        sync_now(&b, &microsoft_login("ms-ok"));
+        let book = books_of(&b).remove(0);
+        assert_eq!((book.cards, book.error.as_deref()), (1, None));
+        assert!(book.synced.is_some());
+        assert!(book.state.sync_token.unwrap().ends_with("deltatoken=d1"));
+        // Again: the delta link kept, nothing more to read.
+        sync_now(&b, &microsoft_login("ms-ok"));
+        assert_eq!(books_of(&b)[0].cards, 1);
+        let seen = server.seen.lock().unwrap().clone();
+        for request in &seen {
+            assert!(
+                request.starts_with("POST /token") || request.contains("/v1.0/me/"),
+                "{request}"
+            );
+            assert!(!request.ends_with("Bearer mail-token"), "{request}");
+        }
+        assert!(seen.iter().any(|r| r.contains("deltatoken=d1")));
+    }
+
+    #[test]
+    fn microsoft_without_consent_asks_for_it_and_never_on_a_mail_check() {
+        open();
+        let a = microsoft_account("graph.consent@example.com");
+        let id = a.id.0;
+        // A new Microsoft sign-in asks for mail alone: the card is left
+        // to ask for the OK.
+        after_consent(id, "microsoft", None, false);
+        assert_eq!(choice_of(&a), "");
+        block_on(look(a.clone(), microsoft_login("ms-noconsent")));
+        assert_eq!(choice_of(&a), "consent");
+        // Signing in again (mail alone) keeps it so.
+        after_consent(id, "microsoft", Some(false), false);
+        assert_eq!(choice_of(&a), "consent");
+        assert!(books_of(&a).is_empty());
+        let s = contacts_status(id).unwrap();
+        assert_eq!(s.state, ContactsState::NeedsConsent);
+        assert_eq!(s.provider, "Microsoft");
+        assert_eq!(due_after(&[], "consent", now_secs(), EVERY), Due::Nothing);
+        // Not granted on the page "Allow in the browser" opened: said so.
+        after_consent(id, "microsoft", Some(false), true);
+        assert_eq!(
+            contacts_status(id).unwrap().state,
+            ContactsState::ConsentDeclined
+        );
+        // A sign-in for mail alone leaves that as it is too.
+        after_consent(id, "microsoft", Some(false), false);
+        after_consent(id, "microsoft", None, false);
+        assert_eq!(choice_of(&a), "declined");
+        // Granted before, then a sign-in for mail alone: the Graph token
+        // still comes, so contacts are looked for again.
+        after_consent(id, "microsoft", Some(true), false);
+        assert_eq!(choice_of(&a), "");
+        store()
+            .unwrap()
+            .set_setting(&choice_key(id), "declined")
+            .unwrap();
+        // Granted on the card's page: looked for again, and found.
+        after_consent(id, "microsoft", Some(true), true);
+        assert_eq!(choice_of(&a), "");
+        block_on(look(a.clone(), microsoft_login("ms-ok")));
+        assert_eq!(books_of(&a).len(), 1);
+    }
+
+    #[test]
+    fn a_refused_graph_token_is_renewed_once() {
+        open();
+        let server = microsoft_server();
+        // Looking: renewed, then found.
+        let a = microsoft_account("graph.renew.look@example.com");
+        block_on(look(a.clone(), microsoft_login("ms-stale-look")));
+        assert_eq!(books_of(&a).len(), 1);
+        let case = |email: &str, refresh: &str| {
+            let a = microsoft_account(email);
+            keep_graph_book(&a);
+            sync_now(&a, &microsoft_login(refresh));
+            books_of(&a).remove(0)
+        };
+        // Syncing: renewed, then read.
+        let b = case("graph.renew.sync@example.com", "ms-stale-sync");
+        assert_eq!((b.error, b.cards), (None, 1));
+        let seen = server.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter()
+                .filter(|r| r.ends_with("Bearer gtok-stale-ms-stale-sync"))
+                .count(),
+            1
+        );
+        // Consent taken back, the sign-in refused, Microsoft unreachable.
+        let b = case("graph.revoked@example.com", "ms-noconsent");
+        assert_eq!(b.error.as_deref(), Some("consent"));
+        let b = case("graph.rejected@example.com", "ms-rejected");
+        assert_eq!(b.error.as_deref(), Some("sign-in"));
+        let b = case("graph.offline@example.com", "ms-offline");
+        assert_eq!(b.error.as_deref(), Some("unreachable"));
+        assert_eq!(b.synced, None);
+    }
+
+    #[test]
+    fn an_address_typed_replaces_graph_s_folders_too() {
+        open();
+        let a = microsoft_account("graph.typed@example.com");
+        keep_graph_book(&a);
+        let typed = found(&["https://dav.example.com/alex/a/"], "");
+        let db = store().unwrap();
+        keep_found(&db, a.id, &typed, "", "carddav").unwrap();
+        drop(db);
+        // Only what was typed: the next sync reads it, not Graph.
+        let books = books_of(&a);
+        assert_eq!(
+            books
+                .iter()
+                .map(|b| (b.kind.as_str(), b.url.as_str()))
+                .collect::<Vec<_>>(),
+            [("carddav", "https://dav.example.com/alex/a/")]
+        );
+    }
+
+    #[test]
+    fn sync_now_reads_nothing_while_left_unticked() {
+        open();
+        let server = microsoft_server();
+        let a = microsoft_account("graph.declined.sync@example.com");
+        keep_graph_book(&a);
+        store()
+            .unwrap()
+            .set_setting(&choice_key(a.id.0), "declined")
+            .unwrap();
+        block_on(sync_or_look(
+            a.clone(),
+            microsoft_login("ms-stale-declined"),
+        ))
+        .unwrap();
+        // No token asked for Graph, nothing read, the book as it was.
+        let seen = server.seen.lock().unwrap().clone();
+        assert!(!seen.iter().any(|r| r.contains("ms-stale-declined")));
+        let b = books_of(&a).remove(0);
+        assert_eq!((b.synced, b.error), (None, None));
+        assert!(activity(a.id.0).is_none());
+        assert_eq!(choice_of(&a), "declined");
+    }
+
+    #[test]
+    fn left_unticked_stays_said_so_whatever_a_look_meets() {
+        open();
+        let a = microsoft_account("graph.declined@example.com");
+        let id = a.id.0;
+        // A new sign-in that didn't grant contacts: the card asks for the
+        // OK at once.
+        after_consent(id, "microsoft", Some(false), false);
+        assert_eq!(choice_of(&a), "consent");
+        after_consent(id, "microsoft", Some(false), true);
+        assert_eq!(choice_of(&a), "declined");
+        // The card reads again after the page, and Microsoft can't be
+        // reached: still said so.
+        block_on(look(a.clone(), microsoft_login("ms-offline")));
+        assert_eq!(choice_of(&a), "declined");
+        // A look already on its way that fails says nothing over it.
+        let busy = start(id, Activity::Looking).unwrap();
+        found_or_not(
+            a.clone(),
+            microsoft_login("ms-offline"),
+            busy,
+            Err(CardDavError::WrongPassword),
+            "graph",
+        );
+        assert_eq!(choice_of(&a), "declined");
+        assert_eq!(
+            contacts_status(id).unwrap().state,
+            ContactsState::ConsentDeclined
+        );
+    }
+
+    #[test]
+    fn a_carddav_book_is_never_read_with_graph_s_token() {
+        open();
+        let (_, evil_seen) = untrusted_server();
+        let elsewhere = ELSEWHERE.get().unwrap().clone();
+        let a = microsoft_account("graph.mixed@example.com");
+        keep_graph_book(&a);
+        let found = Found {
+            home: elsewhere.clone(),
+            books: vec![RemoteBook {
+                url: elsewhere.clone(),
+                name: "Other".into(),
+            }],
+            untrusted: Vec::new(),
+            trust: String::new(),
+        };
+        // Kept beside it (never in the app: a book of another kind).
+        let db = store().unwrap();
+        let id = db
+            .add_address_book(Some(a.id), "carddav", &found.home, &elsewhere, "Other", "")
+            .unwrap();
+        drop(db);
+        sync_now(&a, &microsoft_login("ms-ok"));
+        let books = books_of(&a);
+        // Graph's listing leaves the other kind's row alone...
+        assert_eq!(books.len(), 2);
+        let other = books.iter().find(|b| b.id == id).unwrap();
+        let graph = books.iter().find(|b| b.id != id).unwrap();
+        assert_eq!((graph.cards, graph.error.as_deref()), (1, None));
+        // ...but never reads it: said, no request at all.
+        assert_eq!(other.error.as_deref(), Some("untrusted"));
         assert!(evil_seen.lock().unwrap().is_empty());
     }
 }

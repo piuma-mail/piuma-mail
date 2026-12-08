@@ -230,6 +230,69 @@ void main() {
       await _done(tester);
     });
 
+    testWidgets('$where: Microsoft asks for its OK once and reads Graph', (
+      tester,
+    ) async {
+      // Where every Microsoft account starts: its sign-in asks for mail
+      // alone, contacts only from this card.
+      final demo = DemoMailSource(now: _now)
+        ..contacts[_work] = const ContactsStatus(
+          state: ContactsState.needsConsent,
+          domain: 'outlook.com',
+          via: ContactsVia.provider,
+          provider: 'Microsoft',
+          graph: true,
+        );
+      await _account(tester, phone: phone, demo: demo);
+      expect(
+        _inCard('Microsoft needs your OK before Piuma can read your contacts.'),
+        findsOneWidget,
+      );
+      await tester.tap(_inCard('Allow in the browser'));
+      await _wait(tester);
+      expect(_inCard('286 contacts · synced just now'), findsOneWidget);
+      expect(_inCard('Graph · Microsoft'), findsOneWidget);
+      expect(_inCard('CardDAV · Microsoft'), findsNothing);
+      expect(_inCard('Change address'), findsNothing);
+      // Synced again, and turned off: still Graph's.
+      await tester.tap(_inCard('Sync now'));
+      await _wait(tester);
+      expect(_inCard('Graph · Microsoft'), findsOneWidget);
+      await _done(tester);
+    });
+
+    testWidgets('$where: contacts Microsoft didn’t share are said', (
+      tester,
+    ) async {
+      final demo = DemoMailSource(now: _now)
+        ..contactsGranted = false
+        ..contacts[_work] = const ContactsStatus(
+          state: ContactsState.needsConsent,
+          domain: 'contoso.example',
+          via: ContactsVia.provider,
+          provider: 'Microsoft',
+          graph: true,
+        );
+      await _account(tester, phone: phone, demo: demo);
+      await tester.tap(_inCard('Allow in the browser'));
+      await _wait(tester);
+      expect(
+        _inCard(
+          'Microsoft didn’t share your contacts. Allow it on Microsoft’s '
+          'page; for a work account, your admin may need to allow it.',
+        ),
+        findsOneWidget,
+      );
+      // No box to tick on Microsoft's page.
+      expect(find.textContaining('tick the box'), findsNothing);
+      expect(_inCard('Your mail keeps working either way.'), findsOneWidget);
+      demo.contactsGranted = true;
+      await tester.tap(_inCard('Try again'));
+      await _wait(tester);
+      expect(_inCard('Graph · Microsoft'), findsOneWidget);
+      await _done(tester);
+    });
+
     testWidgets('$where: Google out of reach offers to try again, not an '
         'address', (tester) async {
       final demo = DemoMailSource(now: _now)
@@ -681,6 +744,21 @@ void main() {
     }
   }
 
+  // Microsoft's states: Google's layouts with Microsoft's words.
+  for (final phone in [false, true]) {
+    for (final dark in [false, true]) {
+      final name = '${phone ? 'phone' : 'desktop'}_${dark ? 'dark' : 'light'}';
+      testWidgets('contacts_card_microsoft_$name golden', (tester) async {
+        await _board(tester, phone: phone, dark: dark, states: _microsoft);
+        await expectLater(
+          find.byKey(const ValueKey('board')),
+          matchesGoldenFile('goldens/contacts_card_microsoft_$name.png'),
+        );
+        await _done(tester);
+      }, tags: ['golden']);
+    }
+  }
+
   testWidgets('phone contacts sheet golden', (tester) async {
     await _account(tester, account: 'Personal', phone: true);
     await tester.tap(_inCard('Enter its address'));
@@ -731,6 +809,22 @@ final _google = <ContactsStatus>[
     via: ContactsVia.provider,
     provider: 'Google',
   ),
+];
+
+/// A Microsoft account's card in each of its states.
+final _microsoft = <ContactsStatus>[
+  for (final s in _google)
+    ContactsStatus(
+      state: s.state,
+      count: s.count,
+      syncedAt: s.syncedAt,
+      server: s.server.isEmpty ? '' : 'graph.microsoft.com',
+      domain: 'outlook.com',
+      via: s.via,
+      provider: 'Microsoft',
+      problem: s.problem,
+      graph: true,
+    ),
 ];
 
 /// Every state of the card, one above the other: those of an account

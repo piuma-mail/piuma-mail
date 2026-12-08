@@ -3852,30 +3852,33 @@ class DemoMailSource extends MailSource {
     return _found(accountId, 'dav.$domain', ContactsVia.account);
   }
 
-  /// Whether the person ticks contacts on the demo's Google page.
+  /// Whether the person grants contacts on the demo's provider page.
   bool contactsGranted = true;
 
   @override
   Future<ContactsStatus> allowContacts(int accountId) async {
     final s = _contacts(accountId);
     await Future<void>.delayed(contactsDelay);
+    final server = s.graph ? 'graph.microsoft.com' : 'www.googleapis.com';
     if (!contactsGranted) {
       return contacts[accountId] = ContactsStatus(
         state: ContactsState.consentDeclined,
-        server: 'www.googleapis.com',
+        server: server,
         domain: s.domain,
         via: ContactsVia.provider,
         provider: s.provider,
+        graph: s.graph,
       );
     }
     return contacts[accountId] = ContactsStatus(
       state: ContactsState.on,
       count: 286,
       syncedAt: now,
-      server: 'www.googleapis.com',
+      server: server,
       domain: s.domain,
       via: ContactsVia.provider,
       provider: s.provider,
+      graph: s.graph,
     );
   }
 
@@ -3893,6 +3896,7 @@ class DemoMailSource extends MailSource {
       via: s.via,
       username: s.username,
       provider: s.provider,
+      graph: s.graph,
     );
   }
 

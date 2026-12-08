@@ -4,8 +4,9 @@
 //! to one: the cards are a read-only copy on this device.
 //!
 //! This is what every kind of address book gives the store: CardDAV
-//! (`carddav.rs`, vCards read by `vcard.rs`) today; Microsoft Graph and
-//! JMAP for Contacts give the same [`Card`]s and [`ContactWrite`]s.
+//! (`carddav.rs`, vCards read by `vcard.rs`) and Microsoft Graph
+//! (`graph.rs`); JMAP for Contacts will give the same [`Card`]s and
+//! [`ContactWrite`]s.
 
 use std::io::Cursor;
 

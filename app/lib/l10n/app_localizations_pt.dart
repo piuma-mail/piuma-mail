@@ -8428,6 +8428,16 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
+  String contactsFromGraph(String provider) {
+    return 'Graph · $provider';
+  }
+
+  @override
+  String contactsGraphDeclined(String provider) {
+    return 'O $provider não compartilhou seus contatos. Permita na página do $provider; em uma conta de trabalho, talvez o administrador precise permitir.';
+  }
+
+  @override
   String contactsProviderCantRead(String provider) {
     return 'Não foi possível ler seus contatos do $provider agora.';
   }

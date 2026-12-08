@@ -121,15 +121,17 @@ enum ContactsState {
   /// already here stay and are still suggested.
   failed,
 
-  /// An account that signs in with a provider's page without contacts
-  /// yet (Microsoft): not yet.
+  /// An account that signs in with the page of a provider Piuma reads
+  /// no contacts from.
   unavailable,
 
-  /// Google, the contacts scope never asked for (an account added
-  /// before): "Allow in the browser" ([allow_contacts]).
+  /// The contacts scope never granted: a Google account added before
+  /// contacts, or any Microsoft account until the person allows it
+  /// (the sign-in asks for mail alone). "Allow in the browser"
+  /// ([allow_contacts]).
   needsConsent,
 
-  /// Google, the contacts box left unticked on Google's page.
+  /// The contacts scope not granted on the provider's page.
   consentDeclined,
 }
 
@@ -160,7 +162,7 @@ class ContactsStatus {
   final ContactsProblem? problem;
 
   /// The provider whose page the account signs in with, when it reads
-  /// contacts that way ("Google"); empty otherwise.
+  /// contacts that way ("Google", "Microsoft"); empty otherwise.
   final String provider;
 
   const ContactsStatus({

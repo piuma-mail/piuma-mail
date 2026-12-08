@@ -135,6 +135,23 @@ already). An address typed by hand never gets the token, only a sign-in the user
 token the server refuses is renewed once with the refresh token, and the contacts scope is checked
 again before it is used.
 
+A Microsoft account's contacts are read from Microsoft Graph (`core/src/graph.rs`), read only, with
+the delegated `Contacts.Read` scope. Microsoft gives one server's token per request, so the Graph
+token is a separate access token, asked for with the account's refresh token; the mail token
+(Outlook's audience) never goes to Graph, and the Graph token never goes to the mail servers. The
+Graph token is sent only to `https://graph.microsoft.com`, under `/v1.0/me/`: every request,
+`@odata.nextLink` and `@odata.deltaLink` (including a delta link kept on the device) is checked
+against that before it is made, and redirects are never followed. A token Graph refuses (401, 403)
+is renewed once. The Microsoft sign-in page asks for the mail scopes alone, so an organization where
+only administrators may consent never blocks mail; `Contacts.Read` is asked for only when the person
+taps "Allow in the browser" on the Contacts card (incremental consent: the same authorization-code
+flow with the mail scopes plus `Contacts.Read`, after which the Graph token comes from the refresh
+token). A missing consent (`consent_required`, AADSTS65001) is told apart from a revoked sign-in and
+only shows "Allow in the browser" on the Contacts card; it is never asked for on a mail check. Each answer is capped (4 MiB a page, 256 KiB a photo, at most 200,000 contacts and 5,000
+pages a sync, 500 folders), text fields are cut to 1 KiB, and a busy Graph (429, 503) is waited for
+as its `Retry-After` says, at most a minute and three times, before the sync gives up until the next
+mail check. Photos are read only for contacts with an email address and kept as thumbnails.
+
 ### Device-sync space
 
 Devices share settings through a folder on the user's own IMAP server, end-to-end encrypted with a key
