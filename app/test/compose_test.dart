@@ -15,11 +15,15 @@ import 'package:piuma_mail/settings/settings_screen.dart';
 
 final _now = DateTime(2026, 10, 15, 10, 30);
 
-Future<DemoMailSource> _pump(WidgetTester tester, {bool dark = false}) async {
+Future<DemoMailSource> _pump(
+  WidgetTester tester, {
+  bool dark = false,
+  DemoMailSource? demo,
+}) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final source = DemoMailSource(now: _now);
+  final source = demo ?? DemoMailSource(now: _now);
   await tester.pumpWidget(
     PiumaApp(
       initialDark: dark,
@@ -75,6 +79,19 @@ class _ManyPeople extends DemoMailSource {
   ];
 }
 
+/// The demo, noting what it is asked to suggest.
+class _AskedPeople extends DemoMailSource {
+  _AskedPeople() : super(now: _now);
+
+  final asked = <String>[];
+
+  @override
+  Future<List<Contact>> suggestRecipients(String typed, {int limit = 6}) {
+    asked.add(typed);
+    return super.suggestRecipients(typed, limit: limit);
+  }
+}
+
 /// Types in To on a Pixel-sized phone, keyboard up, with [count] matches.
 Future<void> _suggestMany(WidgetTester tester, int count) async {
   await _pumpPhone(
@@ -86,6 +103,7 @@ Future<void> _suggestMany(WidgetTester tester, int count) async {
   tester.view.viewInsets = const FakeViewPadding(bottom: 320);
   await tester.showKeyboard(_field(0));
   await tester.enterText(_field(0), 'amm');
+  await tester.pump(suggestDelay);
   await tester.pumpAndSettle();
 }
 
@@ -151,6 +169,7 @@ void main() {
     await _pump(tester);
     await tester.showKeyboard(_field(0));
     await tester.enterText(_field(0), 'gi');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('giulia.romano@posta.it'), findsOneWidget);
     expect(find.text('g.bassi@studio.it'), findsOneWidget);
@@ -170,6 +189,7 @@ void main() {
     );
     // Someone already there is not offered again.
     await tester.enterText(_field(0), 'g');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('giulia.romano@posta.it'), findsOneWidget);
     expect(find.text('g.bassi@studio.it'), findsNothing);
@@ -185,6 +205,7 @@ void main() {
     await _pump(tester);
     await tester.showKeyboard(_field(0));
     await tester.enterText(_field(0), 'gi');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     final rows = [
       'giulia.romano@posta.it',
@@ -198,6 +219,7 @@ void main() {
     expect(find.text('Wrote to you'), findsOneWidget);
     // The start of a word of the card's organization finds them too.
     await tester.enterText(_field(0), 'lumen');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('gianni@lumen.example.org · work'), findsOneWidget);
     expect(find.text('gianni.ferraro@example.net · home'), findsOneWidget);
@@ -220,6 +242,7 @@ void main() {
     }
     await tester.showKeyboard(_field(0));
     await tester.enterText(_field(0), 'gi');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('Contact'), findsNothing);
     expect(find.textContaining('gianni'), findsNothing);
@@ -233,11 +256,13 @@ void main() {
     // Three whole rows show at most (issue #36): the people written to
     // and the two addresses of the card.
     await tester.enterText(_field(0), 'gi');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('Contact'), findsNWidgets(2));
     expect(find.text('gianni@lumen.example.org · work'), findsOneWidget);
     expect(find.text('gianni.ferraro@example.net · home'), findsOneWidget);
     await tester.enterText(_field(0), 'gio');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('Wrote to you'), findsOneWidget);
   });
@@ -248,6 +273,7 @@ void main() {
     await _pumpPhone(tester);
     await tester.showKeyboard(_field(0));
     await tester.enterText(_field(0), 'gio');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('Subject'), findsOneWidget);
     expect(find.text('Wrote to'), findsNothing);
@@ -272,6 +298,7 @@ void main() {
             }
             await tester.showKeyboard(_field(field));
             await tester.enterText(_field(field), 'matteo@');
+            await tester.pump(suggestDelay);
             await tester.pumpAndSettle();
             expect(find.text('matteo@studio.it'), findsOneWidget);
             expect(find.text('Subject'), findsOneWidget);
@@ -317,6 +344,7 @@ void main() {
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
     await tester.showKeyboard(_field(2));
     await tester.enterText(_field(2), 'matteo@');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Subject'), findsOneWidget);
@@ -516,6 +544,7 @@ void main() {
     await _pumpPhone(tester);
     const long = 'someone.with.a.really.long.name@example.com,';
     await tester.enterText(_field(0), long);
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     final chip = find.text(long.substring(0, long.length - 1));
@@ -527,11 +556,33 @@ void main() {
     );
   });
 
+  testWidgets('suggestions are asked for once typing pauses', (tester) async {
+    final source = _AskedPeople();
+    await _pump(tester, demo: source);
+    await tester.showKeyboard(_field(0));
+    for (final typed in ['g', 'gi', 'giu']) {
+      await tester.enterText(_field(0), typed);
+      await tester.pump(suggestDelay ~/ 2);
+    }
+    expect(source.asked, isEmpty);
+    await tester.pump(suggestDelay);
+    expect(source.asked, ['giu']);
+    await tester.pumpAndSettle();
+    expect(find.text('giulia.romano@posta.it'), findsOneWidget);
+    // Cleared before the wait is over: nothing is asked.
+    await tester.enterText(_field(0), 'sar');
+    await tester.enterText(_field(0), '');
+    await tester.pump(suggestDelay * 2);
+    expect(source.asked, ['giu']);
+    expect(find.text('giulia.romano@posta.it'), findsNothing);
+  });
+
   testWidgets('a tap on a suggestion adds that person', (tester) async {
     final source = await _pump(tester);
     await _fromWork(tester);
     await tester.showKeyboard(_field(0));
     await tester.enterText(_field(0), 'sar');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     await tester.tap(find.text('sara@studio.it'));
     await tester.pumpAndSettle();
@@ -923,6 +974,7 @@ void main() {
       await tester.showKeyboard(_field(0));
       await tester.enterText(_field(0), 'Luca Bianchi <luca@studio.it>,');
       await tester.enterText(_field(0), 'gi');
+      await tester.pump(suggestDelay);
       await tester.pumpAndSettle();
       await expectLater(
         find.byType(MaterialApp),
@@ -935,6 +987,7 @@ void main() {
     await _pumpPhone(tester);
     await tester.showKeyboard(_field(0));
     await tester.enterText(_field(0), 'gi');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     await expectLater(
       find.byType(MaterialApp),

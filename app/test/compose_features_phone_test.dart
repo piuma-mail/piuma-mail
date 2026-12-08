@@ -234,6 +234,7 @@ void main() {
   testWidgets('a contact group in the phone recipient list', (tester) async {
     await _pump(tester, demo: DemoMailSource(now: _now, contactGroups: true));
     await tester.enterText(_field(0), 'book');
+    await tester.pump(suggestDelay);
     await tester.pumpAndSettle();
     expect(find.text('Group'), findsOneWidget);
     await tester.tap(find.text('Book club'));
