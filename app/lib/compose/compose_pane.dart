@@ -39,6 +39,10 @@ const undoSendWindow = Duration(seconds: 10);
 /// How long writing pauses before the draft is saved.
 const autosaveDelay = Duration(seconds: 3);
 
+/// How long an address field waits after the last key before it asks for
+/// suggestions, so typing a name asks once, not once a letter.
+const suggestDelay = Duration(milliseconds: 150);
+
 /// `a@b.c` or `Name <a@b.c>`.
 final _address = RegExp(
   r'^(?:[^<>]*<\s*)?[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+\s*>?$',
@@ -1641,6 +1645,9 @@ class _RecipientsFieldState extends State<_RecipientsField> {
   /// Bumped on each lookup, so an older answer never replaces a newer one.
   int _asked = 0;
 
+  /// The lookup waiting for typing to pause ([suggestDelay]).
+  Timer? _lookUpTimer;
+
   @override
   void initState() {
     super.initState();
@@ -1666,18 +1673,31 @@ class _RecipientsFieldState extends State<_RecipientsField> {
 
   @override
   void dispose() {
+    _lookUpTimer?.cancel();
     _text.dispose();
     _focus.dispose();
     super.dispose();
   }
 
-  Future<void> _lookUp(String typed) async {
+  /// Asks for the people matching [typed] once typing pauses: each key
+  /// starts the wait again, and what a key before it asked is dropped.
+  void _lookUp(String typed) {
+    _lookUpTimer?.cancel();
     final suggest = widget.suggest;
     final asked = ++_asked;
     if (suggest == null || typed.trim().isEmpty) {
       _hide();
       return;
     }
+    _lookUpTimer = Timer(suggestDelay, () => _ask(suggest, typed, asked));
+  }
+
+  Future<void> _ask(
+    Future<List<Contact>> Function(String typed) suggest,
+    String typed,
+    int asked,
+  ) async {
+    if (!mounted || asked != _asked) return;
     List<Contact> found;
     try {
       found = await suggest(typed.trim());
@@ -1709,6 +1729,7 @@ class _RecipientsFieldState extends State<_RecipientsField> {
   }
 
   void _hide() {
+    _lookUpTimer?.cancel();
     _asked++;
     if (_list.isShowing) _list.hide();
     if (_people.isNotEmpty) {
@@ -1741,6 +1762,8 @@ class _RecipientsFieldState extends State<_RecipientsField> {
   void commit() {
     final parts = typedRecipients(_text.text, widget.expand);
     if (parts.isEmpty) return;
+    // What was typed is gone: so is a lookup still waiting for it.
+    _hide();
     setState(() {
       for (final part in parts) {
         // A contact group's name brings all its addresses.

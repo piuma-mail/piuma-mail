@@ -469,6 +469,7 @@ void main() {
     testWidgets('a group is suggested by its name', (tester) async {
       await _pump(tester, demo: DemoMailSource(now: _now, contactGroups: true));
       await tester.enterText(_field(0), 'boo');
+      await tester.pump(suggestDelay);
       await tester.pumpAndSettle();
       expect(find.text('Book club'), findsOneWidget);
       expect(find.text('3 addresses'), findsOneWidget);

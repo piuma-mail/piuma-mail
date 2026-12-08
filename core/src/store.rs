@@ -202,6 +202,292 @@ const NOTE_WRITTEN_TO_ONE: &str = "WITH RECURSIVE split(account, rest, email) AS
     INSERT OR IGNORE INTO written_to (account, email)
     SELECT account, lower(email) FROM split WHERE email <> ''";
 
+/// The correspondents whose address, whole name or a word of it starts
+/// with `?1` (`?2` is `?1` followed by the last character there is) in any
+/// account not being removed, each once with its times in all of those
+/// accounts (the name may be known in one, the Sent mail in another):
+/// those written to first, the newest first, then those who wrote, the
+/// newest first. It reads the keys that match, never the mail; the caller
+/// reads as many as it needs.
+const CORRESPONDENTS_TYPED: &str = "WITH matched(email) AS (
+         SELECT DISTINCT k.email FROM correspondent_key k
+         WHERE k.key >= ?1 AND k.key < ?2
+           AND k.account NOT IN (SELECT account FROM account_removal))
+     SELECT c.email, MAX(c.last_to) AS newest_to, MAX(c.last_from) AS newest_from
+     FROM matched m JOIN correspondent c ON c.email = m.email
+     WHERE c.account NOT IN (SELECT account FROM account_removal)
+     GROUP BY c.email
+     ORDER BY newest_to DESC, newest_from DESC, c.email";
+
+/// The name `?1`, an address in lower case, gave in their newest message
+/// with one, in any account not being removed; empty when none.
+const CORRESPONDENT_NAME: &str = "SELECT name FROM correspondent
+     WHERE email = ?1 AND name <> '' AND account NOT IN (SELECT account FROM account_removal)
+     ORDER BY last_from DESC LIMIT 1";
+
+/// When `?1`, an address in lower case, was last written to and last wrote
+/// in any account not being removed; 0 never.
+const CORRESPONDENT_TIMES: &str =
+    "SELECT COALESCE(MAX(last_to), 0), COALESCE(MAX(last_from), 0) FROM correspondent
+     WHERE email = ?1 AND account NOT IN (SELECT account FROM account_removal)";
+
+/// Whether `?1` wrote a message that counts as a person's ([`PEOPLE`]):
+/// what a correspondent never written to must have to be suggested. It
+/// reads that sender's mail alone, on its index.
+fn correspondent_is_person() -> String {
+    format!(
+        "SELECT EXISTS (SELECT 1 FROM message m
+            WHERE lower(m.from_email) = ?1 AND m.hidden = 0 AND {PEOPLE}{LIVE})"
+    )
+}
+
+/// The newest message `?1` wrote in account `?2` that counts for
+/// `correspondent.last_from` (see [`Seen::sender`]); with `?3` 1, the
+/// newest with a name.
+const CORRESPONDENT_LAST_FROM: &str =
+    "SELECT from_name, max(received_at, 1) FROM message INDEXED BY message_by_sender
+     WHERE lower(from_email) = ?1 AND account = ?2 AND hidden = 0 AND newsletter = 0
+       AND folder NOT IN ('sent', 'drafts', 'newsletters') AND (?3 = 0 OR from_name <> '')
+     ORDER BY received_at DESC LIMIT 1";
+
+/// Rows of `correspondent_change` one call of [`note_correspondents`]
+/// reads.
+const CORRESPONDENT_CHANGES: i64 = 5_000;
+
+/// A message as `correspondent` reads it: one that came (or changed) or,
+/// with `gone`, one that went (as it was).
+struct Seen {
+    account: i64,
+    folder: String,
+    newsletter: bool,
+    from_email: String,
+    from_name: String,
+    recipients: String,
+    at: i64,
+    gone: bool,
+}
+
+impl Seen {
+    fn read(r: &rusqlite::Row<'_>, gone: bool) -> rusqlite::Result<Self> {
+        Ok(Seen {
+            account: r.get(0)?,
+            folder: r.get(1)?,
+            newsletter: r.get::<_, i64>(2)? != 0,
+            from_email: r.get(3)?,
+            from_name: r.get(4)?,
+            recipients: r.get(5)?,
+            // 0 is "never" in `correspondent`: mail with no date counts
+            // as the oldest there is.
+            at: r.get::<_, i64>(6)?.max(1),
+            gone,
+        })
+    }
+
+    /// Who wrote it, in lower case, when it counts as written to the
+    /// person: not Sent mail, a draft or a newsletter. Whether the sender
+    /// is a person is asked as a suggestion is made
+    /// ([`correspondent_is_person`]), since it changes with what the person
+    /// does.
+    fn sender(&self) -> Option<String> {
+        let counts = !self.newsletter
+            && !self.from_email.is_empty()
+            && !matches!(self.folder.as_str(), "sent" | "drafts" | "newsletters");
+        counts.then(|| self.from_email.to_ascii_lowercase())
+    }
+
+    /// Who it was written to, in lower case: the recipients of Sent mail.
+    fn written_to(&self) -> Vec<String> {
+        if self.folder != "sent" {
+            return Vec::new();
+        }
+        self.recipients
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect()
+    }
+}
+
+/// What a correspondent is found by: the address, the whole name and each
+/// word of it (split as [`Store::suggest_recipients`] splits), in lower
+/// case. The address is kept in ASCII lower case, as SQL's `lower()` makes
+/// it, and is also found by its Unicode lower case, which is how what is
+/// typed is read.
+fn correspondent_keys(email: &str, name: &str) -> Vec<String> {
+    let mut keys = vec![email.to_owned(), email.to_lowercase()];
+    let name = name.to_lowercase();
+    if !name.trim().is_empty() {
+        keys.extend(
+            name.split(|c: char| c.is_whitespace() || c == '.' || c == '-')
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned),
+        );
+        keys.push(name);
+    }
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Brings `correspondent` up to date with messages that came or went:
+/// those that came only move the times forward; for those that went, the
+/// times are read again from the mail kept (the sender's on its index,
+/// one pass over an account's Sent mail for its recipients).
+fn note_seen(conn: &Connection, seen: &[Seen]) -> Result<()> {
+    let mut wrote = conn.prepare_cached(
+        "INSERT INTO correspondent (email, account, name, last_from) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (email, account) DO UPDATE SET
+            name = CASE WHEN excluded.name <> ''
+                         AND (excluded.last_from >= last_from OR name = '')
+                        THEN excluded.name ELSE name END,
+            last_from = max(last_from, excluded.last_from)",
+    )?;
+    let mut written = conn.prepare_cached(
+        "INSERT INTO correspondent (email, account, last_to) VALUES (?1, ?2, ?3)
+         ON CONFLICT (email, account) DO UPDATE SET last_to = max(last_to, excluded.last_to)",
+    )?;
+    let mut address_key = conn.prepare_cached(
+        "INSERT OR IGNORE INTO correspondent_key (key, email, account) VALUES (?1, ?2, ?3)",
+    )?;
+    let mut address_keys = |email: &str, account: i64| -> Result<()> {
+        for key in correspondent_keys(email, "") {
+            address_key.execute(params![key, email, account])?;
+        }
+        Ok(())
+    };
+    // Whose name may have changed, and whose times are read again.
+    let mut rekey: HashSet<(String, i64)> = HashSet::new();
+    let mut from_gone: HashSet<(String, i64)> = HashSet::new();
+    let mut to_gone: HashMap<i64, HashSet<String>> = HashMap::new();
+    for s in seen {
+        if s.gone {
+            if let Some(email) = s.sender() {
+                from_gone.insert((email, s.account));
+            }
+            for email in s.written_to() {
+                to_gone.entry(s.account).or_default().insert(email);
+            }
+            continue;
+        }
+        if let Some(email) = s.sender() {
+            wrote.execute(params![email, s.account, s.from_name, s.at])?;
+            rekey.insert((email, s.account));
+        }
+        for email in s.written_to() {
+            written.execute(params![email, s.account, s.at])?;
+            address_keys(&email, s.account)?;
+        }
+    }
+    let mut last_from = conn.prepare_cached(CORRESPONDENT_LAST_FROM)?;
+    let mut set_from = conn.prepare_cached(
+        "INSERT INTO correspondent (email, account, name, last_from) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (email, account) DO UPDATE SET
+            name = excluded.name, last_from = excluded.last_from",
+    )?;
+    let mut set_to = conn.prepare_cached(
+        "INSERT INTO correspondent (email, account, last_to) VALUES (?1, ?2, ?3)
+         ON CONFLICT (email, account) DO UPDATE SET last_to = excluded.last_to",
+    )?;
+    let mut forget = conn.prepare_cached(
+        "DELETE FROM correspondent
+         WHERE email = ?1 AND account = ?2 AND last_to = 0 AND last_from = 0",
+    )?;
+    for (email, account) in &from_gone {
+        let at: i64 = last_from
+            .query_row(params![email, account, 0], |r| r.get(1))
+            .optional()?
+            .unwrap_or(0);
+        let name: String = last_from
+            .query_row(params![email, account, 1], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        set_from.execute(params![email, account, name, at])?;
+        forget.execute(params![email, account])?;
+        rekey.insert((email.clone(), *account));
+    }
+    for (account, emails) in &to_gone {
+        let mut newest: HashMap<&str, i64> = HashMap::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT recipients, received_at FROM message
+             WHERE folder = 'sent' AND account = ?1 AND hidden = 0",
+        )?;
+        let rows = stmt.query_map([account], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (recipients, at) = row?;
+            for email in recipients.split_whitespace() {
+                if let Some(email) = emails.get(email.to_ascii_lowercase().as_str()) {
+                    let to = newest.entry(email.as_str()).or_default();
+                    *to = (*to).max(at.max(1));
+                }
+            }
+        }
+        for email in emails {
+            let at = newest.get(email.as_str()).copied().unwrap_or(0);
+            set_to.execute(params![email, account, at])?;
+            address_keys(email, *account)?;
+            forget.execute(params![email, account])?;
+        }
+    }
+    let mut name_of =
+        conn.prepare_cached("SELECT name FROM correspondent WHERE email = ?1 AND account = ?2")?;
+    let mut unkey =
+        conn.prepare_cached("DELETE FROM correspondent_key WHERE email = ?1 AND account = ?2")?;
+    let mut key = conn.prepare_cached(
+        "INSERT OR IGNORE INTO correspondent_key (key, email, account) VALUES (?1, ?2, ?3)",
+    )?;
+    for (email, account) in &rekey {
+        let Some(name) = name_of
+            .query_row(params![email, account], |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            continue;
+        };
+        unkey.execute(params![email, account])?;
+        for k in correspondent_keys(email, &name) {
+            key.execute(params![k, email, account])?;
+        }
+    }
+    Ok(())
+}
+
+/// Brings `correspondent` up to date with up to [`CORRESPONDENT_CHANGES`]
+/// of the changes waiting; true when more are left. Changes of an account
+/// gone or being removed are dropped.
+fn note_correspondents(conn: &Connection) -> Result<bool> {
+    let (seen, last, read) = {
+        let live: HashSet<i64> = conn
+            .prepare_cached(
+                "SELECT id FROM account
+                 WHERE id NOT IN (SELECT account FROM account_removal)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT account, folder, newsletter, from_email, from_name, recipients,
+                    received_at, gone, id
+             FROM correspondent_change ORDER BY id LIMIT ?1",
+        )?;
+        let mut rows = stmt.query([CORRESPONDENT_CHANGES])?;
+        let (mut seen, mut last, mut read) = (Vec::new(), 0i64, 0i64);
+        while let Some(r) = rows.next()? {
+            let s = Seen::read(r, r.get::<_, i64>(7)? != 0)?;
+            last = r.get(8)?;
+            read += 1;
+            if live.contains(&s.account) {
+                seen.push(s);
+            }
+        }
+        (seen, last, read)
+    };
+    if read == 0 {
+        return Ok(false);
+    }
+    note_seen(conn, &seen)?;
+    conn.execute("DELETE FROM correspondent_change WHERE id <= ?1", [last])?;
+    Ok(read == CORRESPONDENT_CHANGES)
+}
+
 /// Keeps an address a list takes leave requests at.
 const NOTE_LIST_MAILTO: &str = "INSERT OR IGNORE INTO list_mailto (email) VALUES (?1)";
 
@@ -1271,6 +1557,89 @@ const MIGRATIONS: &[&str] = &[
         at     INTEGER NOT NULL
     );
 "#,
+    r#"
+    -- The people the mail knows, to suggest as an address is typed
+    -- (`Store::suggest_recipients`) without reading every message each
+    -- time: per account, when they were last written to (a Sent message,
+    -- 0 never) and when they last wrote (0 never), with the name of their
+    -- newest message. Made from the mail, so each device keeps its own,
+    -- out of the sync space; an account's rows go with it.
+    CREATE TABLE IF NOT EXISTS correspondent (
+        email     TEXT NOT NULL,
+        account   INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        name      TEXT NOT NULL DEFAULT '',
+        last_to   INTEGER NOT NULL DEFAULT 0,
+        last_from INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (email, account)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS correspondent_account ON correspondent (account);
+    -- What a correspondent is found by as it is typed: the address, the
+    -- whole name and each word of it, in lower case.
+    CREATE TABLE IF NOT EXISTS correspondent_key (
+        key     TEXT NOT NULL,
+        email   TEXT NOT NULL,
+        account INTEGER NOT NULL,
+        PRIMARY KEY (key, email, account),
+        FOREIGN KEY (email, account) REFERENCES correspondent (email, account)
+            ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS correspondent_key_of ON correspondent_key (email, account);
+    -- The messages that came, went or changed since `correspondent` was
+    -- last brought up to date (`gone` 1: as they were before), read by
+    -- `note_correspondents`. An account being removed queues nothing.
+    CREATE TABLE IF NOT EXISTS correspondent_change (
+        id          INTEGER PRIMARY KEY,
+        account     INTEGER NOT NULL,
+        folder      TEXT NOT NULL,
+        newsletter  INTEGER NOT NULL,
+        from_email  TEXT NOT NULL,
+        from_name   TEXT NOT NULL,
+        recipients  TEXT NOT NULL,
+        received_at INTEGER NOT NULL,
+        gone        INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS correspondent_came AFTER INSERT ON message
+    WHEN new.hidden = 0 AND new.account NOT IN (SELECT account FROM account_removal)
+    BEGIN
+        INSERT INTO correspondent_change (account, folder, newsletter, from_email, from_name,
+                                          recipients, received_at, gone)
+        VALUES (new.account, new.folder, new.newsletter, new.from_email, new.from_name,
+                new.recipients, new.received_at, 0);
+    END;
+    CREATE TRIGGER IF NOT EXISTS correspondent_went AFTER DELETE ON message
+    WHEN old.hidden = 0 AND old.account NOT IN (SELECT account FROM account_removal)
+    BEGIN
+        INSERT INTO correspondent_change (account, folder, newsletter, from_email, from_name,
+                                          recipients, received_at, gone)
+        VALUES (old.account, old.folder, old.newsletter, old.from_email, old.from_name,
+                old.recipients, old.received_at, 1);
+    END;
+    CREATE TRIGGER IF NOT EXISTS correspondent_changed
+    AFTER UPDATE OF hidden, folder, newsletter, from_email, from_name, recipients, received_at
+    ON message
+    WHEN (old.hidden = 0 OR new.hidden = 0)
+     AND (old.hidden IS NOT new.hidden OR old.folder IS NOT new.folder
+          OR old.newsletter IS NOT new.newsletter OR old.from_email IS NOT new.from_email
+          OR old.from_name IS NOT new.from_name OR old.recipients IS NOT new.recipients
+          OR old.received_at IS NOT new.received_at)
+     AND new.account NOT IN (SELECT account FROM account_removal)
+    BEGIN
+        INSERT INTO correspondent_change (account, folder, newsletter, from_email, from_name,
+                                          recipients, received_at, gone)
+        SELECT old.account, old.folder, old.newsletter, old.from_email, old.from_name,
+               old.recipients, old.received_at, 1
+        WHERE old.hidden = 0;
+        INSERT INTO correspondent_change (account, folder, newsletter, from_email, from_name,
+                                          recipients, received_at, gone)
+        SELECT new.account, new.folder, new.newsletter, new.from_email, new.from_name,
+               new.recipients, new.received_at, 0
+        WHERE new.hidden = 0;
+    END;
+    -- The mail kept before is read in the background (`Store::maintain`),
+    -- queued here so a migration cut short never leaves it unread.
+    INSERT OR IGNORE INTO maintenance (job)
+    SELECT 'correspondents' WHERE EXISTS (SELECT 1 FROM message);
+"#,
 ];
 
 /// `message.hidden` of a message a server search brought from outside
@@ -1329,6 +1698,12 @@ const COMPOSE_OPTIONS: usize = OUTBOX_STATES + 3;
 
 /// Number of the migration after which stored previews are cleaned again.
 const CLEAN_PREVIEWS: usize = 38;
+
+/// Number of the migration that made `correspondent`, filled from the mail
+/// already kept by the `correspondents` job of `Store::maintain`, which the
+/// migration queues itself.
+#[cfg(test)]
+const CORRESPONDENTS: usize = 70;
 
 /// A column value as JSON; blobs as `{"blob": base64}`.
 fn to_json(v: rusqlite::types::ValueRef<'_>) -> serde_json::Value {
@@ -1749,7 +2124,8 @@ pub struct Restored {
     pub address_taken: bool,
 }
 
-const KNOWN_JOBS: &str = "('clean_previews', 'written_to', 'list_mailto', 'evict')";
+const KNOWN_JOBS: &str =
+    "('clean_previews', 'written_to', 'list_mailto', 'evict', 'correspondents')";
 
 /// Rows of `message` one step of a background job looks at.
 const MAINTENANCE_ROWS: i64 = 5_000;
@@ -2476,6 +2852,24 @@ impl Store {
                 }
                 to >= last
             }
+            // Mail kept before `correspondent`: what comes, goes or
+            // changes meanwhile is queued by its triggers, and counts the
+            // same whichever is read first.
+            "correspondents" => {
+                let seen: Vec<Seen> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT account, folder, newsletter, from_email, from_name, recipients,
+                                received_at FROM message
+                         WHERE rowid > ?1 AND rowid <= ?2 AND hidden = 0
+                           AND account IN (SELECT id FROM account)
+                           AND account NOT IN (SELECT account FROM account_removal)",
+                    )?;
+                    let rows = stmt.query_map([from, to], |r| Seen::read(r, false))?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                note_seen(&tx, &seen)?;
+                to >= last
+            }
             "list_mailto" => {
                 let links: Vec<String> = {
                     let mut stmt = tx.prepare(
@@ -2552,6 +2946,16 @@ impl Store {
         let (outbox, drafts) = unsent_in(&tx, AccountId(account))?;
         if outbox + drafts > 0 {
             tx.execute("DELETE FROM account_removal WHERE account = ?1", [account])?;
+            // The people its mail knows, made again from the mail it
+            // still has (they went when the removal began).
+            tx.execute(
+                "INSERT INTO correspondent_change (account, folder, newsletter, from_email,
+                                                  from_name, recipients, received_at, gone)
+                 SELECT account, folder, newsletter, from_email, from_name, recipients,
+                        received_at, 0
+                 FROM message WHERE account = ?1 AND hidden = 0",
+                [account],
+            )?;
             // Its address back, unless an account added since has it: then
             // it keeps the placeholder, which says it was removed.
             let address_taken = tx.execute(
@@ -2841,8 +3245,17 @@ impl Store {
              WHERE id = ?1 AND instr(email, ' (removed ') = 0",
             params![id.0],
         )?;
-        // Its contacts are small: they go now, not with the mail.
+        // Its contacts are small: they go now, not with the mail. So do
+        // the people its mail knew, no longer suggested.
         tx.execute("DELETE FROM address_book WHERE account = ?1", params![id.0])?;
+        tx.execute(
+            "DELETE FROM correspondent WHERE account = ?1",
+            params![id.0],
+        )?;
+        tx.execute(
+            "DELETE FROM correspondent_change WHERE account = ?1",
+            params![id.0],
+        )?;
         tx.commit()?;
         // The copy from before the last update still holds its mail.
         self.drop_update_backup();
@@ -3087,7 +3500,31 @@ impl Store {
                 }
             }
         }
+        // The people this mail knows, for the suggestions as an address
+        // is typed: as much work as the mail that came.
+        while note_correspondents(&tx)? {}
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Brings the people the mail knows up to date with what came, went
+    /// or changed since (see `correspondent`). Only on the connection that
+    /// writes: a reader ([`Self::open_reader`]) sees them as they were when
+    /// the writer last brought them up to date.
+    fn note_correspondents(&self) -> Result<()> {
+        if self.reader {
+            return Ok(());
+        }
+        let waiting: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM correspondent_change)",
+            [],
+            |r| r.get(0),
+        )?;
+        if waiting {
+            let tx = self.conn.unchecked_transaction()?;
+            while note_correspondents(&tx)? {}
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -8776,42 +9213,14 @@ impl Store {
     /// most recent first (contacts by name). Mail machines, newsletters
     /// and the person's own addresses are left out; a contact's address is
     /// kept even when it looks like a machine's, since the person saved
-    /// it.
+    /// it. It reads the people the mail knows (`correspondent`) by what
+    /// is typed, on their index, never the whole mailbox.
     pub fn suggest_recipients(&self, typed: &str, limit: usize) -> Result<Vec<Suggestion>> {
         let typed = typed.trim().to_lowercase();
         if typed.is_empty() {
             return Ok(Vec::new());
         }
-        // Address -> (name, last written to, last wrote).
-        let mut known: HashMap<String, (String, i64, i64)> = HashMap::new();
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT MAX(m.from_name), lower(m.from_email), MAX(m.received_at)
-             FROM message m WHERE m.hidden = 0 AND {PEOPLE}
-             GROUP BY lower(m.from_email)"
-        ))?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (name, email, at) = row?;
-            known.insert(email, (name, 0, at));
-        }
-        let mut stmt = self.conn.prepare(
-            "SELECT recipients, received_at FROM message WHERE folder = 'sent' AND hidden = 0
-             ORDER BY received_at DESC LIMIT 5000",
-        )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-        for row in rows {
-            let (recipients, at) = row?;
-            for email in recipients.split_whitespace() {
-                let entry = known.entry(email.to_lowercase()).or_default();
-                entry.1 = entry.1.max(at);
-            }
-        }
+        self.note_correspondents()?;
         let own: HashSet<String> = self
             .conn
             .prepare(
@@ -8847,21 +9256,58 @@ impl Store {
                 contacts.insert(email, (name, label));
             }
         }
-        let mut found: Vec<(String, (String, i64, i64))> = known
-            .into_iter()
-            .filter(|(email, (name, _, _))| {
-                contacts.contains_key(email)
-                    || (!own.contains(email)
-                        && !machine_address(email)
-                        && (email.starts_with(&typed) || words(name)))
-            })
-            .collect();
-        let listed: HashSet<String> = found.iter().map(|(e, _)| e.clone()).collect();
-        for email in contacts.keys() {
-            if !listed.contains(email) {
-                found.push((email.clone(), (String::new(), 0, 0)));
+        // Address -> (name, last written to, last wrote) of the people the
+        // mail knows whose address or name starts with what is typed: read
+        // in the order they are suggested in, each once across the
+        // accounts, until `limit` of them (contacts aside) are in.
+        let mut known: HashMap<String, (String, i64, i64)> = HashMap::new();
+        let mut people = 0;
+        let end = format!("{typed}{}", char::MAX);
+        let mut matched = self.conn.prepare_cached(CORRESPONDENTS_TYPED)?;
+        let mut is_person = self.conn.prepare_cached(&correspondent_is_person())?;
+        let mut name_of = self.conn.prepare_cached(CORRESPONDENT_NAME)?;
+        let mut rows = matched.query(params![typed, end])?;
+        while people < limit {
+            let Some(r) = rows.next()? else {
+                break;
+            };
+            let (email, to, from): (String, i64, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            let contact = contacts.contains_key(&email);
+            // Written to, or a person who wrote (not a list or a machine,
+            // which the person may have answered meanwhile).
+            let keep = contact
+                || (!own.contains(&email)
+                    && !machine_address(&email)
+                    && (to > 0 || is_person.query_row([&email], |r| r.get(0))?));
+            if !keep {
+                continue;
+            }
+            let name: String = name_of
+                .query_row([&email], |r| r.get(0))
+                .optional()?
+                .unwrap_or_default();
+            known.insert(email, (name, to, from));
+            if !contact {
+                people += 1;
             }
         }
+        drop(rows);
+        // The contacts the mail knows by another key (their card's name or
+        // organization): written to, they are suggested with those written
+        // to, and with the name in their mail when the card has none.
+        let mut times = self.conn.prepare_cached(CORRESPONDENT_TIMES)?;
+        for email in contacts.keys() {
+            if !known.contains_key(email) {
+                let (to, from): (i64, i64) =
+                    times.query_row([email], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let name: String = name_of
+                    .query_row([email], |r| r.get(0))
+                    .optional()?
+                    .unwrap_or_default();
+                known.insert(email.clone(), (name, to, from));
+            }
+        }
+        let mut found: Vec<(String, (String, i64, i64))> = known.into_iter().collect();
         // Written to first, newest first; then contacts, by name; then who
         // wrote, newest first.
         let tier = |email: &str, at: &(String, i64, i64)| {
@@ -11513,6 +11959,507 @@ From: <help@bank.example>\r\n\r\nHi";
             store.suggest_recipients("giu", 6).unwrap()[0].name,
             "Giulia Romano"
         );
+    }
+
+    #[test]
+    fn suggested_people_follow_the_mail() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        store.set_folder_role(a, Folder::Sent, "Sent").unwrap();
+        let from = |uid, at, name: &str, email: &str| {
+            let mut m = msg(a, uid, at, true);
+            m.from_name = name.into();
+            m.from_email = email.into();
+            m
+        };
+        let mut sent = msg(a, 2, 200, true);
+        sent.mailbox = "Sent".into();
+        sent.from_email = "matteo@studio.it".into();
+        sent.reply.recipients = "Gino@Example.net".into();
+        store
+            .upsert_messages(&[from(1, 100, "Giulia Romano", "Giulia@example.org"), sent])
+            .unwrap();
+        let found = |store: &Store, typed| -> Vec<(String, String, bool)> {
+            store
+                .suggest_recipients(typed, 6)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.email, p.name, p.written_to))
+                .collect()
+        };
+        let e = |s: &str, n: &str, w| (s.to_owned(), n.to_owned(), w);
+        let both = [
+            e("gino@example.net", "", true),
+            e("giulia@example.org", "Giulia Romano", false),
+        ];
+        assert_eq!(found(&store, "gi"), both);
+        // Hidden while an action can be undone, then back.
+        store.set_hidden(a, "INBOX", 1, true).unwrap();
+        assert_eq!(found(&store, "gi"), [e("gino@example.net", "", true)]);
+        store.set_hidden(a, "INBOX", 1, false).unwrap();
+        assert_eq!(found(&store, "gi"), both);
+        // A newer message with another name: found by it, until it goes.
+        store
+            .upsert_messages(&[from(3, 300, "Giulia Bianchi", "giulia@example.org")])
+            .unwrap();
+        assert_eq!(
+            found(&store, "bian"),
+            [e("giulia@example.org", "Giulia Bianchi", false)]
+        );
+        store.remove_messages(a, "INBOX", &[3]).unwrap();
+        assert!(found(&store, "bian").is_empty());
+        assert_eq!(found(&store, "rom")[0].1, "Giulia Romano");
+        // The Sent message gone: no longer written to.
+        store.remove_messages(a, "Sent", &[2]).unwrap();
+        assert_eq!(
+            found(&store, "gi"),
+            [e("giulia@example.org", "Giulia Romano", false)]
+        );
+        let count = |store: &Store, table: &str| -> i64 {
+            store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(&store, "correspondent"), 1);
+        // Moved to People by hand, then to Notifications: only a person
+        // who wrote is suggested.
+        store
+            .set_sender_side("giulia@example.org", Some(false))
+            .unwrap();
+        assert!(found(&store, "gi").is_empty());
+        store.set_sender_side("giulia@example.org", None).unwrap();
+        // An account being removed: none of its people, at once, and
+        // nothing left of them once it is gone.
+        store.start_removing_account(a).unwrap();
+        assert!(found(&store, "gi").is_empty());
+        store.maintain_all().unwrap();
+        for table in ["correspondent", "correspondent_key", "correspondent_change"] {
+            assert_eq!(count(&store, table), 0, "{table}");
+        }
+    }
+
+    #[test]
+    fn suggestions_read_the_people_not_the_mailbox() {
+        use rusqlite::StatementStatus;
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        store.set_folder_role(a, Folder::Sent, "Sent").unwrap();
+        // 2,000 people who wrote 20,000 messages; every other one of the
+        // first thousand was written to.
+        const MESSAGES: u32 = 20_000;
+        const PERSONS: u32 = 2_000;
+        let mut mail: Vec<MessageSummary> = (1..=MESSAGES)
+            .map(|uid| {
+                let person = uid % PERSONS;
+                let mut m = msg(a, uid, i64::from(uid), true);
+                m.from_name = format!("Person {person}");
+                m.from_email = format!("person{person}@example.org");
+                m
+            })
+            .collect();
+        mail.extend((0..1_000).step_by(2).map(|person| {
+            let mut m = msg(a, person + 1, i64::from(MESSAGES + person), true);
+            m.mailbox = "Sent".into();
+            m.from_email = "matteo@studio.it".into();
+            m.reply.recipients = format!("person{person}@example.org");
+            m
+        }));
+        for chunk in mail.chunks(2_000) {
+            store.upsert_messages(chunk).unwrap();
+        }
+        let found = |typed, limit| -> Vec<(String, bool)> {
+            store
+                .suggest_recipients(typed, limit)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.email, p.written_to))
+                .collect()
+        };
+        let e = |n: u32, w| (format!("person{n}@example.org"), w);
+        // Those written to, the newest first.
+        assert_eq!(
+            found("person12", 6),
+            [
+                e(128, true),
+                e(126, true),
+                e(124, true),
+                e(122, true),
+                e(120, true),
+                e(12, true)
+            ]
+        );
+        // A walk of the mailbox takes a step a message at least: this one
+        // read the people that match, on their keys.
+        let is_person = correspondent_is_person();
+        let steps = |sql: &str| {
+            let stmt = store.conn.prepare_cached(sql).unwrap();
+            (
+                stmt.get_status(StatementStatus::FullscanStep),
+                stmt.get_status(StatementStatus::VmStep),
+            )
+        };
+        let (walked, read) = steps(CORRESPONDENTS_TYPED);
+        assert_eq!(walked, 0);
+        assert!(read < MESSAGES as i32 / 2, "{read} steps");
+        // Then who only wrote, the newest first, once checked to be a
+        // person on their own mail.
+        assert_eq!(
+            found("person 15", 8),
+            [
+                e(158, true),
+                e(156, true),
+                e(154, true),
+                e(152, true),
+                e(150, true),
+                e(1599, false),
+                e(1598, false),
+                e(1597, false)
+            ]
+        );
+        for sql in [
+            CORRESPONDENTS_TYPED,
+            is_person.as_str(),
+            CORRESPONDENT_NAME,
+            CORRESPONDENT_TIMES,
+            CORRESPONDENT_LAST_FROM,
+        ] {
+            assert_eq!(steps(sql).0, 0, "{sql}");
+        }
+        let (_, read) = steps(&is_person);
+        assert!(read > 0 && read < MESSAGES as i32 / 2, "{read} steps");
+        // And the plans say so.
+        let typed: &dyn rusqlite::ToSql = &"person12";
+        let n: &dyn rusqlite::ToSql = &64;
+        let email: &dyn rusqlite::ToSql = &"person12@example.org";
+        let account: &dyn rusqlite::ToSql = &a.0;
+        for (sql, args, index) in [
+            (CORRESPONDENTS_TYPED, vec![typed, typed], "SEARCH k USING"),
+            (is_person.as_str(), vec![email], "INDEX message_by_sender"),
+            (
+                CORRESPONDENT_NAME,
+                vec![email],
+                "SEARCH correspondent USING",
+            ),
+            (
+                CORRESPONDENT_TIMES,
+                vec![email],
+                "SEARCH correspondent USING",
+            ),
+            (
+                CORRESPONDENT_LAST_FROM,
+                vec![email, account, n],
+                "INDEX message_by_sender",
+            ),
+        ] {
+            let steps = plan(&store, sql, &args);
+            let walks = steps.lines().any(|l| {
+                l.starts_with("SCAN")
+                    && !l.contains("INDEX")
+                    && !l.contains("CONSTANT ROW")
+                    // The few accounts, and those being removed.
+                    && !l.contains("account")
+                    // The addresses whose keys matched, read on the keys.
+                    && l != "SCAN m"
+            });
+            assert!(!walks, "{sql}: {steps}");
+            assert!(steps.contains(index), "{sql}: {steps}");
+        }
+    }
+
+    #[test]
+    fn correspondents_are_filled_from_mail_kept_before() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert!(
+            MIGRATIONS[CORRESPONDENTS - 1].contains("CREATE TABLE IF NOT EXISTS correspondent (")
+        );
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        store.set_folder_role(a, Folder::Sent, "Sent").unwrap();
+        let mut from = msg(a, 1, 100, true);
+        from.from_name = "Giulia Romano".into();
+        from.from_email = "giulia@example.org".into();
+        let mut sent = msg(a, 2, 200, true);
+        sent.mailbox = "Sent".into();
+        sent.from_email = "matteo@studio.it".into();
+        sent.reply.recipients = "gino@example.net".into();
+        store.upsert_messages(&[from, sent]).unwrap();
+        // As a database from before `correspondent`: the mail kept is read
+        // in the background, a step at a time.
+        store
+            .conn
+            .execute_batch(
+                "DROP TRIGGER correspondent_came; DROP TRIGGER correspondent_went;
+                 DROP TRIGGER correspondent_changed; DROP TABLE correspondent_key;
+                 DROP TABLE correspondent; DROP TABLE correspondent_change;",
+            )
+            .unwrap();
+        store
+            .conn
+            .pragma_update(None, "user_version", (CORRESPONDENTS - 1) as i64)
+            .unwrap();
+        store.migrate().unwrap();
+        assert!(store.maintenance_pending().unwrap());
+        store.maintain_all().unwrap();
+        assert!(!store.maintenance_pending().unwrap());
+        let found: Vec<(String, String, bool)> = store
+            .suggest_recipients("gi", 6)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.email, p.name, p.written_to))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("gino@example.net".into(), String::new(), true),
+                ("giulia@example.org".into(), "Giulia Romano".into(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn suggested_people_are_one_across_the_accounts() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        let b = store
+            .add_account(&imap_account("Home", "matteo@casa.it", "#E0782F"))
+            .unwrap();
+        store.set_folder_role(a, Folder::Sent, "Sent").unwrap();
+        store.set_folder_role(b, Folder::Sent, "Sent").unwrap();
+        // Written to from Work, with no name; she wrote to Home, with it.
+        // Five people named alike wrote to Home since.
+        let mut sent = msg(a, 1, 200, true);
+        sent.mailbox = "Sent".into();
+        sent.from_email = "matteo@studio.it".into();
+        sent.reply.recipients = "giulia@example.org".into();
+        let from = |uid, at, name: &str, email: &str| {
+            let mut m = msg(b, uid, at, true);
+            m.from_name = name.into();
+            m.from_email = email.into();
+            m
+        };
+        let mut mail = vec![from(1, 100, "Giulia Romano", "Giulia@example.org")];
+        mail.extend((0..5).map(|n| {
+            from(
+                10 + n,
+                300 + i64::from(n),
+                &format!("Romeo {n}"),
+                &format!("romeo{n}@example.org"),
+            )
+        }));
+        store.upsert_messages(&[sent]).unwrap();
+        store.upsert_messages(&mail).unwrap();
+        let found = |store: &Store, typed, limit| -> Vec<(String, String, bool)> {
+            store
+                .suggest_recipients(typed, limit)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.email, p.name, p.written_to))
+                .collect()
+        };
+        let giulia = (
+            "giulia@example.org".to_owned(),
+            "Giulia Romano".to_owned(),
+            true,
+        );
+        // By her name (known in Home) she is written to (from Work), and
+        // first of only three.
+        let by_name = found(&store, "rom", 3);
+        assert_eq!(by_name.len(), 3);
+        assert_eq!(by_name[0], giulia);
+        assert_eq!(by_name[1].0, "romeo4@example.org");
+        // By her address, with the name Home knows.
+        assert_eq!(found(&store, "giulia", 1), std::slice::from_ref(&giulia));
+        // Her Home mail moved to Notifications by hand: written to from
+        // Work, she is still suggested.
+        store
+            .set_sender_side("giulia@example.org", Some(false))
+            .unwrap();
+        assert_eq!(found(&store, "romano", 6), std::slice::from_ref(&giulia));
+        store.set_sender_side("giulia@example.org", None).unwrap();
+        // A contact found only by its organization, with no name on the
+        // card: the name in mail, and written to.
+        let book = store
+            .add_address_book(
+                Some(a),
+                "carddav",
+                "",
+                "https://dav.example.com/c/",
+                "Contacts",
+                "",
+            )
+            .unwrap();
+        store
+            .write_contacts(
+                book,
+                &crate::contacts::ContactWrite::Cards(&[contact(
+                    "1.vcf",
+                    "",
+                    "Lumen Studio",
+                    &[("giulia@example.org", "", false)],
+                )]),
+                1,
+            )
+            .unwrap();
+        assert_eq!(found(&store, "lumen", 6), [giulia]);
+    }
+
+    #[test]
+    fn suggested_people_come_back_with_an_account_whose_removal_stops() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        let mut m = msg(a, 1, 100, true);
+        m.from_name = "Giulia Romano".into();
+        m.from_email = "giulia@example.org".into();
+        store.upsert_messages(&[m]).unwrap();
+        assert_eq!(store.suggest_recipients("giulia", 6).unwrap().len(), 1);
+        store.start_removing_account(a).unwrap();
+        assert!(store.suggest_recipients("giulia", 6).unwrap().is_empty());
+        // A draft that went on waiting meanwhile: the account comes back
+        // at the next step, and so do the people its mail knows.
+        store
+            .keep_waiting_draft(
+                &WaitingDraft {
+                    id: 0,
+                    account: a,
+                    raw: b"Subject: Hi\r\n\r\nHi".to_vec(),
+                    message_id: "<d1@studio.it>".into(),
+                    earlier: None,
+                    signature: None,
+                },
+                None,
+                100,
+            )
+            .unwrap();
+        store.maintain_all().unwrap();
+        let found = store.suggest_recipients("rom", 6).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].email.as_str(), found[0].name.as_str()),
+            ("giulia@example.org", "Giulia Romano")
+        );
+    }
+
+    #[test]
+    fn suggested_people_follow_folders_lists_and_recipients() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        let mut out = msg(a, 1, 200, true);
+        out.mailbox = "Archive/Out".into();
+        out.from_email = "matteo@studio.it".into();
+        out.reply.recipients = "gino@example.net".into();
+        let mut news = msg(a, 2, 100, true);
+        news.from_name = "Giada News".into();
+        news.from_email = "giada@example.org".into();
+        store.upsert_messages(&[out, news]).unwrap();
+        let found = |store: &Store, typed| -> Vec<(String, bool)> {
+            store
+                .suggest_recipients(typed, 6)
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.email, p.written_to))
+                .collect()
+        };
+        assert!(found(&store, "gino").is_empty());
+        // Its folder found to be Sent: written to.
+        store
+            .set_folder_role(a, Folder::Sent, "Archive/Out")
+            .unwrap();
+        assert_eq!(found(&store, "gino"), [("gino@example.net".into(), true)]);
+        // Read again with other recipients: those instead.
+        store
+            .set_recipients(a, "Archive/Out", &[(1, "nina@example.net".into())])
+            .unwrap();
+        assert!(found(&store, "gino").is_empty());
+        assert_eq!(found(&store, "nina"), [("nina@example.net".into(), true)]);
+        // Mail found to be a newsletter: its sender no longer wrote.
+        assert_eq!(
+            found(&store, "giada"),
+            [("giada@example.org".into(), false)]
+        );
+        store
+            .set_list_info(
+                a,
+                "INBOX",
+                &[(
+                    2,
+                    ListInfo {
+                        newsletter: true,
+                        unsubscribe: "https://example.org/u".into(),
+                        ..ListInfo::default()
+                    },
+                )],
+            )
+            .unwrap();
+        assert!(found(&store, "giada").is_empty());
+        let count: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM correspondent WHERE email = 'giada@example.org'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn suggested_people_are_found_by_unicode_and_undated_mail() {
+        let mut store = Store::open_in_memory().unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        store.set_folder_role(a, Folder::Sent, "Sent").unwrap();
+        // No date: counts as the oldest there is, not as never.
+        let mut sent = msg(a, 1, 0, true);
+        sent.mailbox = "Sent".into();
+        sent.from_email = "matteo@studio.it".into();
+        sent.reply.recipients = "Ünal@example.org".into();
+        store.upsert_messages(&[sent]).unwrap();
+        let found: Vec<(String, bool)> = store
+            .suggest_recipients("ün", 6)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.email, p.written_to))
+            .collect();
+        assert_eq!(found, [("Ünal@example.org".into(), true)]);
+    }
+
+    #[test]
+    fn a_reader_suggests_without_writing() {
+        let dir = std::env::temp_dir().join(format!("piuma-suggest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("piuma.db");
+        let mut store = Store::open(&path).unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        let mut m = msg(a, 1, 100, true);
+        m.from_name = "Giulia Romano".into();
+        m.from_email = "giulia@example.org".into();
+        store.upsert_messages(&[m]).unwrap();
+        store.set_hidden(a, "INBOX", 1, true).unwrap();
+        assert!(store.suggest_recipients("giulia", 6).unwrap().is_empty());
+        // Shown again: the change waits for the writer to bring the people
+        // up to date; the reader, which can't, reads them as they were.
+        store.set_hidden(a, "INBOX", 1, false).unwrap();
+        let reader = Store::open_reader(&path).unwrap();
+        assert!(reader.suggest_recipients("giulia", 6).unwrap().is_empty());
+        assert_eq!(store.suggest_recipients("giulia", 6).unwrap().len(), 1);
+        assert_eq!(reader.suggest_recipients("giulia", 6).unwrap().len(), 1);
+        drop((store, reader));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn contact(
