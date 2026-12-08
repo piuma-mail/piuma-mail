@@ -473,12 +473,13 @@ impl Graph {
 
     /// The default contacts folder's id, as its contacts name it
     /// (`parentFolderId`): Graph has no other way to it. None only when
-    /// it holds no contact; a contact that doesn't name a usable folder
+    /// it holds no contact (an empty page with no next one); a contact that doesn't name a usable folder
     /// is an error, never an empty folder (that would remove everything).
     async fn default_folder(&self) -> Result<Option<String>> {
         let url = format!("{}?$top=1&$select=parentFolderId", default_book());
         let page: Page = self.page(&url).await?;
-        if page.value.is_empty() {
+        // An empty page that points at another isn't an empty folder.
+        if page.value.is_empty() && page.next.is_none() {
             return Ok(None);
         }
         page.value
