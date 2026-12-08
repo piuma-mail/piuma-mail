@@ -41,6 +41,9 @@ flutter:
   generate: true
   assets:
     - assets/fonts/OFL-Geist.txt
+    # In-app help: index.json, then one folder per locale (tools/gen_help.py).
+    - assets/help/
+    - assets/help/en/
     - assets/licenses/rust_crates.json
     - assets/licenses/Unicode-3.0.txt
   fonts:

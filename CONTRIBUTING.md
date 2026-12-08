@@ -29,6 +29,7 @@ The mockup canvas and the app must always show the same thing.
 ```sh
 cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test
 python3 tools/gen_tokens.py --check
+python3 tools/gen_help.py --check             # in-app help articles (docs/help-articles.md)
 python3 tools/gen_rust_licenses.py --check   # after changing Cargo.lock (also writes app/assets/licenses/)
 cargo deny check                             # after changing Cargo.lock (cargo install cargo-deny)
 python3 tools/pub_advisories.py              # after changing a pubspec.lock

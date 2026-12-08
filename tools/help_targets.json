@@ -1,0 +1,13 @@
+{
+  "_comment": "The piuma: links help articles may use (piuma:<target>), and where each one opens. tools/gen_help.py checks every link against this list and writes the PiumaTarget enum into app/lib/help/help_ids.g.dart; app/lib/help/help_links.dart maps each value to its route with an exhaustive switch. Add a target here, run the generator, then give it a route there.",
+  "targets": {
+    "account/add": "Add account",
+    "account/servers": "The account's Servers page (incoming and outgoing settings)",
+    "account/signin": "Sign in again, for the account the article was opened from",
+    "settings/accounts": "Settings › Accounts",
+    "settings/notifications": "Settings › Notifications",
+    "settings/privacy": "Settings › Privacy",
+    "settings/shortcuts": "Settings › Keyboard shortcuts (desktop)",
+    "settings/sync": "Settings › Devices & sync"
+  }
+}
