@@ -123,15 +123,12 @@ fn shadowed(unreadable: &BTreeSet<String>, versions: &[&Tables]) -> BTreeSet<Str
                 };
                 if depends {
                     out.insert(Local::key(spec.table, gid));
+                    // A connected calendar's password goes with its source,
+                    // wherever it is (or isn't) yet.
+                    if spec.table == "calendar_source" {
+                        out.insert(Local::key(SECRETS, gid));
+                    }
                 }
-            }
-        }
-    }
-    // A connected calendar's password, with its source.
-    for tables in versions {
-        for gid in tables.get(SECRETS).into_iter().flatten().map(|(g, _)| g) {
-            if out.contains(&Local::key("calendar_source", gid)) {
-                out.insert(Local::key(SECRETS, gid));
             }
         }
     }
@@ -420,12 +417,26 @@ impl Store {
         // neither written over them nor removed from the space when it goes
         // here; it is as if not here. So is all that belongs to them, its
         // password and the rows that point at it, whatever this device
-        // holds or does to its own.
-        let unreadable: BTreeSet<String> = [Some(&local.doc), remote]
-            .into_iter()
-            .flatten()
-            .flat_map(unreadable)
-            .collect();
+        // holds or does to its own. The space's version counts only where it
+        // wins over the one this device last merged (or stamped since): a
+        // change made here later (the account added, edited or removed and
+        // added again, offline) is this device's, and wins at the merge.
+        let mut unreadable = unreadable(&local.doc);
+        if let Some(r) = remote {
+            let known = local.doc.get("account");
+            unreadable.extend(
+                r.get("account")
+                    .into_iter()
+                    .flatten()
+                    .filter(|(g, row)| {
+                        !row.del
+                            && unknown_kind(row)
+                            && (!local.started
+                                || known.and_then(|t| t.get(*g)).is_none_or(|p| row.beats(p)))
+                    })
+                    .map(|(g, _)| g.clone()),
+            );
+        }
         let shadow = {
             let mut versions = vec![&local.doc, &rows];
             versions.extend(remote);
@@ -489,6 +500,22 @@ impl Store {
                 let doc = local.doc.entry(table.clone()).or_default();
                 let prev = doc.get(gid).cloned();
                 if table == SECRETS {
+                    // Its account (or connected calendar) not here as the
+                    // space has it (it waits, or belonged to an account of a
+                    // kind this build couldn't read before an update), or
+                    // the space's password not put in here yet: the one here
+                    // is behind, not changed, and the space's goes in at the
+                    // merge.
+                    let owner = match row.v.get("for").and_then(Value::as_str) {
+                        Some("calendar") => Local::key("calendar_source", gid),
+                        _ => Local::key("account", gid),
+                    };
+                    let live = prev.as_ref().is_some_and(|p| !p.del);
+                    if local.started
+                        && (!local.here.contains(&owner) || (live && !local.here.contains(&key)))
+                    {
+                        continue;
+                    }
                     let value = row
                         .v
                         .get("value")
@@ -501,12 +528,12 @@ impl Store {
                             .map(str::to_owned)
                             .or_else(|| Some(digest(gid, p.v.get("value")?.as_str()?)))
                     });
-                    local.here.insert(key);
                     match (prev, known) {
                         (Some(mut p), Some(d)) if d == mine => {
                             // The same: the value is here to write.
                             p.v = row.v.clone();
                             doc.insert(gid.clone(), p);
+                            local.here.insert(key);
                         }
                         _ if !local.started
                             && adopt.is_some_and(|a| {
@@ -525,6 +552,7 @@ impl Store {
                                     v: row.v.clone(),
                                 },
                             );
+                            local.here.insert(key);
                             changed = true;
                         }
                     }
@@ -701,7 +729,10 @@ impl Store {
                     .entry(table.to_owned())
                     .or_default()
                     .insert(gid.to_owned(), Row::tombstone(s));
-                removed.insert(gid.to_owned());
+                // Only these take their password along (see below).
+                if matches!(table, "account" | "calendar_source") {
+                    removed.insert(gid.to_owned());
+                }
                 changed = true;
             }
         }
@@ -763,14 +794,19 @@ impl Store {
         home: Option<&str>,
         digest: &dyn Fn(&str, &str) -> String,
     ) -> Result<Applied> {
-        let (mine, mut index) = self.space_rows(&[], false)?;
+        let (_, mut index) = self.space_rows(&[], false)?;
         // What belongs to an account of a kind this build can't read (one
         // here with the same address too, changed on a newer build): as if
         // not here, neither taken in nor removed, nor marked here, so it is
         // never written from here either (see [Store::space_scan]). A removal
         // waiting for it is called off, as for any account written again.
         let unreadable = unreadable(merged);
-        let shadow = shadowed(&unreadable, &[merged, &mine]);
+        // By the merged rows only: a row this device still has pointing at
+        // that account, that a newer build since pointed elsewhere or
+        // removed, is taken in (or removed) like any other. (space_scan
+        // also looks at the rows here, so what only they point there is
+        // never written from here.)
+        let shadow = shadowed(&unreadable, &[merged]);
         for key in &shadow {
             index.remove(key);
             local.here.remove(key);

@@ -2543,3 +2543,348 @@ async fn an_account_turned_into_pop3_settles_on_an_older_build() {
     }
     untouched(&before, &open(&mut t, &a).await.content.tables);
 }
+
+/// One round on `d`, its keychain holding `secrets`.
+async fn round_with(t: &mut Memory, d: &Dev, secrets: &[(String, String)]) -> Report {
+    match space_sync::round(t, &d.store, secrets.to_vec(), &d.me, Some(HOME))
+        .await
+        .unwrap()
+    {
+        Round::Done(r) => *r,
+        other => panic!("expected a round, got {other:?}"),
+    }
+}
+
+/// `old` updated to a build that reads POP3 accounts: `email`'s account, as
+/// the space has it (written by `by`) and as `old` last merged it, becomes
+/// of a kind it reads. This build reads only IMAP and JMAP, so "imap"
+/// stands in for "pop3"; nothing else changes, stamps included.
+async fn update_to_read(t: &mut Memory, by: &Dev, old: &Dev, email: &str) {
+    let gid = space_merge::account_id(email);
+    let mut s = open(t, by).await;
+    let row = s.content.tables.get_mut("account").unwrap();
+    row.get_mut(&gid)
+        .unwrap()
+        .v
+        .insert("kind".into(), "imap".into());
+    s.content.generation += 1;
+    replace(t, &s, by).await;
+    let store = old.store.lock().unwrap();
+    let mut local = store.space_local().unwrap();
+    local
+        .doc
+        .get_mut("account")
+        .unwrap()
+        .get_mut(&gid)
+        .unwrap()
+        .v
+        .insert("kind".into(), "imap".into());
+    assert_eq!(
+        local.doc["account"][&gid],
+        s.content.tables["account"][&gid]
+    );
+    store.set_space_local(&local).unwrap();
+}
+
+/// An older build that had an account (and a connected calendar of it) as
+/// IMAP, with their passwords, when a newer build turned it into POP3 with
+/// another password (`password`, or none) and changed the calendar's: once
+/// updated, it takes the space's passwords in, and never writes its old
+/// ones over them.
+async fn an_updated_build_keeps_the_passwords_of_an_account_turned_into_pop3(
+    password: Option<&str>,
+) {
+    use piuma_core::store::SecretIn;
+    let (a, b) = (dev("New"), dev("Old"));
+    a.add(HOME);
+    b.add(HOME);
+    let p = with_its_rows(&b, POP);
+    let cal = b.store.lock().unwrap().calendar_sources().unwrap()[0].id;
+    // B's keychain: the IMAP password of POP and the calendar's.
+    let mut keychain = b.secrets();
+    keychain.push((format!("secret:calendar-{cal}"), "old-cal-pw".into()));
+    let (mut t, _) = space(&[&b, &a]).await;
+    round_with(&mut t, &b, &keychain).await;
+    let pop = space_merge::account_id(POP);
+    let s = open(&mut t, &a).await;
+    let cal_gid = s.content.tables["calendar_source"]
+        .iter()
+        .find(|(_, r)| r.v["account"] == pop.as_str())
+        .unwrap()
+        .0
+        .clone();
+    assert_eq!(
+        s.content.tables[space_merge::SECRETS][&cal_gid].v["value"],
+        "old-cal-pw"
+    );
+    assert_eq!(
+        s.content.tables[space_merge::SECRETS][&pop].v["value"],
+        format!("pw-{POP}")
+    );
+
+    // A newer build turns POP into POP3 and changes the calendar's password
+    // (and, without a POP3 password, removes the old one).
+    turn_into_pop3(&mut t, &a, POP, password).await;
+    tick().await;
+    let mut s = open(&mut t, &a).await;
+    let now = space_merge::now_ms();
+    let secrets = s.content.tables.get_mut(space_merge::SECRETS).unwrap();
+    let c = secrets.get_mut(&cal_gid).unwrap();
+    c.v.insert("value".into(), "new-cal-pw".into());
+    c.s.t = now;
+    if password.is_none() {
+        let s = c.s.clone();
+        secrets.insert(pop.clone(), space_merge::Row::tombstone(s));
+    }
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+
+    // B, not updated yet, leaves it all as it is.
+    round_with(&mut t, &b, &keychain).await;
+    untouched(&s.content.tables, &open(&mut t, &a).await.content.tables);
+
+    // B updated: it takes the account, the calendar and their passwords in,
+    // writing none of its own over them.
+    update_to_read(&mut t, &a, &b, POP).await;
+    let before = open(&mut t, &a).await.content.tables;
+    let r = round_with(&mut t, &b, &keychain).await;
+    let after = open(&mut t, &a).await.content.tables;
+    untouched(&before, &after);
+    let acc = b.store.lock().unwrap().account(p).unwrap().unwrap();
+    match acc.kind {
+        AccountKind::Imap { imap, .. } => assert_eq!(imap.host, "pop.posta.example"),
+        other => panic!("{other:?}"),
+    }
+    assert!(r
+        .applied
+        .secrets
+        .iter()
+        .any(|s| matches!(s, SecretIn::Calendar(id, v) if *id == cal && v == "new-cal-pw")));
+    let to_keychain: Vec<&String> = r
+        .applied
+        .secrets
+        .iter()
+        .filter_map(|s| match s {
+            SecretIn::Account(id, v) if *id == p => Some(v),
+            _ => None,
+        })
+        .collect();
+    match password {
+        Some(pw) => assert_eq!(to_keychain, [pw]),
+        None => assert!(to_keychain.is_empty()),
+    }
+    if let Some(pw) = password {
+        // The keychain takes them: settled.
+        let keychain = vec![
+            (HOME.to_owned(), format!("pw-{HOME}")),
+            (POP.to_owned(), pw.to_owned()),
+            (format!("secret:calendar-{cal}"), "new-cal-pw".to_owned()),
+        ];
+        let r = round_with(&mut t, &b, &keychain).await;
+        assert!(!r.applied.took);
+        untouched(&after, &open(&mut t, &a).await.content.tables);
+    }
+}
+
+#[tokio::test]
+async fn an_updated_build_keeps_the_new_password_of_an_account_turned_into_pop3() {
+    an_updated_build_keeps_the_passwords_of_an_account_turned_into_pop3(Some("new-pop3-pw")).await;
+}
+
+#[tokio::test]
+async fn an_updated_build_writes_no_old_password_over_a_pop3_account_without_one() {
+    an_updated_build_keeps_the_passwords_of_an_account_turned_into_pop3(None).await;
+}
+
+/// An older build with rows that point at an account a newer build turned
+/// into POP3 (a group through its signature, a rule, a connected calendar):
+/// pointed elsewhere (`removed` false) or removed by the newer build, they
+/// change (or go) here too, and the older build then settles.
+async fn rows_a_newer_build_takes_from_a_pop3_account_follow_on_an_older_build(removed: bool) {
+    let (a, b) = (dev("New"), dev("Old"));
+    a.add(HOME);
+    let h = b.add(HOME);
+    with_its_rows(&b, POP);
+    let sig_home = b
+        .store
+        .lock()
+        .unwrap()
+        .save_signature(&Signature {
+            account: h,
+            label: "Work".into(),
+            name: "Teo".into(),
+            ..Signature::default()
+        })
+        .unwrap();
+    let (mut t, _) = space(&[&b, &a]).await;
+    turn_into_pop3(&mut t, &a, POP, Some("pw-pop3")).await;
+    b.round(&mut t).await;
+    assert_eq!(b.store.lock().unwrap().address_groups().unwrap().len(), 1);
+
+    tick().await;
+    let mut s = open(&mut t, &a).await;
+    let now = space_merge::now_ms();
+    let home = space_merge::account_id(HOME);
+    let sig_home_gid = s.content.tables["signature"]
+        .iter()
+        .find(|(_, r)| r.v["account"] == home.as_str())
+        .unwrap()
+        .0
+        .clone();
+    let groups: Vec<String> = s.content.tables["address_group"].keys().cloned().collect();
+    for (table, col, to) in [
+        ("address_group", "signature", &sig_home_gid),
+        ("rule", "account", &home),
+        ("calendar_source", "account", &home),
+    ] {
+        for row in s.content.tables.get_mut(table).unwrap().values_mut() {
+            let mut stamp = row.s.clone();
+            stamp.t = now;
+            if removed {
+                *row = space_merge::Row::tombstone(stamp);
+            } else {
+                row.v.insert(col.into(), to.as_str().into());
+                row.s = stamp;
+            }
+        }
+    }
+    if removed {
+        // A group's addresses go with it.
+        for row in s
+            .content
+            .tables
+            .get_mut("group_address")
+            .unwrap()
+            .values_mut()
+        {
+            let grp = row.v.get("grp").and_then(|g| g.as_str());
+            if !row.del && groups.iter().any(|g| grp == Some(g.as_str())) {
+                let mut stamp = row.s.clone();
+                stamp.t = now;
+                *row = space_merge::Row::tombstone(stamp);
+            }
+        }
+    }
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+
+    let r = b.round(&mut t).await;
+    assert!(r.applied.took);
+    {
+        let store = b.store.lock().unwrap();
+        let groups = store.address_groups().unwrap();
+        let rules = store.rules().unwrap();
+        let calendars = store.calendar_sources().unwrap();
+        if removed {
+            assert!(groups.is_empty());
+            assert!(rules.is_empty());
+            assert!(calendars.is_empty());
+        } else {
+            assert_eq!(groups[0].signature, Some(sig_home));
+            assert_eq!(rules[0].account, Some(h));
+            assert_eq!(calendars[0].account, Some(h));
+        }
+    }
+    // Settled, and the space as the newer build left it.
+    let before = open(&mut t, &a).await.content.tables;
+    for _ in 0..2 {
+        let r = b.round(&mut t).await;
+        assert!(!r.applied.took);
+        assert!(!r.pushed);
+    }
+    untouched(&before, &open(&mut t, &a).await.content.tables);
+}
+
+#[tokio::test]
+async fn rows_a_newer_build_points_away_from_a_pop3_account_follow_on_an_older_build() {
+    rows_a_newer_build_takes_from_a_pop3_account_follow_on_an_older_build(false).await;
+}
+
+#[tokio::test]
+async fn rows_a_newer_build_removes_from_a_pop3_account_go_on_an_older_build() {
+    rows_a_newer_build_takes_from_a_pop3_account_follow_on_an_older_build(true).await;
+}
+
+/// A newer build adds an account as POP3; an older build, offline, adds the
+/// same address as IMAP later, notes it, then edits it (name and password)
+/// and syncs before noting again: its account wins and keeps its edits.
+#[tokio::test]
+async fn an_account_added_later_on_an_older_build_keeps_its_edits_over_pop3() {
+    let (a, b) = (dev("New"), dev("Old"));
+    a.add(HOME);
+    b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+    // The newer build adds POP as POP3.
+    let mut s = open(&mut t, &a).await;
+    let home = space_merge::account_id(HOME);
+    let pop = space_merge::account_id(POP);
+    let mut row = s.content.tables["account"][&home].clone();
+    row.v.insert("email".into(), POP.into());
+    row.v.insert("kind".into(), "pop3".into());
+    row.s.t = space_merge::now_ms();
+    s.content
+        .tables
+        .get_mut("account")
+        .unwrap()
+        .insert(pop.clone(), row);
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+    // B, offline, adds it as IMAP, notes it, then edits it.
+    tick().await;
+    let p = b.add(POP);
+    b.note();
+    tick().await;
+    {
+        let s = b.store.lock().unwrap();
+        let mut acc = s.account(p).unwrap().unwrap();
+        acc.name = "New".into();
+        s.update_account(&acc).unwrap();
+    }
+    let keychain = vec![
+        (HOME.to_owned(), format!("pw-{HOME}")),
+        (POP.to_owned(), "pw2".to_owned()),
+    ];
+    let r = round_with(&mut t, &b, &keychain).await;
+    assert_eq!(
+        b.store.lock().unwrap().account(p).unwrap().unwrap().name,
+        "New"
+    );
+    assert!(!r
+        .applied
+        .secrets
+        .iter()
+        .any(|s| matches!(s, piuma_core::store::SecretIn::Account(id, _) if *id == p)));
+    let s = open(&mut t, &a).await;
+    assert_eq!(s.content.tables["account"][&pop].v["name"], "New");
+    assert_eq!(s.content.tables["account"][&pop].v["kind"], "imap");
+    assert_eq!(
+        s.content.tables[space_merge::SECRETS][&pop].v["value"],
+        "pw2"
+    );
+}
+
+/// A newer build turns an account into POP3; an older build, offline,
+/// removes it, notes it, adds it back as IMAP and syncs before noting
+/// again: the account added back stays.
+#[tokio::test]
+async fn an_account_removed_and_added_back_on_an_older_build_stays() {
+    let (a, b) = (dev("New"), dev("Old"));
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(POP);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    turn_into_pop3(&mut t, &a, POP, Some("pw-pop3")).await;
+    tick().await;
+    let p = b.id(POP).unwrap();
+    b.store.lock().unwrap().remove_account(p).unwrap();
+    b.note();
+    tick().await;
+    b.add(POP);
+    b.round(&mut t).await;
+    assert!(b.id(POP).is_some());
+    let s = open(&mut t, &a).await;
+    let row = &s.content.tables["account"][&space_merge::account_id(POP)];
+    assert!(!row.del);
+    assert_eq!(row.v["kind"], "imap");
+}
