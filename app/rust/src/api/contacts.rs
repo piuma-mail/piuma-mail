@@ -43,7 +43,7 @@ const LOOK_AGAIN: i64 = 7 * 86_400;
 /// What the person chose, or what discovery found, kept per account in
 /// the settings (never synced to other devices): "off", "none <unix>"
 /// (nothing found then), "manual" (an address typed by hand), "oauth" (a
-/// provider without contacts yet), "consent" (Google, Microsoft: the
+/// provider Piuma reads no contacts from), "consent" (Google, Microsoft: the
 /// contacts scope never granted), "declined" (not granted on the
 /// provider's page), or nothing.
 fn choice_key(account: i64) -> String {
@@ -74,8 +74,8 @@ pub enum ContactsState {
     /// The last read failed ([ContactsStatus::problem]); the cards
     /// already here stay and are still suggested.
     Failed,
-    /// An account that signs in with a provider's page without contacts
-    /// yet (Microsoft): not yet.
+    /// An account that signs in with the page of a provider Piuma reads
+    /// no contacts from.
     Unavailable,
     /// The contacts scope never granted: a Google account added before
     /// contacts, or any Microsoft account until the person allows it
@@ -133,7 +133,7 @@ pub struct ContactsStatus {
     pub username: String,
     pub problem: Option<ContactsProblem>,
     /// The provider whose page the account signs in with, when it reads
-    /// contacts that way ("Google"); empty otherwise.
+    /// contacts that way ("Google", "Microsoft"); empty otherwise.
     pub provider: String,
 }
 
@@ -605,7 +605,9 @@ async fn look(account: Account, login: Login) {
     let Some((choice, has_books)) = choice_and_books(account.id) else {
         return;
     };
-    if choice == "off" || choice == "manual" || has_books {
+    // Left unticked on the provider's page: never asked again until the
+    // person allows it ([after_consent] clears it then).
+    if choice == "off" || choice == "manual" || choice == "declined" || has_books {
         return;
     }
     if login.is_oauth() {
@@ -799,15 +801,17 @@ fn found_or_not(
                 &format!("account {id}: no address book ({})", problem_code(&e)),
             );
             if let Some(db) = ticket.store() {
-                let typed = db
+                // Typed by hand, or left unticked on the provider's page
+                // meanwhile: stays said so.
+                let kept = db
                     .setting(&choice_key(id))
                     .ok()
                     .flatten()
-                    .is_some_and(|c| c == "manual");
+                    .is_some_and(|c| c == "manual" || c == "declined");
                 let has_books = db
                     .address_books(Some(account.id))
                     .is_ok_and(|b| !b.is_empty());
-                if !typed && !has_books {
+                if !kept && !has_books {
                     let _ = db.set_setting(&choice_key(id), &format!("none {}", now_secs()));
                 }
             }
@@ -850,8 +854,16 @@ pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<boo
     if choice == "off" || choice == "manual" {
         return;
     }
-    // Not asked on this page, and not granted before: nothing new said.
+    // Not asked on this page, and not granted before: nothing new said,
+    // but for a new account the card asks for the OK straight away,
+    // without a look that would only learn so.
     if !asked && granted != Some(true) {
+        let has_books = db
+            .address_books(Some(AccountId(account_id)))
+            .is_ok_and(|b| !b.is_empty());
+        if granted == Some(false) && choice.is_empty() && !has_books {
+            let _ = db.set_setting(&choice_key(account_id), "consent");
+        }
         return;
     }
     let next = match granted {
@@ -909,6 +921,7 @@ fn keep_found(
             untrusted: &[],
             trust: &found.trust,
             username,
+            replace_all: true,
         },
     )?;
     if !found.untrusted.is_empty() {
@@ -930,6 +943,9 @@ struct BooksFound<'a> {
     /// The servers their discovery trusted.
     trust: &'a str,
     username: &'a str,
+    /// Whether they replace every address book the account had (a look,
+    /// an address typed), or only those of their `kind` (a listing).
+    replace_all: bool,
 }
 
 /// Keeps `books` as the account's address books, each with `trust` (the
@@ -946,6 +962,7 @@ fn keep_books(db: &Store, account: AccountId, found: BooksFound) -> Result<(), E
         untrusted,
         trust,
         username,
+        replace_all,
     } = found;
     let old = db.address_books(Some(account))?;
     for b in books {
@@ -953,9 +970,10 @@ fn keep_books(db: &Store, account: AccountId, found: BooksFound) -> Result<(), E
         db.set_address_book_trust(id, trust)?;
     }
     for b in old {
-        // Only books of the same kind: a listing of Graph's folders
-        // says nothing of a CardDAV book, and the other way round.
-        if b.kind == kind && !books.iter().any(|f| f.url == b.url) && !untrusted.contains(&b.url) {
+        // A listing only of books of its kind: Graph's folders say
+        // nothing of a CardDAV book, and the other way round.
+        let replaced = replace_all || b.kind == kind;
+        if replaced && !books.iter().any(|f| f.url == b.url) && !untrusted.contains(&b.url) {
             db.delete_address_book(b.id)?;
         }
     }
@@ -1425,6 +1443,7 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
                                 untrusted: &remote.untrusted,
                                 trust: &first.trust,
                                 username: other.as_deref().unwrap_or(""),
+                                replace_all: false,
                             },
                         );
                         if kept.is_ok() {
@@ -1932,6 +1951,7 @@ mod tests {
                 untrusted: &[],
                 trust: &first.trust,
                 username: "",
+                replace_all: false,
             },
         )
         .unwrap();
@@ -1948,6 +1968,7 @@ mod tests {
                 untrusted: &[],
                 trust: &kept,
                 username: "",
+                replace_all: false,
             },
         )
         .unwrap();
@@ -2578,6 +2599,7 @@ mod tests {
                 untrusted: &[evil.into()],
                 trust: &trust,
                 username: "",
+                replace_all: false,
             },
         )
         .unwrap();
@@ -2824,7 +2846,11 @@ mod tests {
                 let (route, query) = path.split_once('?').unwrap_or((path, ""));
                 match (method, route) {
                     ("GET", "/v1.0/me/contactFolders") => (200, r#"{"value":[]}"#.into()),
-                    ("GET", "/v1.0/me/contacts/delta") => {
+                    // The default folder's id, from one of its contacts.
+                    ("GET", "/v1.0/me/contacts") => {
+                        (200, r#"{"value":[{"id":"m1","parentFolderId":"DEF"}]}"#.into())
+                    }
+                    ("GET", "/v1.0/me/contactFolders/DEF/contacts/delta") => {
                         let value = if query.contains("deltatoken") {
                             String::new()
                         } else {
@@ -2833,7 +2859,7 @@ mod tests {
                         (
                             200,
                             format!(
-                                r#"{{"value":[{value}],"@odata.deltaLink":"{base}/v1.0/me/contacts/delta?$deltatoken=d1"}}"#
+                                r#"{{"value":[{value}],"@odata.deltaLink":"{base}/v1.0/me/contactFolders/DEF/contacts/delta?$deltatoken=d1"}}"#
                             ),
                         )
                     }
@@ -3020,6 +3046,57 @@ mod tests {
         let b = case("graph.offline@example.com", "ms-offline");
         assert_eq!(b.error.as_deref(), Some("unreachable"));
         assert_eq!(b.synced, None);
+    }
+
+    #[test]
+    fn an_address_typed_replaces_graph_s_folders_too() {
+        open();
+        let a = microsoft_account("graph.typed@example.com");
+        keep_graph_book(&a);
+        let typed = found(&["https://dav.example.com/alex/a/"], "");
+        let db = store().unwrap();
+        keep_found(&db, a.id, &typed, "", "carddav").unwrap();
+        drop(db);
+        // Only what was typed: the next sync reads it, not Graph.
+        let books = books_of(&a);
+        assert_eq!(
+            books
+                .iter()
+                .map(|b| (b.kind.as_str(), b.url.as_str()))
+                .collect::<Vec<_>>(),
+            [("carddav", "https://dav.example.com/alex/a/")]
+        );
+    }
+
+    #[test]
+    fn left_unticked_stays_said_so_whatever_a_look_meets() {
+        open();
+        let a = microsoft_account("graph.declined@example.com");
+        let id = a.id.0;
+        // A new sign-in that didn't grant contacts: the card asks for the
+        // OK at once.
+        after_consent(id, "microsoft", Some(false), false);
+        assert_eq!(choice_of(&a), "consent");
+        after_consent(id, "microsoft", Some(false), true);
+        assert_eq!(choice_of(&a), "declined");
+        // The card reads again after the page, and Microsoft can't be
+        // reached: still said so.
+        block_on(look(a.clone(), microsoft_login("ms-offline")));
+        assert_eq!(choice_of(&a), "declined");
+        // A look already on its way that fails says nothing over it.
+        let busy = start(id, Activity::Looking).unwrap();
+        found_or_not(
+            a.clone(),
+            microsoft_login("ms-offline"),
+            busy,
+            Err(CardDavError::WrongPassword),
+            "graph",
+        );
+        assert_eq!(choice_of(&a), "declined");
+        assert_eq!(
+            contacts_status(id).unwrap().state,
+            ContactsState::ConsentDeclined
+        );
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Microsoft contacts from Graph, end to end against a server inside the
 //! test standing for `graph.microsoft.com` (`graph::serve_graph_for_tests`):
 //! folders, delta pages and links, removals, a delta link Graph forgot,
-//! a busy Graph, and the token never leaving it. Nothing calls Microsoft.
+//! a busy Graph, photos, and the token never leaving it. Nothing calls
+//! Microsoft.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -72,16 +73,17 @@ fn server() -> &'static Server {
                         .and_then(|l| l.split(' ').nth(1))
                         .unwrap_or("")
                         .to_owned();
-                    let auth = head
-                        .lines()
-                        .find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("authorization")
-                                .then(|| v.trim().to_owned())
-                        })
-                        .unwrap_or_default();
+                    let header = |name: &str| {
+                        head.lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+                            })
+                            .unwrap_or_default()
+                    };
+                    let (auth, accept) = (header("authorization"), header("accept"));
                     kept.lock().unwrap().push(format!("{path} {auth}"));
-                    let (status, headers, body) = answer(&base, &path, &auth, &busy);
+                    let (status, headers, body) = answer(&base, &path, &auth, &accept, &busy);
                     let mut out = format!(
                         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
                         body.len()
@@ -104,30 +106,65 @@ fn json(body: String) -> (u16, String, Vec<u8>) {
     )
 }
 
-fn answer(base: &str, path: &str, auth: &str, busy: &AtomicUsize) -> (u16, String, Vec<u8>) {
-    if auth != "Bearer good" {
+fn answer(
+    base: &str,
+    path: &str,
+    auth: &str,
+    accept: &str,
+    busy: &AtomicUsize,
+) -> (u16, String, Vec<u8>) {
+    // "good"; "empty", whose default folder holds nothing; "folders",
+    // with more folders than are kept.
+    let Some(who) = auth
+        .strip_prefix("Bearer ")
+        .filter(|w| ["good", "empty", "folders"].contains(w))
+    else {
         return (401, String::new(), Vec::new());
-    }
+    };
     let me = "/v1.0/me";
+    // The default folder, under its id: Graph's delta is per folder.
+    let default = format!("{me}/contactFolders/DEF/contacts/delta");
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    // As Graph: a photo's bytes are not JSON.
+    if route.ends_with("/$value") && accept.contains("application/json") {
+        return (406, String::new(), Vec::new());
+    }
     match route {
+        // The default folder's id, from one of its contacts.
+        r if r == format!("{me}/contacts") && query.contains("parentFolderId") => {
+            if who == "good" {
+                json(r#"{"value":[{"id":"c1","parentFolderId":"DEF"}]}"#.into())
+            } else {
+                json(r#"{"value":[]}"#.into())
+            }
+        }
+        r if r == format!("{me}/contactFolders") && who == "folders" => {
+            let many: Vec<String> = (0..600)
+                .map(|i| format!(r#"{{"id":"M{i}","displayName":"Folder {i}"}}"#))
+                .collect();
+            json(format!(
+                r#"{{"value":[{}],"@odata.nextLink":"{base}{me}/contactFolders?page=more"}}"#,
+                many.join(",")
+            ))
+        }
+        // The listing names the default folder too: read once only.
         r if r == format!("{me}/contactFolders") && !query.contains("page=2") => json(format!(
-            r#"{{"value":[{{"id":"F/1","displayName":"Work"}},{{"id":"..","displayName":"Odd"}}],"@odata.nextLink":"{base}{me}/contactFolders?page=2"}}"#
+            r#"{{"value":[{{"id":"DEF","displayName":"Contacts"}},{{"id":"F/1","displayName":"Work"}},{{"id":"..","displayName":"Odd"}}],"@odata.nextLink":"{base}{me}/contactFolders?page=2"}}"#
         )),
         r if r == format!("{me}/contactFolders") => json(r#"{"value":[{"id":"F2"}]}"#.into()),
-        r if r == format!("{me}/contacts/delta") && query.contains("deltatoken=d1") => json(format!(
-            r#"{{"value":[{{"id":"c2","@removed":{{"reason":"deleted"}}}},{}],"@odata.deltaLink":"{base}{me}/contacts/delta?$deltatoken=d2"}}"#,
+        r if r == default && query.contains("deltatoken=d1") => json(format!(
+            r#"{{"value":[{{"id":"c2","@removed":{{"reason":"deleted"}}}},{}],"@odata.deltaLink":"{base}{default}?$deltatoken=d2"}}"#,
             contact("c1", "k1b", "Ada King", Some("ada@example.org"))
         )),
-        r if r == format!("{me}/contacts/delta") && query.contains("deltatoken=forgotten") => {
+        r if r == default && query.contains("deltatoken=forgotten") => {
             (410, String::new(), br#"{"error":{"code":"syncStateNotFound"}}"#.to_vec())
         }
-        r if r == format!("{me}/contacts/delta") && query.contains("skiptoken=p2") => json(format!(
-            r#"{{"value":[{}],"@odata.deltaLink":"{base}{me}/contacts/delta?$deltatoken=d1"}}"#,
+        r if r == default && query.contains("skiptoken=p2") => json(format!(
+            r#"{{"value":[{}],"@odata.deltaLink":"{base}{default}?$deltatoken=d1"}}"#,
             contact("c3", "k3", "Grace Hopper", Some("grace@example.org"))
         )),
-        r if r == format!("{me}/contacts/delta") => json(format!(
-            r#"{{"value":[{},{}],"@odata.nextLink":"{base}{me}/contacts/delta?$skiptoken=p2"}}"#,
+        r if r == default => json(format!(
+            r#"{{"value":[{},{}],"@odata.nextLink":"{base}{default}?$skiptoken=p2"}}"#,
             contact("c1", "k1", "Ada Lovelace", Some("Ada@Example.org")),
             contact("c2", "k2", "No Address", None)
         )),
@@ -136,6 +173,37 @@ fn answer(base: &str, path: &str, auth: &str, busy: &AtomicUsize) -> (u16, Strin
             "Content-Type: image/png\r\n".into(),
             png(),
         ),
+        // A contact new on the first page, deleted on the next.
+        r if r == format!("{me}/contactFolders/flip/contacts/delta") && query.contains("skiptoken=f2") => json(format!(
+            r#"{{"value":[{{"id":"n1","@removed":{{"reason":"deleted"}}}}],"@odata.deltaLink":"{base}{me}/contactFolders/flip/contacts/delta?$deltatoken=f1"}}"#
+        )),
+        r if r == format!("{me}/contactFolders/flip/contacts/delta") => json(format!(
+            r#"{{"value":[{}],"@odata.nextLink":"{base}{me}/contactFolders/flip/contacts/delta?$skiptoken=f2"}}"#,
+            contact("n1", "kn1", "Brief", None)
+        )),
+        // A delta forgotten halfway: what its first page wrote and the
+        // full listing leaves out goes.
+        r if r == format!("{me}/contactFolders/forget/contacts/delta") && query.contains("deltatoken=old") => json(format!(
+            r#"{{"value":[{}],"@odata.nextLink":"{base}{me}/contactFolders/forget/contacts/delta?$skiptoken=gone"}}"#,
+            contact("n2", "kn2", "Moved Away", None)
+        )),
+        r if r == format!("{me}/contactFolders/forget/contacts/delta") && query.contains("skiptoken=gone") => {
+            (410, String::new(), Vec::new())
+        }
+        r if r == format!("{me}/contactFolders/forget/contacts/delta") => json(format!(
+            r#"{{"value":[{}],"@odata.deltaLink":"{base}{me}/contactFolders/forget/contacts/delta?$deltatoken=fresh"}}"#,
+            contact("n3", "kn3", "Stays", None)
+        )),
+        // Removals alone, more than a sync may name.
+        r if r == format!("{me}/contactFolders/removals/contacts/delta") => {
+            let gone: Vec<String> = (0..=graph::MAX_ENTRIES)
+                .map(|i| format!(r#"{{"id":"r{i}","@removed":{{"reason":"deleted"}}}}"#))
+                .collect();
+            json(format!(
+                r#"{{"value":[{}],"@odata.deltaLink":"{base}{me}/contactFolders/removals/contacts/delta?$deltatoken=r"}}"#,
+                gone.join(",")
+            ))
+        }
         r if r == format!("{me}/contactFolders/busy/contacts/delta") => {
             if busy.fetch_add(1, Ordering::SeqCst) == 0 {
                 (429, "Retry-After: 0\r\n".into(), Vec::new())
@@ -211,6 +279,15 @@ async fn the_folders_are_the_default_one_and_those_in_it() {
     );
     assert_eq!(books.books[1].name, "Work");
     assert_eq!(books.books[2].name, "Contacts");
+    // Enough folders kept: no page more is asked for.
+    let many = Graph::new("folders").unwrap().books().await.unwrap();
+    assert!(many.books.len() <= 502);
+    assert!(!s
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.contains("page=more")));
     // A token refused: the sign-in, for the caller to renew once.
     let refused = Graph::new("stale").unwrap().books().await;
     assert!(matches!(refused, Err(CardDavError::WrongPassword)));
@@ -234,10 +311,21 @@ async fn a_delta_reads_everything_then_what_changed() {
     assert!(by_id["c3"].card.photo.is_none());
     let seen = s.seen.lock().unwrap().clone();
     assert!(!seen.iter().any(|r| r.contains("/c2/photo")));
+    // The default folder is read under its own id, never with a delta of
+    // `/me/contacts`, which Graph doesn't document.
+    assert!(!seen
+        .iter()
+        .any(|r| r.starts_with("/v1.0/me/contacts/delta")));
     let state = w.done.unwrap();
     assert_eq!(
         state.sync_token.as_deref(),
-        Some(format!("{}/v1.0/me/contacts/delta?$deltatoken=d1", s.base).as_str())
+        Some(
+            format!(
+                "{}/v1.0/me/contactFolders/DEF/contacts/delta?$deltatoken=d1",
+                s.base
+            )
+            .as_str()
+        )
     );
     // Then what changed: one removed, one changed, one as it was.
     let known: HashMap<String, String> = [("c1", "k1"), ("c2", "k2"), ("c3", "k3")]
@@ -266,7 +354,7 @@ async fn a_delta_link_graph_forgot_starts_again_from_nothing() {
     let g = Graph::new("good").unwrap();
     let state = BookState {
         sync_token: Some(format!(
-            "{}/v1.0/me/contacts/delta?$deltatoken=forgotten",
+            "{}/v1.0/me/contactFolders/DEF/contacts/delta?$deltatoken=forgotten",
             s.base
         )),
         ctag: None,
@@ -344,4 +432,82 @@ async fn an_answer_too_large_is_refused() {
     let (r, w) = sync(&g, &book("big"), &BookState::default(), &HashMap::new()).await;
     assert!(matches!(r, Err(CardDavError::Protocol(m)) if m.contains("larger than")));
     assert!(w.done.is_none());
+}
+
+#[tokio::test]
+async fn an_empty_default_folder_reads_nothing_and_removes_what_was_kept() {
+    let g = Graph::new("empty").unwrap();
+    let known: HashMap<String, String> = [("old".to_owned(), "k".to_owned())].into();
+    let (r, w) = sync(&g, &graph::default_book(), &BookState::default(), &known).await;
+    assert_eq!(r.unwrap().removed, 1);
+    assert_eq!(w.removed, ["old"]);
+    assert!(w.cards.is_empty());
+    // Nothing to start from yet: from nothing again next time.
+    assert_eq!(w.done.unwrap().sync_token, None);
+}
+
+#[tokio::test]
+async fn a_contact_written_then_removed_in_one_sync_goes() {
+    let g = Graph::new("good").unwrap();
+    let (r, w) = sync(&g, &book("flip"), &BookState::default(), &HashMap::new()).await;
+    assert_eq!(r.unwrap().removed, 1);
+    assert_eq!(
+        w.cards.iter().map(|c| c.href.as_str()).collect::<Vec<_>>(),
+        ["n1"]
+    );
+    assert_eq!(w.removed, ["n1"]);
+}
+
+#[tokio::test]
+async fn a_delta_forgotten_halfway_removes_what_it_wrote_and_graph_no_longer_lists() {
+    let s = server();
+    let g = Graph::new("good").unwrap();
+    let state = BookState {
+        sync_token: Some(format!(
+            "{}/v1.0/me/contactFolders/forget/contacts/delta?$deltatoken=old",
+            s.base
+        )),
+        ctag: None,
+    };
+    let (r, w) = sync(&g, &book("forget"), &state, &HashMap::new()).await;
+    r.unwrap();
+    let written: Vec<_> = w.cards.iter().map(|c| c.href.as_str()).collect();
+    assert_eq!(written, ["n2", "n3"]);
+    assert_eq!(w.removed, ["n2"]);
+    assert!(w
+        .done
+        .unwrap()
+        .sync_token
+        .unwrap()
+        .ends_with("deltatoken=fresh"));
+}
+
+#[tokio::test]
+async fn removals_count_toward_the_most_a_sync_may_name() {
+    let g = Graph::new("good").unwrap();
+    let (r, w) = sync(
+        &g,
+        &book("removals"),
+        &BookState::default(),
+        &HashMap::new(),
+    )
+    .await;
+    assert!(matches!(r, Err(CardDavError::Protocol(m)) if m.contains("more than")));
+    assert!(w.done.is_none());
+}
+
+#[tokio::test]
+async fn errors_never_say_the_delta_token() {
+    let g = Graph::new("good").unwrap();
+    let state = BookState {
+        sync_token: Some(format!(
+            "{}/v1.0/me/contactFolders/nowhere/contacts/delta?$deltatoken=secret",
+            server().base
+        )),
+        ctag: None,
+    };
+    let (r, _) = sync(&g, &book("nowhere"), &state, &HashMap::new()).await;
+    let e = r.unwrap_err();
+    assert!(matches!(e, CardDavError::NotFound(_)));
+    assert!(!e.to_string().contains("secret"), "{e}");
 }

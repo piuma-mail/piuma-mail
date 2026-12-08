@@ -5,7 +5,8 @@
 //!
 //! The address books are the default contacts folder (`/me/contacts`)
 //! and the folders in it (`/me/contactFolders`). Each is read with a
-//! delta query (`…/contacts/delta`): the first time every contact, then
+//! delta query (`/me/contactFolders/{id}/contacts/delta`, the default
+//! folder under the id its contacts give): the first time every contact, then
 //! what changed since, from the `@odata.deltaLink` kept as the book's
 //! sync token. Pages follow `@odata.nextLink`. A delta link Graph no
 //! longer knows (410) starts again from nothing. A contact's photo, when
@@ -24,6 +25,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::carddav::{Books, CardDavError, RemoteBook, Result, Synced};
 use crate::contacts::{self, BookState, Card, CardEmail, ContactWrite, RemoteCard, MAX_PHOTO};
@@ -40,7 +42,12 @@ pub const MAX_PAGE: usize = 4 * 1024 * 1024;
 const PAGES: usize = 5_000;
 /// The most contacts one sync may name: more is refused rather than read
 /// into memory.
-const MAX_ENTRIES: usize = if cfg!(test) { 1_000 } else { 200_000 };
+#[doc(hidden)]
+pub const MAX_ENTRIES: usize = if cfg!(any(test, feature = "test-support")) {
+    1_000
+} else {
+    200_000
+};
 /// The most folders kept.
 const MAX_FOLDERS: usize = 500;
 /// The longest a text field is kept, in bytes.
@@ -95,7 +102,7 @@ pub fn home() -> String {
 /// Reads contacts from Graph with an access token.
 pub struct Graph {
     http: reqwest::Client,
-    authorization: String,
+    authorization: Zeroizing<String>,
     refused: crate::tls::Refusals,
 }
 
@@ -216,7 +223,7 @@ impl Graph {
             .map_err(|e| CardDavError::Protocol(e.to_string()))?;
         Ok(Self {
             http,
-            authorization: format!("Bearer {token}"),
+            authorization: Zeroizing::new(format!("Bearer {token}")),
             refused,
         })
     }
@@ -234,9 +241,11 @@ impl Graph {
             url: default_book(),
             name: "Contacts".into(),
         }];
+        // Read as `/me/contacts`: never twice, should the listing name it.
+        let default = self.default_folder().await?;
         let mut next = Some(format!("{}?$select=id,displayName&$top=100", home()));
         let mut pages = 0;
-        while let Some(url) = next.take() {
+        'pages: while let Some(url) = next.take() {
             pages += 1;
             if pages > PAGES {
                 return Err(CardDavError::Protocol(format!(
@@ -249,14 +258,18 @@ impl Graph {
                 let Ok(folder) = serde_json::from_value::<Folder>(value) else {
                     continue;
                 };
-                if folder.id.is_empty() || folder.id.len() > MAX_TEXT {
+                if folder.id.is_empty()
+                    || folder.id.len() > MAX_TEXT
+                    || default.as_deref() == Some(folder.id.as_str())
+                {
                     continue;
                 }
                 let Some(url) = folder_book(&folder.id) else {
                     continue;
                 };
+                // Enough: no page more is asked for.
                 if books.len() > MAX_FOLDERS {
-                    break;
+                    break 'pages;
                 }
                 if !books.iter().any(|b| b.url == url) {
                     let name = text(folder.display_name.as_deref());
@@ -296,28 +309,38 @@ impl Graph {
         if !trusted(book) {
             return Err(CardDavError::Untrusted(book.to_owned()));
         }
-        let first = format!("{}/delta?$select={SELECT}", book.trim_end_matches('/'));
         // A delta link kept is followed only on Graph, as any other.
         let kept = state.sync_token.clone().filter(|t| trusted(t));
         let mut full = kept.is_none();
-        let mut next = kept.unwrap_or_else(|| first.clone());
+        // None: the default folder is empty, nothing to read.
+        let mut next = match kept {
+            Some(link) => Some(link),
+            None => self.delta_start(book).await?,
+        };
         let mut listed: HashMap<String, Listed> = HashMap::new();
+        // Contacts this sync wrote: they are on the device too, so a
+        // removal or a full listing that leaves them out takes them away.
+        let mut written: HashSet<String> = HashSet::new();
         let mut synced = Synced::default();
         let mut pages = 0;
         let delta = loop {
+            let Some(url) = next.take() else {
+                break None;
+            };
             pages += 1;
             if pages > PAGES {
                 return Err(CardDavError::Protocol(format!(
                     "{book} kept asking for more than {PAGES} pages"
                 )));
             }
-            let page: Page = match self.page(&next).await {
+            let page: Page = match self.page(&url).await {
                 Ok(page) => page,
                 // Graph no longer knows the delta link: everything again.
                 Err(CardDavError::Status { status: 410, .. }) if !full => {
                     full = true;
-                    next = first.clone();
+                    next = self.delta_start(book).await?;
                     listed.clear();
+                    pages = 0;
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -330,18 +353,26 @@ impl Graph {
                 if contact.id.is_empty() || contact.id.len() > MAX_TEXT {
                     continue;
                 }
-                if contact.removed.is_some() {
-                    listed.insert(contact.id, Listed::Removed);
-                    continue;
-                }
-                let etag = text(contact.change_key.as_deref());
-                let changed = etag.is_empty() || known.get(&contact.id) != Some(&etag);
-                listed.insert(contact.id.clone(), Listed::Present);
+                let removed = contact.removed.is_some();
+                let id = contact.id.clone();
+                listed.insert(
+                    id.clone(),
+                    if removed {
+                        Listed::Removed
+                    } else {
+                        Listed::Present
+                    },
+                );
                 if listed.len() > MAX_ENTRIES {
                     return Err(CardDavError::Protocol(format!(
                         "{book} lists more than {MAX_ENTRIES} contacts"
                     )));
                 }
+                if removed {
+                    continue;
+                }
+                let etag = text(contact.change_key.as_deref());
+                let changed = etag.is_empty() || known.get(&id) != Some(&etag);
                 if changed {
                     cards.push((contact, etag));
                 }
@@ -365,19 +396,20 @@ impl Graph {
                 }
                 synced.fetched += out.len();
                 write(ContactWrite::Cards(&out)).map_err(CardDavError::Store)?;
+                written.extend(out.into_iter().map(|c| c.href));
             }
             match (page.next, page.delta) {
                 (Some(link), _) => {
                     if !trusted(&link) {
-                        return Err(CardDavError::Untrusted(link));
+                        return Err(CardDavError::Untrusted(shown(&link)));
                     }
-                    next = link;
+                    next = Some(link);
                 }
                 (None, Some(link)) => {
                     if !trusted(&link) {
-                        return Err(CardDavError::Untrusted(link));
+                        return Err(CardDavError::Untrusted(shown(&link)));
                     }
-                    break link;
+                    break Some(link);
                 }
                 (None, None) => {
                     return Err(CardDavError::Protocol(format!(
@@ -391,11 +423,20 @@ impl Graph {
             .filter(|(_, s)| matches!(s, Listed::Removed))
             .map(|(id, _)| id.clone())
             .collect();
+        // What the device holds: what it had, and what this sync wrote.
+        let held = |id: &String| known.contains_key(id) || written.contains(id);
         if full {
-            // Everything was listed: what isn't is gone.
-            removed.extend(known.keys().filter(|id| !listed.contains_key(*id)).cloned());
+            // Everything was listed: what isn't is gone, also a contact
+            // written before Graph forgot the delta link and started over.
+            removed.extend(
+                known
+                    .keys()
+                    .chain(written.iter())
+                    .filter(|id| !listed.contains_key(*id))
+                    .cloned(),
+            );
         }
-        removed.retain(|id| known.contains_key(id));
+        removed.retain(|id| held(id));
         removed.sort();
         removed.dedup();
         if !removed.is_empty() {
@@ -403,25 +444,55 @@ impl Graph {
             write(ContactWrite::Removed(&removed)).map_err(CardDavError::Store)?;
         }
         let next = BookState {
-            sync_token: Some(delta),
+            sync_token: delta,
             ctag: None,
         };
         write(ContactWrite::Done(&next)).map_err(CardDavError::Store)?;
         Ok(synced)
     }
 
+    /// Where a delta of `book` starts from nothing: its folder's
+    /// `…/contacts/delta`. Graph tracks changes of a folder by its id
+    /// alone, so the default folder is read under its own id (None when
+    /// it holds no contact, so nothing to read).
+    async fn delta_start(&self, book: &str) -> Result<Option<String>> {
+        let folder = if same_book(book, &default_book()) {
+            match self.default_folder().await? {
+                Some(id) => folder_book(&id),
+                None => return Ok(None),
+            }
+        } else {
+            Some(book.trim_end_matches('/').to_owned())
+        };
+        Ok(folder.map(|f| format!("{f}/delta?$select={SELECT}")))
+    }
+
+    /// The default contacts folder's id, as its contacts name it
+    /// (`parentFolderId`): Graph has no other way to it. None when it
+    /// holds no contact.
+    async fn default_folder(&self) -> Result<Option<String>> {
+        let url = format!("{}?$top=1&$select=parentFolderId", default_book());
+        let page: Page = self.page(&url).await?;
+        Ok(page
+            .value
+            .iter()
+            .find_map(|c| c.get("parentFolderId")?.as_str())
+            .filter(|id| segment(id))
+            .map(str::to_owned))
+    }
+
     /// A page of JSON from Graph.
     async fn page<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T> {
-        let (status, body) = self.get(url, MAX_PAGE).await?;
+        let (status, body) = self.get(url, MAX_PAGE, Answer::Json).await?;
         match status {
             s if s.is_success() => serde_json::from_slice(&body)
-                .map_err(|e| CardDavError::Protocol(format!("{url}: {e}"))),
+                .map_err(|e| CardDavError::Protocol(format!("{}: {e}", shown(url)))),
             // The token refused, or not good for this: renewed once by
             // the caller.
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(CardDavError::WrongPassword),
-            StatusCode::NOT_FOUND => Err(CardDavError::NotFound(url.to_owned())),
+            StatusCode::NOT_FOUND => Err(CardDavError::NotFound(shown(url))),
             s => Err(CardDavError::Status {
-                url: url.to_owned(),
+                url: shown(url),
                 status: s.as_u16(),
             }),
         }
@@ -433,7 +504,7 @@ impl Graph {
         let Some(url) = photo_url(book, id) else {
             return Ok(None);
         };
-        match self.get(&url, MAX_PHOTO).await {
+        match self.get(&url, MAX_PHOTO, Answer::Photo).await {
             Ok((StatusCode::OK, bytes)) if !bytes.is_empty() => Ok(Some(bytes)),
             Ok((StatusCode::UNAUTHORIZED, _)) => Err(CardDavError::WrongPassword),
             Ok(_) => Ok(None),
@@ -445,21 +516,25 @@ impl Graph {
 
     /// A GET signed with the token, on Graph only, waiting for a busy
     /// Graph as it asks. The answer's body is at most `cap` bytes.
-    async fn get(&self, url: &str, cap: usize) -> Result<(StatusCode, Vec<u8>)> {
+    async fn get(&self, url: &str, cap: usize, answer: Answer) -> Result<(StatusCode, Vec<u8>)> {
         if !trusted(url) {
-            return Err(CardDavError::Untrusted(url.to_owned()));
+            return Err(CardDavError::Untrusted(shown(url)));
         }
         let mut tries = 0;
         loop {
-            let mut response = self
+            let request = self
                 .http
                 .get(url)
-                .header(reqwest::header::AUTHORIZATION, &self.authorization)
-                .header(reqwest::header::ACCEPT, "application/json")
-                .header("Prefer", "odata.maxpagesize=100")
-                .send()
-                .await
-                .map_err(|e| self.failed(url, e))?;
+                .header(reqwest::header::AUTHORIZATION, self.authorization.as_str());
+            let request = match answer {
+                Answer::Json => request
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .header("Prefer", "odata.maxpagesize=100"),
+                // The photo's own bytes, whatever their type: asking for
+                // JSON there is refused (406).
+                Answer::Photo => request.header(reqwest::header::ACCEPT, "image/*"),
+            };
+            let mut response = request.send().await.map_err(|e| self.failed(url, e))?;
             let status = response.status();
             if status.is_redirection() {
                 // Not followed: wherever it points, the token stays.
@@ -467,9 +542,8 @@ impl Graph {
                     .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|l| l.to_str().ok())
-                    .unwrap_or(url)
-                    .to_owned();
-                return Err(CardDavError::Untrusted(to));
+                    .unwrap_or(url);
+                return Err(CardDavError::Untrusted(shown(to)));
             }
             if matches!(
                 status,
@@ -482,14 +556,16 @@ impl Graph {
             }
             if response.content_length().is_some_and(|n| n > cap as u64) {
                 return Err(CardDavError::Protocol(format!(
-                    "the answer from {url} is larger than {cap} bytes"
+                    "the answer from {} is larger than {cap} bytes",
+                    shown(url)
                 )));
             }
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|e| self.failed(url, e))? {
                 if bytes.len() + chunk.len() > cap {
                     return Err(CardDavError::Protocol(format!(
-                        "the answer from {url} is larger than {cap} bytes"
+                        "the answer from {} is larger than {cap} bytes",
+                        shown(url)
                     )));
                 }
                 bytes.extend_from_slice(&chunk);
@@ -502,10 +578,32 @@ impl Graph {
         match self.refused.take() {
             Some(r) => CardDavError::Certificate(Box::new(r)),
             None => CardDavError::Connect {
-                url: url.to_owned(),
+                url: shown(url),
                 detail: e.without_url().to_string(),
             },
         }
+    }
+}
+
+/// What a GET asks Graph for.
+#[derive(Clone, Copy)]
+enum Answer {
+    /// A page of JSON.
+    Json,
+    /// A photo's bytes.
+    Photo,
+}
+
+/// A URL as errors (and so the log) say it: without its query, where
+/// Graph keeps its skip and delta tokens.
+fn shown(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(mut u) => {
+            u.set_query(None);
+            u.set_fragment(None);
+            u.into()
+        }
+        Err(_) => url.split(['?', '#']).next().unwrap_or("").to_owned(),
     }
 }
 
@@ -531,6 +629,11 @@ fn trusted(url: &str) -> bool {
         && u.password().is_none()
         && u.path().starts_with(ME)
         && !u.path().split('/').any(|s| s == ".." || s == ".")
+}
+
+/// Whether two addresses name the same address book.
+fn same_book(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
 /// Whether an id may stand as one path segment.
@@ -582,11 +685,24 @@ mod tests {
             "https://graph.microsoft.com/v1.0/users/x/contacts",
             "https://graph.microsoft.com/beta/me/contacts",
             "https://graph.microsoft.com/v1.0/me/../users/contacts",
+            "https://graph.microsoft.com/v1.0/me/%2e%2e/users/x/contacts",
+            "https://graph.microsoft.com/v1.0/me/%2E./users/x/contacts",
             "https://a:b@graph.microsoft.com/v1.0/me/contacts",
             "not a url",
         ] {
             assert!(!trusted(no), "{no}");
         }
+        // "%2e" is a dot to the URL parser too: resolved before the path
+        // is looked at.
+        assert!(trusted(
+            "https://graph.microsoft.com/v1.0/me/contacts/%2e/x"
+        ));
+        assert_eq!(
+            Url::parse("https://graph.microsoft.com/v1.0/me/%2E%2e/users")
+                .unwrap()
+                .path(),
+            "/v1.0/users"
+        );
         assert!(serves("microsoft") && !serves("google"));
     }
 
@@ -649,6 +765,15 @@ mod tests {
         .unwrap();
         let name = card_of(&c).name;
         assert!(name.len() <= MAX_TEXT && !name.is_empty());
+    }
+
+    #[test]
+    fn errors_never_say_a_delta_or_skip_token() {
+        assert_eq!(
+            shown("https://graph.microsoft.com/v1.0/me/contacts/delta?$deltatoken=secret#x"),
+            "https://graph.microsoft.com/v1.0/me/contacts/delta"
+        );
+        assert_eq!(shown("not a url?$skiptoken=secret"), "not a url");
     }
 
     #[test]

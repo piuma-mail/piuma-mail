@@ -954,6 +954,7 @@ impl Session {
         };
         let mut state = self.state.lock().await;
         if self.provider.contacts_own_token {
+            self.keep_unsaved(&mut state);
             // Granted when its own token comes.
             let token = self.own_contacts_token(&mut state, false).await?;
             return Ok(Some(token.is_some()));

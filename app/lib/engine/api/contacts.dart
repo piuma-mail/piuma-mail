@@ -121,8 +121,8 @@ enum ContactsState {
   /// already here stay and are still suggested.
   failed,
 
-  /// An account that signs in with a provider's page without contacts
-  /// yet (Microsoft): not yet.
+  /// An account that signs in with the page of a provider Piuma reads
+  /// no contacts from.
   unavailable,
 
   /// The contacts scope never granted: a Google account added before
@@ -162,7 +162,7 @@ class ContactsStatus {
   final ContactsProblem? problem;
 
   /// The provider whose page the account signs in with, when it reads
-  /// contacts that way ("Google"); empty otherwise.
+  /// contacts that way ("Google", "Microsoft"); empty otherwise.
   final String provider;
 
   const ContactsStatus({

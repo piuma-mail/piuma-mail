@@ -30,8 +30,9 @@ enum ContactsState {
   /// shown.
   unavailable,
 
-  /// Google or Microsoft, for an account added before contacts: its OK
-  /// is needed, once, in the browser (state 5).
+  /// Google, for an account added before contacts, or Microsoft, until
+  /// the person allows it: its OK is needed, once, in the browser
+  /// (state 5).
   needsConsent,
 
   /// Google or Microsoft, contacts not granted on its page (state 6).
