@@ -2195,3 +2195,351 @@ async fn copies_of_one_generation_keep_the_newest_schema() {
     assert!(r.outdated && !r.pushed);
     assert_eq!(t.snapshot().len(), before);
 }
+
+const POP: &str = "teo@pop.example";
+
+/// A newer build's change, written into the space as `by`: `email`'s
+/// account turns into a POP3 one (design/proposals/pop3-accounts.md § 5),
+/// with `password` in the space, or none. Returns the space as written.
+async fn turn_into_pop3(t: &mut Memory, by: &Dev, email: &str, password: Option<&str>) -> Space {
+    tick().await;
+    let mut s = open(t, by).await;
+    let gid = space_merge::account_id(email);
+    let now = space_merge::now_ms();
+    let row = s
+        .content
+        .tables
+        .get_mut("account")
+        .unwrap()
+        .get_mut(&gid)
+        .unwrap();
+    row.v.insert("kind".into(), "pop3".into());
+    row.v.insert("imap_host".into(), "pop.posta.example".into());
+    row.s.t = now;
+    let stamp = row.s.clone();
+    let secrets = s
+        .content
+        .tables
+        .entry(space_merge::SECRETS.into())
+        .or_default();
+    match password {
+        Some(pw) => {
+            let mut v = serde_json::Map::new();
+            v.insert("for".into(), "account".into());
+            v.insert("value".into(), pw.into());
+            secrets.insert(
+                gid,
+                space_merge::Row {
+                    s: stamp,
+                    del: false,
+                    v,
+                },
+            );
+        }
+        None => {
+            secrets.remove(&gid);
+        }
+    }
+    s.content.generation += 1;
+    replace(t, &s, by).await;
+    s
+}
+
+/// Every row of `before` is in `after` as it was.
+fn untouched(before: &space_merge::Tables, after: &space_merge::Tables) {
+    for (table, rows) in before {
+        for (gid, row) in rows {
+            assert_eq!(after[table].get(gid), Some(row), "{table}/{gid}");
+        }
+    }
+}
+
+/// `email`'s account added on `b`, with a row of every kind that points
+/// at it: a signature (and a group using it), a rule, an alias, a
+/// connected calendar, a setting.
+fn with_its_rows(b: &Dev, email: &str) -> AccountId {
+    use piuma_core::rules::{Action, Field, Op, Rule};
+    let p = b.add(email);
+    {
+        let mut s = b.store.lock().unwrap();
+        let sig = s
+            .save_signature(&Signature {
+                account: p,
+                label: "Home".into(),
+                name: "Teo".into(),
+                ..Signature::default()
+            })
+            .unwrap();
+        s.save_address_group(&AddressGroup {
+            name: "Family".into(),
+            color: "#E0782F".into(),
+            signature: Some(sig),
+            addresses: vec![piuma_core::groups::GroupAddress {
+                account: p,
+                email: email.into(),
+            }],
+            ..AddressGroup::default()
+        })
+        .unwrap();
+        s.save_rule(&Rule {
+            id: 0,
+            account: Some(p),
+            field: Field::Sender,
+            op: Op::Contains,
+            value: "@club.example".into(),
+            action: Action::MoveTo("Club".into()),
+            enabled: true,
+            last_run: None,
+            matched: 0,
+        })
+        .unwrap();
+        s.add_alias(p, "casa@pop.example").unwrap();
+        s.add_calendar_source(
+            "caldav",
+            "Family",
+            "https://dav.example.com/",
+            email,
+            Some(p),
+        )
+        .unwrap();
+        s.set_setting(&format!("notify.loud.{}", p.0), "off")
+            .unwrap();
+    }
+    p
+}
+
+/// An account a newer build turned into POP3, removed on an older build
+/// that still has it as IMAP: nothing of it goes from the space, neither
+/// its rows (signature, rule, alias, group address, setting) nor the
+/// links to them (a group's signature, a calendar's account), however far
+/// down; and the older build then settles.
+#[tokio::test]
+async fn removing_an_account_a_newer_build_turned_into_pop3_removes_nothing_of_it() {
+    let (a, b) = (dev("New"), dev("Old"));
+    a.add(HOME);
+    b.add(HOME);
+    let p = with_its_rows(&b, POP);
+    let (mut t, _) = space(&[&b, &a]).await;
+    let before = turn_into_pop3(&mut t, &a, POP, Some("pw-pop3"))
+        .await
+        .content
+        .tables;
+    for table in [
+        "signature",
+        "address_group",
+        "group_address",
+        "account_alias",
+        "rule",
+        "calendar_source",
+    ] {
+        assert!(before.get(table).is_some_and(|t| !t.is_empty()), "{table}");
+    }
+    // The older build takes it in: its own account stays as it was.
+    b.round(&mut t).await;
+    assert_eq!(b.id(POP), Some(p));
+    // The person removes it there, and changes something else.
+    b.store.lock().unwrap().remove_account(p).unwrap();
+    b.set("notify.mode", "people");
+    b.note();
+    assert!(b.round(&mut t).await.pushed);
+    let after = open(&mut t, &a).await.content.tables;
+    untouched(&before, &after);
+    assert!(after["setting"]
+        .values()
+        .any(|r| r.v["key"] == "notify.mode" && !r.del));
+    // Settled: nothing taken in again, nothing written.
+    let r = b.round(&mut t).await;
+    assert!(!r.applied.took);
+    assert!(!r.pushed);
+    untouched(&before, &open(&mut t, &a).await.content.tables);
+}
+
+/// A device joining with an account the space has as POP3 (and no
+/// password for: a newer build may keep it elsewhere) writes neither its
+/// own IMAP account nor its password over it.
+#[tokio::test]
+async fn a_device_joining_with_an_account_the_space_has_as_pop3_writes_nothing_over_it() {
+    let (a, b) = (dev("New"), dev("Old"));
+    a.add(HOME);
+    a.add(POP);
+    let (mut t, recovery) = space(&[&a]).await;
+    let before = turn_into_pop3(&mut t, &a, POP, None).await.content.tables;
+    b.add(HOME);
+    b.add(POP);
+    space_sync::recover(
+        &mut t,
+        &recovery.phrase(),
+        &b.store,
+        b.secrets(),
+        &b.me,
+        Some(HOME),
+    )
+    .await
+    .unwrap();
+    b.round(&mut t).await;
+    b.round(&mut t).await;
+    let after = open(&mut t, &a).await.content.tables;
+    let pop = space_merge::account_id(POP);
+    assert_eq!(after["account"][&pop], before["account"][&pop]);
+    assert!(!after[space_merge::SECRETS].contains_key(&pop));
+}
+
+/// An older build that changed an account's password and server, or
+/// removed another, before it saw a newer build turn them into POP3:
+/// neither the change nor the removal is written over them.
+#[tokio::test]
+async fn an_older_build_s_changes_are_not_written_over_an_account_turned_into_pop3() {
+    const GONE: &str = "old@pop.example";
+    let (a, b) = (dev("New"), dev("Old"));
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(POP);
+        d.add(GONE);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    turn_into_pop3(&mut t, &a, POP, Some("pw-pop3")).await;
+    let before = turn_into_pop3(&mut t, &a, GONE, Some("pw-gone"))
+        .await
+        .content
+        .tables;
+    // B, not knowing yet, changes POP's server and password and removes
+    // GONE, and syncs before the change is noted.
+    tick().await;
+    let (pop, gone) = (b.id(POP).unwrap(), b.id(GONE).unwrap());
+    {
+        let s = b.store.lock().unwrap();
+        let mut acc = s.account(pop).unwrap().unwrap();
+        if let AccountKind::Imap { imap, .. } = &mut acc.kind {
+            imap.host = "imap2.posta.example".into();
+        }
+        s.update_account(&acc).unwrap();
+        s.remove_account(gone).unwrap();
+    }
+    let secrets = vec![
+        (HOME.to_owned(), format!("pw-{HOME}")),
+        (POP.to_owned(), "new-imap-pw".to_owned()),
+    ];
+    let r = space_sync::round(&mut t, &b.store, secrets.clone(), &b.me, Some(HOME))
+        .await
+        .unwrap();
+    assert!(matches!(r, Round::Done(_)));
+    space_sync::round(&mut t, &b.store, secrets, &b.me, Some(HOME))
+        .await
+        .unwrap();
+    untouched(&before, &open(&mut t, &a).await.content.tables);
+}
+
+/// Away past the horizon, a device takes an account's removal elsewhere
+/// without stamping a new removal of its password: one written again
+/// meanwhile (the account added back) stays.
+#[tokio::test]
+async fn a_device_away_past_the_horizon_removes_no_password_written_again() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(WORK);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    // B goes away. A removes WORK; long after, the tombstones are dropped.
+    let w = a.id(WORK).unwrap();
+    a.store.lock().unwrap().remove_account(w).unwrap();
+    a.note();
+    a.round(&mut t).await;
+    let mut s = open(&mut t, &a).await;
+    for table in s.content.tables.values_mut() {
+        table.retain(|_, r| !r.del);
+    }
+    s.content.horizon = space_merge::now_ms();
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+    // A adds it back, not synced yet; then B comes back and writes.
+    tick().await;
+    a.add(WORK);
+    a.note();
+    tick().await;
+    b.set("notify.mode", "people");
+    b.note();
+    b.round(&mut t).await;
+    a.round(&mut t).await;
+    let s = open(&mut t, &a).await;
+    let pw = &s.content.tables[space_merge::SECRETS][&space_merge::account_id(WORK)];
+    assert!(!pw.del);
+    assert_eq!(pw.v["value"], format!("pw-{WORK}"));
+}
+
+/// A rule the space has for an account this device doesn't (removed
+/// meanwhile): not taken in, and the device's own version of it is not
+/// written back over it either.
+#[tokio::test]
+async fn a_rule_for_an_account_that_is_not_here_is_not_written_back() {
+    use piuma_core::rules::{Action, Field, Op, Rule};
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    let h = a.add(HOME);
+    b.add(HOME);
+    a.store
+        .lock()
+        .unwrap()
+        .save_rule(&Rule {
+            id: 0,
+            account: Some(h),
+            field: Field::Sender,
+            op: Op::Contains,
+            value: "@club.example".into(),
+            action: Action::MarkRead,
+            enabled: true,
+            last_run: None,
+            matched: 0,
+        })
+        .unwrap();
+    let (mut t, _) = space(&[&a, &b]).await;
+    assert_eq!(b.store.lock().unwrap().rules().unwrap().len(), 1);
+    // The space's rule now names an account nobody has any more.
+    tick().await;
+    let mut s = open(&mut t, &a).await;
+    let rule = s
+        .content
+        .tables
+        .get_mut("rule")
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    rule.v.insert(
+        "account".into(),
+        space_merge::account_id("gone@posta.example").into(),
+    );
+    rule.s.t = space_merge::now_ms();
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+    let before = s.content.tables["rule"].clone();
+    b.round(&mut t).await;
+    tick().await;
+    b.set("notify.mode", "people");
+    b.note();
+    b.round(&mut t).await;
+    b.round(&mut t).await;
+    assert_eq!(open(&mut t, &a).await.content.tables["rule"], before);
+}
+
+/// An older build that keeps an account a newer build turned into POP3
+/// settles: rounds after it took the change in neither put anything in
+/// again (a group two links away from the account included) nor write.
+#[tokio::test]
+async fn an_account_turned_into_pop3_settles_on_an_older_build() {
+    let (a, b) = (dev("New"), dev("Old"));
+    a.add(HOME);
+    b.add(HOME);
+    with_its_rows(&b, POP);
+    let (mut t, _) = space(&[&b, &a]).await;
+    let before = turn_into_pop3(&mut t, &a, POP, Some("pw-pop3"))
+        .await
+        .content
+        .tables;
+    b.round(&mut t).await;
+    for _ in 0..4 {
+        let r = b.round(&mut t).await;
+        assert!(!r.applied.took);
+        assert!(!r.pushed);
+    }
+    untouched(&before, &open(&mut t, &a).await.content.tables);
+}
