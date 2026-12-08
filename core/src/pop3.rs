@@ -22,9 +22,10 @@
 //! - **Deletions happen only at a clean `QUIT`.** `DELE` marks; a session
 //!   dropped without [`Session::quit`] deletes nothing, as POP3 says.
 //! - **Bounded reading.** Status and listing lines are at most
-//!   [`LINE_MAX`] bytes; listings are read one line at a time and never
-//!   held whole, and can't name a message the mailbox didn't have
-//!   ([`LISTING_MAX`] entries at most, never more than `STAT` counted);
+//!   [`LINE_MAX`] bytes; listings are read one line at a time (only the
+//!   `UIDL`s are held, packed, to find repeated ones), and can't name a
+//!   message the mailbox didn't have ([`LISTING_MAX`] entries at most,
+//!   never more than `STAT` counted);
 //!   `CAPA` is read up to [`CAPA_LINES`] lines. A `UIDL` RFC 1939 doesn't
 //!   allow, or one listed twice, is left out: never downloaded, never
 //!   deleted. A body is cut at the limit the caller gives
@@ -414,10 +415,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     }
 
     async fn body_now(&mut self, keep: u64, limit: u64) -> Result<Vec<u8>> {
+        // RFC 1939 section 3: lines end with CRLF, a line starts only after
+        // one, and only CRLF "." CRLF ends the answer. A bare LF or CR is
+        // the line's own: a message holding "\n.\r\n" (passed through by
+        // a server that doesn't fix bare LFs) never ends the answer early,
+        // so what follows it is never read as the server's next reply.
         #[derive(Clone, Copy)]
         enum At {
+            /// The first byte, or right after CRLF.
             LineStart,
             Middle,
+            /// A CR, not at the start of a line.
+            Cr,
             /// A `.` at the start of a line.
             Dot,
             /// `.` and CR at the start of a line.
@@ -443,40 +452,51 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
             let mut done = false;
             while i < buf.len() {
                 match at {
-                    At::Middle => match buf[i..].iter().position(|&b| b == b'\n') {
+                    At::LineStart => match buf[i] {
+                        b'.' => {
+                            at = At::Dot;
+                            i += 1;
+                        }
+                        b'\r' => {
+                            take(&mut out, b"\r");
+                            at = At::Cr;
+                            i += 1;
+                        }
+                        _ => at = At::Middle,
+                    },
+                    At::Middle => match buf[i..].iter().position(|&b| b == b'\r') {
                         Some(p) => {
                             take(&mut out, &buf[i..=i + p]);
                             i += p + 1;
-                            at = At::LineStart;
+                            at = At::Cr;
                         }
                         None => {
                             take(&mut out, &buf[i..]);
                             i = buf.len();
                         }
                     },
-                    At::LineStart => {
-                        if buf[i] == b'.' {
-                            at = At::Dot;
+                    At::Cr => {
+                        if buf[i] == b'\n' {
+                            take(&mut out, b"\n");
+                            i += 1;
+                            at = At::LineStart;
+                        } else {
+                            // A bare CR: the line goes on (and a second CR
+                            // is looked at again, for "\r\r\n").
+                            at = At::Middle;
+                        }
+                    }
+                    // Not the end: the dot goes (`..` stands for `.`, and
+                    // RFC 1939 section 3 drops it from any other line too),
+                    // what follows is the line's own, ".\n" included.
+                    At::Dot => {
+                        if buf[i] == b'\r' {
+                            at = At::DotCr;
                             i += 1;
                         } else {
                             at = At::Middle;
                         }
                     }
-                    At::Dot => match buf[i] {
-                        b'\r' => {
-                            at = At::DotCr;
-                            i += 1;
-                        }
-                        b'\n' => {
-                            i += 1;
-                            done = true;
-                            break;
-                        }
-                        // Not the end: the dot goes (`..` stands for `.`,
-                        // and RFC 1939 section 3 drops it from any other
-                        // line too), what follows is the line's own.
-                        _ => at = At::Middle,
-                    },
                     At::DotCr => {
                         if buf[i] == b'\n' {
                             i += 1;
@@ -484,9 +504,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
                             break;
                         }
                         // `.` CR and more: not the end, the CR is the
-                        // line's own.
+                        // line's own (and may start a CRLF).
                         take(&mut out, b"\r");
-                        at = At::Middle;
+                        at = At::Cr;
                     }
                 }
                 if take(&mut out, &[]) > limit {
@@ -533,20 +553,47 @@ fn io_error(e: std::io::Error) -> Pop3Error {
     }
 }
 
-/// The response code at the start of an `-ERR` text (RFC 2449 section 8).
-fn code(text: &str) -> Option<String> {
+/// A response code POP3 defines (RFC 2449 section 8, RFC 3206).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Code {
+    InUse,
+    LoginDelay,
+    SysTemp,
+    SysPerm,
+    Auth,
+}
+
+/// The response code at the start of an `-ERR` text. Codes are
+/// hierarchical (`SYS/TEMP/…`): one is known by its name or by its name
+/// followed by `/`. A bracket POP3 doesn't define (`[1024] Invalid
+/// password`) is no code.
+fn code(text: &str) -> Option<Code> {
     let rest = text.strip_prefix('[')?;
     let end = rest.find(']')?;
-    Some(rest[..end].to_ascii_uppercase())
+    let found = rest[..end].to_ascii_uppercase();
+    let is = |name: &str| {
+        found
+            .strip_prefix(name)
+            .is_some_and(|more| more.is_empty() || more.starts_with('/'))
+    };
+    [
+        ("IN-USE", Code::InUse),
+        ("LOGIN-DELAY", Code::LoginDelay),
+        ("SYS/TEMP", Code::SysTemp),
+        ("SYS/PERM", Code::SysPerm),
+        ("AUTH", Code::Auth),
+    ]
+    .into_iter()
+    .find_map(|(name, code)| is(name).then_some(code))
 }
 
 /// An `-ERR` to a command, by its response code.
 fn refusal(text: String) -> Pop3Error {
-    match code(&text).as_deref() {
-        Some("IN-USE") => Pop3Error::InUse(text),
-        Some("LOGIN-DELAY" | "SYS/TEMP") => Pop3Error::Throttled(text),
-        Some("AUTH") => Pop3Error::Auth,
-        _ => Pop3Error::Refused(text),
+    match code(&text) {
+        Some(Code::InUse) => Pop3Error::InUse(text),
+        Some(Code::LoginDelay | Code::SysTemp) => Pop3Error::Throttled(text),
+        Some(Code::Auth) => Pop3Error::Auth,
+        Some(Code::SysPerm) | None => Pop3Error::Refused(text),
     }
 }
 
@@ -574,6 +621,19 @@ const BUSY: &[&str] = &[
     "busy",
 ];
 
+/// An `-ERR` without a code that still says what it is: a mailbox someone
+/// else holds, or a busy server, told apart by their words.
+fn by_words(text: &str) -> Option<Pop3Error> {
+    let lowered = text.to_ascii_lowercase();
+    if IN_USE.iter().any(|w| lowered.contains(w)) {
+        Some(Pop3Error::InUse(text.to_owned()))
+    } else if BUSY.iter().any(|w| lowered.contains(w)) {
+        Some(Pop3Error::Throttled(text.to_owned()))
+    } else {
+        None
+    }
+}
+
 /// An `-ERR` to signing in. With a code it says what it is; without one,
 /// a mailbox someone else holds and a busy server are told apart by their
 /// words, and everything else is a refused password.
@@ -581,14 +641,7 @@ fn login_refusal(text: String) -> Pop3Error {
     if code(&text).is_some() {
         return refusal(text);
     }
-    let lowered = text.to_ascii_lowercase();
-    if IN_USE.iter().any(|w| lowered.contains(w)) {
-        Pop3Error::InUse(text)
-    } else if BUSY.iter().any(|w| lowered.contains(w)) {
-        Pop3Error::Throttled(text)
-    } else {
-        Pop3Error::Auth
-    }
+    by_words(&text).unwrap_or(Pop3Error::Auth)
 }
 
 fn token_error(e: TokenError) -> Pop3Error {
@@ -654,7 +707,9 @@ async fn greeting<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut Conn<S>) -> Resu
     // An APOP timestamp in it is ignored: APOP is never used.
     match conn.reply().await? {
         Reply::Ok(_) => Ok(()),
-        Reply::Err(text) => Err(login_refusal(text)),
+        // Nothing was sent yet: never a refused password.
+        Reply::Err(text) if code(&text).is_some() => Err(refusal(text)),
+        Reply::Err(text) => Err(by_words(&text).unwrap_or(Pop3Error::Refused(text))),
         Reply::More(_) => conn.broke(Err(Pop3Error::Protocol(
             "a greeting that is not POP3".to_owned(),
         ))),
@@ -692,15 +747,19 @@ fn unb64(text: &str) -> Result<Vec<u8>> {
         .map_err(|_| Pop3Error::Protocol("a challenge that is not base64".to_owned()))
 }
 
-/// An `-ERR` to a mechanism before any secret was sent. Without a
-/// response code it refuses the mechanism, and the next may be tried; with
-/// one (`[AUTH]`, `[IN-USE]`, `[SYS/TEMP]`…) it is about the account or the
-/// server, and ends the sign-in: never a reason to try a weaker way.
+/// An `-ERR` to `AUTH mechanism`, before anything of the account was
+/// sent. Without a response code, and without words of a held mailbox or
+/// a busy server, it refuses the mechanism, and the next may be tried;
+/// otherwise (`[AUTH]`, `[IN-USE]`, `[SYS/TEMP]`, "mailbox locked"…) it is
+/// about the account or the server, and ends the sign-in: never a reason
+/// to try a weaker way.
 fn mechanism_refusal(text: String) -> Result<Tried> {
     if code(&text).is_some() {
-        Err(refusal(text))
-    } else {
-        Ok(Tried::Unsupported)
+        return Err(refusal(text));
+    }
+    match by_words(&text) {
+        Some(e) => Err(e),
+        None => Ok(Tried::Unsupported),
     }
 }
 
@@ -736,7 +795,8 @@ async fn auth_begin<S: AsyncRead + AsyncWrite + Unpin>(
     // An empty first message is "=" (RFC 5034 section 4).
     let initial = if initial.is_empty() { "=" } else { initial };
     let line = Zeroizing::new(format!("AUTH {mechanism} {initial}"));
-    if line.len() <= COMMAND_MAX {
+    // The limit counts the CRLF (RFC 2449 section 4, RFC 5034 section 4).
+    if line.len() + 2 <= COMMAND_MAX {
         return Ok(Ok(conn.command(&line).await?));
     }
     match conn.command(&format!("AUTH {mechanism}")).await? {
@@ -917,17 +977,29 @@ async fn scram<S: AsyncRead + AsyncWrite + Unpin>(
     getrandom::fill(&mut nonce).expect("the system has randomness");
     let nonce = base64::engine::general_purpose::STANDARD.encode(nonce);
     let (first, bare) = scram_first(user, &nonce);
-    // Nothing secret goes in the first message: a refusal here is of the
-    // mechanism (or of an account the server won't name).
-    let reply = match auth_begin(conn, "SCRAM-SHA-256", &b64(first.as_bytes())).await? {
-        Ok(Reply::More(challenge)) => challenge,
-        Ok(Reply::Err(text)) => return mechanism_refusal(text),
-        Err(tried) => return Ok(tried),
-        Ok(Reply::Ok(_)) => return conn.broke(Err(unexpected())),
+    // Without the first message on the line, as for PLAIN: only an -ERR to
+    // the bare `AUTH` refuses the mechanism. Once the server said go
+    // ahead, any -ERR is about the account or the server, and no weaker
+    // way is tried after it.
+    match conn.command("AUTH SCRAM-SHA-256").await? {
+        Reply::More(_) => {}
+        Reply::Err(text) => return mechanism_refusal(text),
+        Reply::Ok(_) => return conn.broke(Err(unexpected())),
+    }
+    let reply = match conn.command(&b64(first.as_bytes())).await? {
+        Reply::More(challenge) => challenge,
+        Reply::Err(text) => return Err(login_refusal(text)),
+        Reply::Ok(_) => return conn.broke(Err(unexpected())),
     };
     let server_first = String::from_utf8(unb64(&reply)?)
         .map_err(|_| Pop3Error::Protocol("a challenge that is not text".to_owned()))?;
-    let step = match scram_final(password, &nonce, &bare, &server_first) {
+    // Up to 600,000 rounds of PBKDF2: off the async workers.
+    let password = Zeroizing::new(password.to_owned());
+    let derived =
+        tokio::task::spawn_blocking(move || scram_final(&password, &nonce, &bare, &server_first))
+            .await
+            .unwrap_or_else(|_| Err(Pop3Error::Protocol("SCRAM: the proof failed".to_owned())));
+    let step = match derived {
         Ok(step) => step,
         Err(e) => {
             // Ends the exchange before anything else is said.
@@ -1009,6 +1081,10 @@ fn scram_final(
     if combined.len() <= nonce.len() || !combined.starts_with(nonce) {
         return Err(bad("the server's nonce is not ours"));
     }
+    // RFC 5802 section 5.1: printable, without a comma (split above).
+    if !combined.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(bad("a nonce that is not printable"));
+    }
     let salt = salt
         .filter(|s| !s.is_empty() && s.len() <= SCRAM_SALT_MAX)
         .ok_or_else(|| bad("no salt, or one too long"))?;
@@ -1029,15 +1105,17 @@ fn scram_final(
     let without_proof = format!("c=biws,r={combined}");
     let auth_message = format!("{client_bare},{server_first},{without_proof}");
     let signature = hmac256(stored_key.as_ref(), auth_message.as_bytes());
-    let proof: Vec<u8> = client_key
-        .iter()
-        .zip(signature.iter())
-        .map(|(a, b)| a ^ b)
-        .collect();
-    let server_key = hmac256(salted.as_ref(), b"Server Key");
+    let proof: Zeroizing<Vec<u8>> = Zeroizing::new(
+        client_key
+            .iter()
+            .zip(signature.iter())
+            .map(|(a, b)| a ^ b)
+            .collect(),
+    );
+    let server_key = Zeroizing::new(hmac256(salted.as_ref(), b"Server Key"));
     Ok(ScramStep {
         message: Zeroizing::new(format!("{without_proof},p={}", b64(&proof).as_str())),
-        server_signature: hmac256(&server_key, auth_message.as_bytes()),
+        server_signature: hmac256(server_key.as_ref(), auth_message.as_bytes()),
     })
 }
 
@@ -1049,9 +1127,11 @@ fn scram_verify(server_final: &[u8], expected: &[u8; 32]) -> Result<()> {
     if text.starts_with("e=") {
         return Err(Pop3Error::Auth);
     }
+    // `v=` comes first (RFC 5802 section 7).
     let value = text
         .split(',')
-        .find_map(|p| p.strip_prefix("v="))
+        .next()
+        .and_then(|p| p.strip_prefix("v="))
         .ok_or_else(|| Pop3Error::Protocol("SCRAM: no server signature".to_owned()))?;
     let got = unb64(value)?;
     // In constant time (subtle), so the answer says nothing of how much
@@ -1066,17 +1146,32 @@ fn scram_verify(server_final: &[u8], expected: &[u8; 32]) -> Result<()> {
 }
 
 /// A unique-id as RFC 1939 allows it: 1 to 70 printable characters.
-fn valid_uidl(uidl: &str) -> bool {
-    (1..=UIDL_MAX).contains(&uidl.len()) && uidl.bytes().all(|b| (0x21..=0x7e).contains(&b))
+fn valid_uidl(uidl: &[u8]) -> Option<&str> {
+    let valid =
+        (1..=UIDL_MAX).contains(&uidl.len()) && uidl.iter().all(|b| (0x21..=0x7e).contains(b));
+    // Printable ASCII is always UTF-8.
+    valid.then(|| std::str::from_utf8(uidl).ok()).flatten()
 }
 
-/// `n value` from a listing or a single answer.
-fn number_and_word(line: &[u8]) -> Option<(u32, &str)> {
-    let text = std::str::from_utf8(line).ok()?;
-    let mut words = text.split_ascii_whitespace();
-    let n = words.next()?.parse().ok()?;
-    let word = words.next()?;
-    Some((n, word))
+/// Digits only (no sign, no spaces), as a number.
+fn digits<T: std::str::FromStr>(text: &[u8]) -> Option<T> {
+    if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(text).ok()?.parse().ok()
+}
+
+/// `n rest` from a listing or a single answer: the message number, and
+/// all that follows the first space.
+fn number_and_rest(line: &[u8]) -> Option<(u32, &[u8])> {
+    let space = line.iter().position(|&b| b == b' ')?;
+    Some((digits(&line[..space])?, &line[space + 1..]))
+}
+
+/// A size from what follows the number in a `LIST` line: its first word
+/// (RFC 1939 section 5 lets the server add more after it).
+fn size_of(rest: &[u8]) -> Option<u64> {
+    digits(rest.split(|&b| b == b' ').next()?)
 }
 
 /// Entries a listing may hold: what `STAT` counted, and never more than
@@ -1263,14 +1358,14 @@ impl Session {
     async fn numbered(
         &mut self,
         command: &str,
-        mut each: impl FnMut(u32, &str) -> Result<()>,
+        mut each: impl FnMut(u32, &[u8]) -> Result<()>,
     ) -> Result<()> {
         let highest = self.highest().await?;
         self.ok(command, refusal).await?;
         let mut last = 0u32;
         self.conn
             .listing(listing_max(highest), |line| {
-                let (n, word) = number_and_word(line)
+                let (n, word) = number_and_rest(line)
                     .ok_or_else(|| Pop3Error::Protocol("a broken listing line".into()))?;
                 if n <= last || n > highest {
                     return Err(Pop3Error::Protocol(
@@ -1286,25 +1381,39 @@ impl Session {
     /// Every message's unique-id (`UIDL`), oldest first. A unique-id RFC
     /// 1939 doesn't allow (1 to 70 characters in `0x21..=0x7E`), and every
     /// one listed twice, is left out: those messages are never downloaded
-    /// or deleted. The answer is read a line at a time; only the ids are
-    /// kept, to find the repeated ones before any is given out.
+    /// or deleted. The answer is read a line at a time, but its ids are
+    /// held (packed in one string, about 80 bytes each at most) to find
+    /// the repeated ones before any is given out.
     pub async fn uidl(&mut self, mut each: impl FnMut(u32, &str)) -> Result<()> {
-        let mut all: Vec<(u32, Box<str>)> = Vec::new();
-        self.numbered("UIDL", |n, uidl| {
-            if valid_uidl(uidl) {
-                all.push((n, uidl.into()));
+        // Every valid id, one after the other, and where each one is.
+        let mut ids = String::new();
+        let mut all: Vec<(u32, u32, u8)> = Vec::new();
+        self.numbered("UIDL", |n, rest| {
+            if let Some(uidl) = valid_uidl(rest) {
+                // At most LISTING_MAX ids of at most 70 bytes: fits a u32.
+                let at = u32::try_from(ids.len())
+                    .map_err(|_| Pop3Error::Protocol("a listing is too long".into()))?;
+                ids.push_str(uidl);
+                all.push((n, at, uidl.len() as u8));
             }
             Ok(())
         })
         .await?;
-        let mut counts: std::collections::HashMap<&str, u32> =
-            std::collections::HashMap::with_capacity(all.len());
-        for (_, uidl) in &all {
-            *counts.entry(uidl).or_default() += 1;
+        let id = |&(_, at, len): &(u32, u32, u8)| &ids[at as usize..at as usize + len as usize];
+        // Sorted by id, so repeated ones sit next to each other.
+        let mut order: Vec<u32> = (0..all.len() as u32).collect();
+        order.sort_unstable_by(|&a, &b| id(&all[a as usize]).cmp(id(&all[b as usize])));
+        let mut repeated = vec![false; all.len()];
+        for pair in order.windows(2) {
+            let (a, b) = (pair[0] as usize, pair[1] as usize);
+            if id(&all[a]) == id(&all[b]) {
+                repeated[a] = true;
+                repeated[b] = true;
+            }
         }
-        for (n, uidl) in &all {
-            if counts[&**uidl] == 1 {
-                each(*n, uidl);
+        for (entry, repeated) in all.iter().zip(repeated) {
+            if !repeated {
+                each(entry.0, id(entry));
             }
         }
         Ok(())
@@ -1312,10 +1421,9 @@ impl Session {
 
     /// Every message's size (`LIST`), one at a time, oldest first.
     pub async fn list(&mut self, mut each: impl FnMut(u32, u64)) -> Result<()> {
-        self.numbered("LIST", |n, size| {
-            let size = size
-                .parse()
-                .map_err(|_| Pop3Error::Protocol("a size that is not a number".into()))?;
+        self.numbered("LIST", |n, rest| {
+            let size = size_of(rest)
+                .ok_or_else(|| Pop3Error::Protocol("a size that is not a number".into()))?;
             each(n, size);
             Ok(())
         })
@@ -1333,8 +1441,11 @@ impl Session {
     pub async fn uidl_of(&mut self, n: u32) -> Result<String> {
         Self::check_number(n)?;
         let text = self.ok(&format!("UIDL {n}"), message_refusal).await?;
-        match number_and_word(text.as_bytes()) {
-            Some((m, uidl)) if m == n && valid_uidl(uidl) => Ok(uidl.to_owned()),
+        let found = number_and_rest(text.as_bytes())
+            .filter(|&(m, _)| m == n)
+            .and_then(|(_, rest)| valid_uidl(rest));
+        match found {
+            Some(uidl) => Ok(uidl.to_owned()),
             _ => self
                 .conn
                 .broke(Err(Pop3Error::Protocol("a broken UIDL answer".into()))),
@@ -1345,8 +1456,11 @@ impl Session {
     pub async fn list_of(&mut self, n: u32) -> Result<u64> {
         Self::check_number(n)?;
         let text = self.ok(&format!("LIST {n}"), message_refusal).await?;
-        match number_and_word(text.as_bytes()).map(|(m, s)| (m, s.parse::<u64>())) {
-            Some((m, Ok(size))) if m == n => Ok(size),
+        let found = number_and_rest(text.as_bytes())
+            .filter(|&(m, _)| m == n)
+            .and_then(|(_, rest)| size_of(rest));
+        match found {
+            Some(size) => Ok(size),
             _ => self
                 .conn
                 .broke(Err(Pop3Error::Protocol("a broken LIST answer".into()))),
@@ -1720,6 +1834,7 @@ mod tests {
 
     /// The server side of SCRAM-SHA-256, for the password "secret".
     fn scram_server(proof_ok: bool, sign_right: bool) -> impl FnMut(&str) -> Then {
+        let mut started = false;
         let mut client_bare = String::new();
         let mut server_first = String::new();
         let salt = b"pepper-salt";
@@ -1727,8 +1842,12 @@ mod tests {
             if line == "CAPA" {
                 return say("+OK\nSASL SCRAM-SHA-256 PLAIN\nUSER\nUIDL\n.\n");
             }
-            if let Some(first) = line.strip_prefix("AUTH SCRAM-SHA-256 ") {
-                let first = String::from_utf8(unb64(first).unwrap()).unwrap();
+            if line == "AUTH SCRAM-SHA-256" {
+                started = true;
+                return say("+ \n");
+            }
+            if started && client_bare.is_empty() {
+                let first = String::from_utf8(unb64(line).unwrap()).unwrap();
                 client_bare = first.strip_prefix("n,,").unwrap().to_owned();
                 let nonce = client_bare.split(",r=").nth(1).unwrap();
                 server_first = format!("r={nonce}server,s={},i=4096", b64(salt).as_str());
@@ -2175,9 +2294,399 @@ mod tests {
             message_refusal("[IN-USE] x".into()),
             Pop3Error::InUse(_)
         ));
-        assert!(valid_uidl("00000001abcd"));
-        assert!(!valid_uidl(""));
-        assert!(!valid_uidl(&"x".repeat(71)));
-        assert!(!valid_uidl("a b"));
+        assert_eq!(valid_uidl(b"00000001abcd"), Some("00000001abcd"));
+        assert!(valid_uidl(b"").is_none());
+        assert!(valid_uidl("x".repeat(71).as_bytes()).is_none());
+        assert!(valid_uidl(b"a b").is_none());
+        assert!(valid_uidl(b"\xff\xfe").is_none());
+    }
+
+    #[test]
+    fn response_codes_are_known_by_name_and_hierarchy() {
+        assert_eq!(code("[SYS/TEMP] later"), Some(Code::SysTemp));
+        assert_eq!(code("[sys/temp/disk] later"), Some(Code::SysTemp));
+        assert_eq!(code("[SYS/PERM] gone"), Some(Code::SysPerm));
+        assert_eq!(code("[AUTH/EXPIRED] renew it"), Some(Code::Auth));
+        assert_eq!(code("[AUTHX] no"), None);
+        assert_eq!(code("[SYS] what"), None);
+        assert_eq!(code("[1024] Invalid password"), None);
+        assert!(matches!(
+            refusal("[SYS/PERM] gone".into()),
+            Pop3Error::Refused(_)
+        ));
+        assert!(matches!(
+            refusal("[SYS/TEMP/X] x".into()),
+            Pop3Error::Throttled(_)
+        ));
+        // A bracket POP3 doesn't define is read by its words.
+        assert!(matches!(
+            login_refusal("[1024] Invalid password".into()),
+            Pop3Error::Auth
+        ));
+        assert!(matches!(
+            login_refusal("[1024] server busy".into()),
+            Pop3Error::Throttled(_)
+        ));
+        assert!(matches!(
+            message_refusal("[1024] no such".into()),
+            Pop3Error::Gone
+        ));
+    }
+
+    #[test]
+    fn listing_lines_are_read_as_bytes() {
+        assert_eq!(number_and_rest(b"1 abc"), Some((1, &b"abc"[..])));
+        assert_eq!(number_and_rest(b"2 \xff"), Some((2, &b"\xff"[..])));
+        assert_eq!(number_and_rest(b"1 a b"), Some((1, &b"a b"[..])));
+        assert_eq!(number_and_rest(b"+1 a"), None);
+        assert_eq!(number_and_rest(b"1"), None);
+        assert_eq!(number_and_rest(b"x a"), None);
+        // A UIDL is the whole rest: "1 foo bar" is no "foo".
+        assert!(valid_uidl(b"foo bar").is_none());
+        // A size is the first word; RFC 1939 lets more follow it.
+        assert_eq!(size_of(b"120"), Some(120));
+        assert_eq!(size_of(b"120 extra info"), Some(120));
+        assert_eq!(size_of(b"-1"), None);
+        assert_eq!(size_of(b""), None);
+    }
+
+    /// A multi-line answer read by `Conn::body`, and the line after it.
+    async fn body_and_next(wire: &'static [u8], chunk: usize) -> (Vec<u8>, Vec<u8>) {
+        // A duplex of `chunk` bytes hands over at most that many a read:
+        // with 1, every state is carried across reads.
+        let (client, mut server) = tokio::io::duplex(chunk);
+        tokio::spawn(async move {
+            server.write_all(wire).await.unwrap();
+            server.write_all(b"+OK next\r\n").await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let mut conn = Conn::new(client);
+        let body = conn.body(MESSAGE_MAX, MESSAGE_MAX).await.unwrap();
+        let next = conn.line().await.unwrap();
+        (body, next)
+    }
+
+    #[tokio::test]
+    async fn a_body_ends_only_at_crlf_dot_crlf() {
+        for (wire, body) in [
+            // A bare LF and a dot: the line goes on, nothing is smuggled.
+            (
+                &b"a\n.\r\n+OK smuggled\r\nb\r\n.\r\n"[..],
+                &b"a\n.\r\n+OK smuggled\r\nb\r\n"[..],
+            ),
+            (b"a\n.\n+OK smuggled\r\n.\r\n", b"a\n.\n+OK smuggled\r\n"),
+            (b"a\n.dot\r\n.\r\n", b"a\n.dot\r\n"),
+            (b"x\r.\r\n.\r\n", b"x\r.\r\n"),
+            // Dot-unstuffing only at the start of a line.
+            (b"..x\r\n.\r\n", b".x\r\n"),
+            (b"a\r\n..\r\n.\r\n", b"a\r\n.\r\n"),
+            (b".\r\r\n.\r\n", b"\r\r\n"),
+            // ".\n" is no end: the dot goes, the line goes on.
+            (b".\n.\r\n.\r\n", b"\n.\r\n"),
+            (b"\r\n.\r\n", b"\r\n"),
+            (b".\r\n", b""),
+        ] {
+            for chunk in [1, 2, 3, 1 << 16] {
+                let (got, next) = body_and_next(wire, chunk).await;
+                assert_eq!(got, body, "{:?} by {chunk}", String::from_utf8_lossy(wire));
+                assert_eq!(next, b"+OK next", "{:?}", String::from_utf8_lossy(wire));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hostile_message_cannot_answer_for_the_server() {
+        // The message holds "\n.\r\n" and fake answers; a server that
+        // passes bare LFs through sends them as they are.
+        let (stream, heard) = fake(false, "+OK", |line| match line {
+            "CAPA" => say(CAPA),
+            "USER alice" | "PASS secret" => say("+OK\n"),
+            "STAT" => say("+OK 1 60\n"),
+            "RETR 1" => Then::Say("+OK\r\nSubject: x\r\n\r\nhi\n.\r\n+OK\r\n-ERR\r\n.\r\n".into()),
+            "DELE 1" => say("+OK marked\n"),
+            "QUIT" => say("+OK bye\n"),
+            _ => say("-ERR\n"),
+        });
+        let mut s = open(stream, &plain_cfg()).await.unwrap();
+        let body = s.retr(1, MESSAGE_MAX).await.unwrap();
+        assert_eq!(body, b"Subject: x\r\n\r\nhi\n.\r\n+OK\r\n-ERR\r\n");
+        s.dele(1).await.unwrap();
+        s.quit().await.unwrap();
+        assert_eq!(heard.lock().unwrap().last().unwrap(), "QUIT");
+    }
+
+    #[tokio::test]
+    async fn a_refused_greeting_is_no_refused_password() {
+        for (greeting, check) in [
+            ("-ERR server shutting down", "refused"),
+            ("-ERR [SYS/TEMP] later", "busy"),
+            ("-ERR [SYS/PERM] closed", "refused"),
+            ("-ERR mailbox locked", "in use"),
+            ("-ERR too many connections", "busy"),
+        ] {
+            let (stream, heard) = fake(false, greeting, mailbox(&[]));
+            let got = match open(stream, &plain_cfg()).await.unwrap_err() {
+                Pop3Error::Refused(_) => "refused",
+                Pop3Error::Throttled(_) => "busy",
+                Pop3Error::InUse(_) => "in use",
+                other => panic!("{greeting}: {other:?}"),
+            };
+            assert_eq!(got, check, "{greeting}");
+            assert!(heard.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn scram_after_the_go_ahead_never_falls_back() {
+        // The server took the mechanism, then refused the account: no
+        // PLAIN, no USER after it.
+        let (stream, heard) = fake(false, "+OK", |line| match line {
+            "CAPA" => say("+OK\nSASL SCRAM-SHA-256 PLAIN\nUSER\nUIDL\n.\n"),
+            "AUTH SCRAM-SHA-256" => say("+ \n"),
+            _ => say("-ERR no such user\n"),
+        });
+        let e = open(stream, &plain_cfg()).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::Auth), "{e:?}");
+        assert_eq!(heard.lock().unwrap().len(), 3);
+
+        // Refused before the go-ahead, but held or busy: about the
+        // mailbox, not the mechanism.
+        for (answer, in_use) in [
+            ("-ERR mailbox locked by another session\n", true),
+            ("-ERR server busy, try later\n", false),
+        ] {
+            let (stream, heard) = fake(false, "+OK", move |line| match line {
+                "CAPA" => say("+OK\nSASL SCRAM-SHA-256 PLAIN\nUSER\nUIDL\n.\n"),
+                _ => say(answer),
+            });
+            let e = open(stream, &plain_cfg()).await.unwrap_err();
+            assert_eq!(matches!(e, Pop3Error::InUse(_)), in_use, "{e:?}");
+            assert_eq!(matches!(e, Pop3Error::Throttled(_)), !in_use, "{e:?}");
+            assert_eq!(*heard.lock().unwrap(), ["CAPA", "AUTH SCRAM-SHA-256"]);
+        }
+    }
+
+    #[test]
+    fn scram_reads_the_server_strictly() {
+        let nonce = "rOprNGfwEbeRWgbNEkqO";
+        let (_, bare) = scram_first("user", nonce);
+        // A nonce with a byte RFC 5802 doesn't allow.
+        let first = format!("r={nonce}x\u{7f},s=AAAA,i=4096");
+        assert!(scram_final("pencil", nonce, &bare, &first).is_err());
+        let first = format!("r={nonce}x y,s=AAAA,i=4096");
+        assert!(scram_final("pencil", nonce, &bare, &first).is_err());
+        // `v=` must come first.
+        let step =
+            scram_final("pencil", nonce, &bare, &format!("r={nonce}x,s=AAAA,i=4096")).unwrap();
+        let v = format!("v={}", b64(&step.server_signature).as_str());
+        scram_verify(v.as_bytes(), &step.server_signature).unwrap();
+        let late = format!("x=1,{v}");
+        assert!(scram_verify(late.as_bytes(), &step.server_signature).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_auth_line_counts_its_crlf() {
+        // 255 bytes with the CRLF fit on one line; one more goes after the
+        // server's go-ahead.
+        for (extra, lines) in [(0, 1), (1, 2)] {
+            let initial = "a".repeat(COMMAND_MAX - 2 - "AUTH X ".len() + extra);
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let heard = tokio::spawn(async move {
+                let mut io = BufReader::new(server);
+                let mut heard = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    io.read_line(&mut line).await.unwrap();
+                    heard.push(line.clone());
+                    let answer: &[u8] = if line == "AUTH X\r\n" {
+                        b"+ \r\n"
+                    } else {
+                        b"+OK\r\n"
+                    };
+                    io.write_all(answer).await.unwrap();
+                    if answer == b"+OK\r\n" {
+                        return heard;
+                    }
+                }
+            });
+            let mut conn = Conn::new(client);
+            let reply = auth_begin(&mut conn, "X", &initial).await.unwrap();
+            assert!(matches!(reply, Ok(Reply::Ok(_))));
+            let heard = heard.await.unwrap();
+            assert_eq!(heard.len(), lines);
+            assert!(heard.iter().all(|l| l.len() <= COMMAND_MAX));
+        }
+    }
+
+    /// A token endpoint that gives `access-2` for any refresh.
+    async fn token_endpoint() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut io = BufReader::new(tcp);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if io.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            length = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0u8; length];
+                let _ = tokio::io::AsyncReadExt::read_exact(&mut io, &mut body).await;
+                let json = r#"{"access_token":"access-2","expires_in":3600,"token_type":"Bearer"}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = io.write_all(reply.as_bytes()).await;
+                let _ = io.shutdown().await;
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// An OAuth sign-in for a provider whose mail servers are `mail_host`,
+    /// holding the token `access-1`.
+    async fn oauth_login(base: &str, mechanism: Mechanism, mail_host: &str) -> Login {
+        let mechanism_name = match mechanism {
+            Mechanism::Xoauth2 => "xoauth2",
+            Mechanism::Oauthbearer => "oauthbearer",
+        };
+        let provider: crate::oauth::Provider = serde_json::from_value(serde_json::json!({
+            "id": "test",
+            "name": "Test",
+            "authorize_url": format!("{base}/authorize"),
+            "token_url": format!("{base}/token"),
+            "tenant": null,
+            "scopes": ["mail"],
+            "mechanism": mechanism_name,
+            "imap": { "host": mail_host, "port": 993, "security": "tls" },
+            "smtp": { "host": mail_host, "port": 465, "security": "tls" },
+            "android_redirect": "{app_scheme}://oauth",
+        }))
+        .unwrap();
+        let stored = crate::oauth::Stored {
+            provider: "test".into(),
+            client: crate::oauth::Client {
+                client_id: "test-client".into(),
+                client_secret: None,
+                tenant: None,
+            },
+            refresh_token: "refresh-0".into(),
+        };
+        let session = crate::oauth::Session::with_provider(provider, stored, |_| Ok(()));
+        session.seed("access-1".to_owned().into(), 3600).await;
+        Login::oauth(Arc::new(session)).with_pins(vec![Pin {
+            host: "localhost".into(),
+            sha256: crate::cert::sha256(CERT),
+        }])
+    }
+
+    fn oauth_cfg(login: Login) -> Pop3Config {
+        Pop3Config {
+            login,
+            ..cfg(Security::Tls, "localhost")
+        }
+    }
+
+    /// A server that takes the token `valid` with `mechanism`, and
+    /// answers any other with an error challenge.
+    fn oauth_server(mechanism: &'static str, valid: &'static str) -> impl FnMut(&str) -> Then {
+        move |line| {
+            if line == "CAPA" {
+                return say("+OK\nSASL XOAUTH2 OAUTHBEARER\nUIDL\n.\n");
+            }
+            if let Some(initial) = line.strip_prefix(&format!("AUTH {mechanism} ")) {
+                let decoded = String::from_utf8(unb64(initial).unwrap()).unwrap();
+                if decoded.contains(&format!("auth=Bearer {valid}\x01")) {
+                    return say("+OK signed in\n");
+                }
+                return say("+ eyJzdGF0dXMiOiI0MDEifQ==\n");
+            }
+            // The answer to the error challenge.
+            say("-ERR [AUTH] invalid token\n")
+        }
+    }
+
+    #[tokio::test]
+    async fn xoauth2_and_oauthbearer_send_the_token_only_once_asked() {
+        for (mechanism, name, first) in [
+            (
+                Mechanism::Xoauth2,
+                "XOAUTH2",
+                "user=alice\x01auth=Bearer access-1\x01\x01",
+            ),
+            (
+                Mechanism::Oauthbearer,
+                "OAUTHBEARER",
+                "n,a=alice,\x01host=localhost\x01port=995\x01auth=Bearer access-1\x01\x01",
+            ),
+        ] {
+            let login = oauth_login("http://127.0.0.1:9", mechanism, "localhost").await;
+            let (stream, heard) = fake(true, "+OK", oauth_server(name, "access-1"));
+            let s = open(stream, &oauth_cfg(login)).await.unwrap();
+            assert_eq!(s.method(), Method::OAuth);
+            let heard = heard.lock().unwrap().clone();
+            assert_eq!(
+                heard[1],
+                format!("AUTH {name} {}", b64(first.as_bytes()).as_str())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_is_answered_renewed_and_tried_once_more() {
+        let base = token_endpoint().await;
+        for (mechanism, name, abort) in [
+            (Mechanism::Xoauth2, "XOAUTH2", ""),
+            (Mechanism::Oauthbearer, "OAUTHBEARER", "AQ=="),
+        ] {
+            let login = oauth_login(&base, mechanism, "localhost").await;
+            let (stream, heard) = fake(true, "+OK", oauth_server(name, "access-2"));
+            let s = open(stream, &oauth_cfg(login)).await.unwrap();
+            assert_eq!(s.method(), Method::OAuth);
+            let heard = heard.lock().unwrap().clone();
+            // The error challenge is answered so the server ends with -ERR.
+            assert_eq!(heard[2], abort, "{name}");
+            assert!(heard[3].starts_with(&format!("AUTH {name} ")));
+            assert_eq!(heard.len(), 5, "{heard:?}");
+        }
+
+        // A token endpoint that can't be reached: offline, not a refusal.
+        let login = oauth_login("http://127.0.0.1:9", Mechanism::Xoauth2, "localhost").await;
+        let (stream, _) = fake(true, "+OK", oauth_server("XOAUTH2", "access-2"));
+        let e = open(stream, &oauth_cfg(login)).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::TokenUnavailable(_)), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn a_token_goes_only_to_its_provider_and_over_tls() {
+        // Another provider's servers.
+        let login = oauth_login("http://127.0.0.1:9", Mechanism::Xoauth2, "mail.example.org").await;
+        let (stream, heard) = fake(true, "+OK", oauth_server("XOAUTH2", "access-1"));
+        let e = open(stream, &oauth_cfg(login)).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::Tls(_)), "{e:?}");
+        assert_eq!(*heard.lock().unwrap(), ["CAPA"]);
+
+        // Without TLS, even to the provider's own host.
+        let login = oauth_login("http://127.0.0.1:9", Mechanism::Xoauth2, "127.0.0.1").await;
+        let (stream, heard) = fake(false, "+OK", oauth_server("XOAUTH2", "access-1"));
+        let cfg = Pop3Config {
+            login,
+            ..plain_cfg()
+        };
+        let e = open(stream, &cfg).await.unwrap_err();
+        assert!(matches!(e, Pop3Error::Tls(_)), "{e:?}");
+        assert_eq!(*heard.lock().unwrap(), ["CAPA"]);
     }
 }

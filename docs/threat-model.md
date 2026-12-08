@@ -73,14 +73,20 @@ than that, since `USER`/`PASS` and `AUTH PLAIN` send the password as is:
   and what `CAPA` said before TLS is thrown away.
 - **Signing in.** SCRAM-SHA-256 first (the server must prove it knows the password, or the session
   stops), then `PLAIN`, `USER`/`PASS`, and `LOGIN` only when nothing else is offered; never `APOP`.
-  A mechanism is passed over only when the server refuses it before any secret was sent. OAuth tokens
-  go only to their provider's servers, as for IMAP. A user name with a line break is never sent.
-- **Hostile answers are bounded.** Status and listing lines are at most 8 KiB, listings are read a
-  line at a time and may only name, in rising order, messages the mailbox had at the session's first
-  `STAT`; unique-ids must be what RFC 1939 allows; a body is cut at 25 MB for automatic downloads and
-  200 MB at most, whatever `LIST` claimed, and nothing beyond the limit is kept in memory; SCRAM
-  iteration counts above a million are refused. Any broken answer ends the session without `QUIT`,
-  so nothing marked is deleted. A server that stops answering is given up after a minute of silence.
+  A mechanism is passed over only when the server refuses the bare `AUTH` command (no response code,
+  no words of a held mailbox or a busy server); any refusal after that ends the sign-in, never trying
+  a weaker way. SCRAM iteration counts outside 4,096..=600,000 and salts over 1 KiB are refused. OAuth
+  tokens go only to their provider's servers, as for IMAP. A user name, password or token with CR, LF
+  or NUL is never sent.
+- **Hostile answers are bounded.** Status and listing lines are at most 8 KiB and `CAPA` at most 64
+  lines; listings are read a line at a time, hold at most 1,000,000 entries and may only name, in
+  rising order, messages the mailbox had at the session's first `STAT`; a unique-id RFC 1939 doesn't
+  allow, and every one listed twice, is ignored (never downloaded, never deleted). A body is cut at
+  25 MB for automatic downloads and 160 MiB at most (the engine's `MESSAGE_MAX`), whatever `LIST`
+  claimed, and `TOP n 0` keeps 256 KiB; nothing beyond the limit is kept in memory. A message ends
+  only at CRLF `.` CRLF, so a body with bare line feeds and dots can't end the answer early and have
+  its own lines read as the server's replies. Any broken answer ends the session without `QUIT`, so
+  nothing marked is deleted. A server that stops answering is given up after a minute of silence.
 - **Deletions.** `DELE` only marks; the server deletes at a clean `QUIT` alone, so an interrupted
   session deletes nothing. Servers without `UIDL` are refused, since messages are kept by those ids.
 
