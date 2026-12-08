@@ -8421,6 +8421,38 @@ class AppLocalizationsDe extends AppLocalizations {
       'Der Server hat die Anmeldung an einen anderen Server weitergeleitet, daher wurde ihr nicht gefolgt. Prüfe die Adresse.';
 
   @override
+  String contactsProviderNeedsOk(String provider) {
+    return '$provider braucht dein OK, bevor Piuma deine Kontakte lesen kann.';
+  }
+
+  @override
+  String contactsProviderOkNote(String provider) {
+    return 'Öffnet einmal die Seite von $provider. Die Kontakte kommen nur auf dieses Gerät; Piuma ändert sie nie.';
+  }
+
+  @override
+  String get contactsAllowInBrowser => 'Im Browser erlauben';
+
+  @override
+  String contactsProviderDeclined(String provider) {
+    return '$provider hat deine Kontakte nicht freigegeben. Setze auf der Seite von $provider das Häkchen bei den Kontakten.';
+  }
+
+  @override
+  String get contactsMailKeepsWorking =>
+      'Deine E-Mails funktionieren so oder so.';
+
+  @override
+  String contactsFromProvider(String provider) {
+    return 'CardDAV · $provider';
+  }
+
+  @override
+  String contactsProviderCantRead(String provider) {
+    return 'Deine Kontakte von $provider können gerade nicht gelesen werden.';
+  }
+
+  @override
   String get contactTag => 'Kontakt';
 
   @override

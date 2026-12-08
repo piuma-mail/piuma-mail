@@ -93,6 +93,18 @@ limits and kept as a 96-pixel thumbnail, and a photo given as a link is never fe
 can't make the app call a third party. Cards are copied only to this device's database, never to the
 device-sync space or a report (the log redacts their names and addresses).
 
+A Google account's address book is read from Google's CardDAV server with the account's OAuth access
+token (`Authorization: Bearer`), only once the user granted the separate contacts scope on Google's
+page. That token is restricted to the single origin `https://www.googleapis.com`, over https: none of
+the rules above widen it (not the email's domain, which for Google Workspace is the user's own web
+server, not the mail server, not DNS, not the address book's own origin). Discovery starts at Google's
+documented well-known address on that origin; a redirect or href elsewhere is untrusted, and an
+address book kept on another server is reported and never requested with the token
+(`CardDav::trust_provider`, which also makes a sync or listing refuse any address not trusted
+already). An address typed by hand never gets the token, only a sign-in the user typed for it. A
+token the server refuses is renewed once with the refresh token, and the contacts scope is checked
+again before it is used.
+
 ### Device-sync space
 
 Devices share settings through a folder on the user's own IMAP server, end-to-end encrypted with a key

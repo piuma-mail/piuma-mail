@@ -12082,6 +12082,48 @@ abstract class AppLocalizations {
   /// **'The server sent the sign-in on to another server, so it wasn’t followed. Check the address.'**
   String get contactsUntrustedAddress;
 
+  /// No description provided for @contactsProviderNeedsOk.
+  ///
+  /// In en, this message translates to:
+  /// **'{provider} needs your OK before Piuma can read your contacts.'**
+  String contactsProviderNeedsOk(String provider);
+
+  /// No description provided for @contactsProviderOkNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Opens {provider}’s page once. They come to this device only; Piuma never changes them.'**
+  String contactsProviderOkNote(String provider);
+
+  /// No description provided for @contactsAllowInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow in the browser'**
+  String get contactsAllowInBrowser;
+
+  /// No description provided for @contactsProviderDeclined.
+  ///
+  /// In en, this message translates to:
+  /// **'{provider} didn’t share your contacts. On {provider}’s page, tick the box for contacts.'**
+  String contactsProviderDeclined(String provider);
+
+  /// No description provided for @contactsMailKeepsWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Your mail keeps working either way.'**
+  String get contactsMailKeepsWorking;
+
+  /// No description provided for @contactsFromProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'CardDAV · {provider}'**
+  String contactsFromProvider(String provider);
+
+  /// No description provided for @contactsProviderCantRead.
+  ///
+  /// In en, this message translates to:
+  /// **'Can’t read your contacts from {provider} right now.'**
+  String contactsProviderCantRead(String provider);
+
   /// No description provided for @contactTag.
   ///
   /// In en, this message translates to:

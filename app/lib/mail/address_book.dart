@@ -26,9 +26,16 @@ enum ContactsState {
   /// The last read failed; the contacts already here stay (state 4).
   failed,
 
-  /// Signs in with a provider's page (Google, Microsoft): not yet. The
-  /// card isn't shown.
+  /// Signs in with a provider's page without contacts yet (Microsoft).
+  /// The card isn't shown.
   unavailable,
+
+  /// Google, for an account added before contacts: its OK is needed,
+  /// once, in the browser (state 5).
+  needsConsent,
+
+  /// Google, the contacts box left unticked on its page (state 6).
+  consentDeclined,
 }
 
 /// How the address book signs in.
@@ -41,6 +48,10 @@ enum ContactsVia {
 
   /// An address typed by hand, with a sign-in of its own.
   otherSignIn,
+
+  /// The provider's own server, with the account's sign-in on its page
+  /// ([ContactsStatus.provider]: "CardDAV · Google").
+  provider,
 }
 
 /// Why the last read failed.
@@ -66,6 +77,7 @@ class ContactsStatus {
     this.via = ContactsVia.account,
     this.username = '',
     this.problem,
+    this.provider = '',
   });
 
   static const unavailable = ContactsStatus(state: ContactsState.unavailable);
@@ -92,6 +104,10 @@ class ContactsStatus {
   final String username;
   final ContactsProblem? problem;
 
+  /// The provider whose page the account signs in with, when it reads its
+  /// contacts that way ("Google"); empty otherwise.
+  final String provider;
+
   /// The switch is on: contacts are (being) kept.
   bool get isOn =>
       state == ContactsState.on ||
@@ -113,5 +129,6 @@ class ContactsStatus {
     via: via,
     username: username,
     problem: problem,
+    provider: provider,
   );
 }
