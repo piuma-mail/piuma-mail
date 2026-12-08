@@ -101,8 +101,10 @@ Engine details:
   - **Where.** IMAP: `fetch_heads` already asks for BODYSTRUCTURE and the root's `Content-Type`
     (`imap.rs`), so detection needs no new fetch. JMAP: `bodyStructure` is added to
     `SUMMARY_PROPERTIES`. On the body path, `set_full_body` scans the tree it parsed.
-  - **What counts as encrypted.** An `application/pkcs7-mime` part with `smime-type`
-    enveloped-data or authEnveloped-data, or a `multipart/encrypted` part with
+  - **What counts as encrypted.** An `application/pkcs7-mime` (or legacy
+    `application/x-pkcs7-mime`) part with `smime-type` enveloped-data or authEnveloped-data, or
+    with no `smime-type` at all (it is optional in RFC 8551; at summary time such a part counts as
+    encrypted, failing closed, and the body path settles it from the CMS `ContentInfo` OID), or a `multipart/encrypted` part with
     `application/pgp-encrypted`, either at the root or inside outer `multipart/*` containers
     (`mixed`, `alternative`, `related`, …). So a partly encrypted message (E2 state 3, the EFAIL
     shape: an unprotected text part beside an encrypted one) is caught too, not only an encrypted
@@ -117,7 +119,8 @@ Engine details:
   - **Every caller of `set_listed_files`.** Step 7 is not the only one: server search
     (`imap.rs` and `jmap.rs`) writes summaries with `upsert_messages` and then calls
     `set_listed_files` at once. Both search paths run the same detection before it, and
-    `Store::set_listed_files` guards itself: for a message with a `crypto_result` row it writes no
+    `Store::set_listed_files` guards itself: for a message whose `crypto_result` row has `encrypted`
+    set (signed-only mail keeps its attachments) it writes no
     `attachment` rows and only marks the message's files as checked, so a missed caller can't
     list them.
   - **Inline PGP** (`BEGIN PGP MESSAGE` in a `text/plain` body) can't be seen in the outline. Its
@@ -682,7 +685,8 @@ To add to `docs/threat-model.md` in PR 1 (the first PR that moves a trust bounda
   encrypted part sits inside `multipart/mixed` is detected like an encrypted root; one that only
   forwards encrypted mail as a `message/rfc822` attachment is not. An encrypted message first found
   by server search (IMAP and JMAP) gets the same state and no `attachment` rows, and
-  `set_listed_files` called directly for a message with a `crypto_result` row writes none.
+  `set_listed_files` called directly for a message whose `crypto_result` row has `encrypted` set
+  writes none, while a signed-only message keeps its attachment rows.
 - **Background guards:** a test that `notify`, `watch::text`, `message_original`, the Vault scanner
   and sync's `set_full_body` never reach the decryptor (the decryptor panics in those test builds),
   and that `message_original`, `watch::text`, `message_body`, `answer_invite` and `attachment_thumb`
