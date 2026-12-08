@@ -708,8 +708,12 @@ async fn greeting<S: AsyncRead + AsyncWrite + Unpin>(conn: &mut Conn<S>) -> Resu
     match conn.reply().await? {
         Reply::Ok(_) => Ok(()),
         // Nothing was sent yet: never a refused password.
-        Reply::Err(text) if code(&text).is_some() => Err(refusal(text)),
-        Reply::Err(text) => Err(by_words(&text).unwrap_or(Pop3Error::Refused(text))),
+        Reply::Err(text) => Err(match code(&text) {
+            Some(Code::InUse) => Pop3Error::InUse(text),
+            Some(Code::LoginDelay | Code::SysTemp) => Pop3Error::Throttled(text),
+            Some(Code::Auth | Code::SysPerm) => Pop3Error::Refused(text),
+            None => by_words(&text).unwrap_or(Pop3Error::Refused(text)),
+        }),
         Reply::More(_) => conn.broke(Err(Pop3Error::Protocol(
             "a greeting that is not POP3".to_owned(),
         ))),
@@ -2421,6 +2425,7 @@ mod tests {
             ("-ERR server shutting down", "refused"),
             ("-ERR [SYS/TEMP] later", "busy"),
             ("-ERR [SYS/PERM] closed", "refused"),
+            ("-ERR [AUTH] not today", "refused"),
             ("-ERR mailbox locked", "in use"),
             ("-ERR too many connections", "busy"),
         ] {
