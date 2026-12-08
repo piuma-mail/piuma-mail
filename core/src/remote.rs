@@ -9,6 +9,7 @@ use crate::imap::{self, FolderRole, ImapConfig, ImapError, SyncReport, WatchEven
 use crate::jmap::{self, JmapConfig, JmapError};
 use crate::model::{Account, AccountId, AccountKind, Flags, Folder};
 use crate::outbox::Courier;
+use crate::pop3::Pop3Error;
 use crate::search::{folder_key, InFolder, Query, Scope, ServerAsk};
 use crate::smtp::{self, Draft, Ready, SendError, SendReport, SmtpConfig};
 use crate::store::{Body, Store, StoreError};
@@ -19,6 +20,9 @@ pub enum RemoteError {
     Imap(#[from] ImapError),
     #[error(transparent)]
     Jmap(#[from] JmapError),
+    /// Not reached from the app yet: the POP3 account kind comes next.
+    #[error(transparent)]
+    Pop3(#[from] Pop3Error),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -28,7 +32,9 @@ impl RemoteError {
     pub fn is_auth(&self) -> bool {
         matches!(
             self,
-            RemoteError::Imap(ImapError::Auth) | RemoteError::Jmap(JmapError::Auth)
+            RemoteError::Imap(ImapError::Auth)
+                | RemoteError::Jmap(JmapError::Auth)
+                | RemoteError::Pop3(Pop3Error::Auth | Pop3Error::Unsendable)
         )
     }
 
@@ -38,6 +44,7 @@ impl RemoteError {
             self,
             RemoteError::Imap(ImapError::Certificate(_))
                 | RemoteError::Jmap(JmapError::Certificate(_))
+                | RemoteError::Pop3(Pop3Error::Certificate(_))
         )
     }
 
@@ -46,6 +53,7 @@ impl RemoteError {
         match self {
             RemoteError::Imap(e) => e.is_offline(),
             RemoteError::Jmap(e) => e.is_offline(),
+            RemoteError::Pop3(e) => e.is_offline(),
             RemoteError::Store(_) => false,
         }
     }

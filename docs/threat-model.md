@@ -25,7 +25,7 @@ that moves a trust boundary or adds a network service updates this file. Reporti
 1. **A sender of mail.** Anyone can send the user a message: HTML, images, attachments, calendar
    invitations, links, forged sender names. The most common and most important attacker.
 2. **A hostile or compromised mail server**, or someone on the network path when TLS is off or broken:
-   can answer IMAP, SMTP, JMAP, Sieve and autoconfig requests with anything.
+   can answer IMAP, POP3, SMTP, JMAP, Sieve and autoconfig requests with anything.
 3. **Someone on the same network** (public Wi-Fi): can see and change traffic that is not TLS.
 4. **A malicious or hijacked dependency**: a Rust crate, a Dart package, an npm package of the relay, a
    GitHub Action, a Flutter or toolchain release.
@@ -59,6 +59,36 @@ Servers are trusted with the mailbox they hold, nothing more. TLS with the platf
 check (`core/src/tls.rs`; Mozilla's roots on Android); plain connections only where the user chose them.
 Server answers are parsed with limits; a server cannot make the engine read or write outside the app's
 folder. Autoconfig answers only fill in a form the user confirms.
+
+POP3 (`core/src/pop3.rs`; the client only so far, not yet reachable from the app) is held to more
+than that, since `USER`/`PASS` and `AUTH PLAIN` send the password as is:
+
+- **TLS only.** Implicit TLS (995) or `STLS`, with the same certificate check and pins as IMAP. A
+  connection without TLS is refused outside debug and test builds, and there only to a loopback
+  address; there is no "connect anyway".
+- **No STARTTLS stripping.** An account set to STARTTLS needs `STLS` in the server's `CAPA` and its
+  `+OK`: when either is missing, the session stops before any credential is sent, never falling back
+  to plain text. Bytes the server (or someone on the path) sent after the `+OK` to `STLS` end the
+  connection instead of being read as answers from inside TLS (the CVE-2011-0411 kind of injection),
+  and what `CAPA` said before TLS is thrown away.
+- **Signing in.** SCRAM-SHA-256 first (the server must prove it knows the password, or the session
+  stops), then `PLAIN`, `USER`/`PASS`, and `LOGIN` only when nothing else is offered; never `APOP`.
+  A mechanism is passed over only when the server refuses the bare `AUTH` command (no response code,
+  no words of a held mailbox or a busy server); any refusal after that ends the sign-in, never trying
+  a weaker way. SCRAM iteration counts outside 4,096..=600,000 and salts over 1 KiB are refused. OAuth
+  tokens go only to their provider's servers, as for IMAP. A user name, password or token with CR, LF
+  or NUL is never sent.
+- **Hostile answers are bounded.** Status and listing lines are at most 8 KiB and `CAPA` at most 64
+  lines; listings are read a line at a time, hold at most 1,000,000 entries and may only name, in
+  rising order, messages the mailbox had at the session's first `STAT`; a unique-id RFC 1939 doesn't
+  allow, and every one listed twice, is ignored (never downloaded, never deleted). A body is cut at
+  25 MB for automatic downloads and 160 MiB at most (the engine's `MESSAGE_MAX`), whatever `LIST`
+  claimed, and `TOP n 0` keeps 256 KiB; nothing beyond the limit is kept in memory. A message ends
+  only at CRLF `.` CRLF, so a body with bare line feeds and dots can't end the answer early and have
+  its own lines read as the server's replies. Any broken answer ends the session without `QUIT`, so
+  nothing marked is deleted. A server that stops answering is given up after a minute of silence.
+- **Deletions.** `DELE` only marks; the server deletes at a clean `QUIT` alone, so an interrupted
+  session deletes nothing. Servers without `UIDL` are refused, since messages are kept by those ids.
 
 Address books (CardDAV, `core/src/carddav.rs`) are read from the user's own server, read only, with
 the account's credentials sent only over https and only to servers trusted for them (`core/src/dav.rs`).
