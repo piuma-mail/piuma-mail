@@ -12118,6 +12118,18 @@ abstract class AppLocalizations {
   /// **'CardDAV · {provider}'**
   String contactsFromProvider(String provider);
 
+  /// Contacts card: where a Microsoft account's contacts come from (Microsoft Graph).
+  ///
+  /// In en, this message translates to:
+  /// **'Graph · {provider}'**
+  String contactsFromGraph(String provider);
+
+  /// Contacts card, state 6 for Microsoft: contacts not granted on Microsoft's page (there is no box to tick; a work account may need its admin).
+  ///
+  /// In en, this message translates to:
+  /// **'{provider} didn’t share your contacts. Allow it on {provider}’s page; for a work account, your admin may need to allow it.'**
+  String contactsGraphDeclined(String provider);
+
   /// No description provided for @contactsProviderCantRead.
   ///
   /// In en, this message translates to:

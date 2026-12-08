@@ -2003,6 +2003,8 @@
   "contactsProviderDeclined": "{provider} hat deine Kontakte nicht freigegeben. Setze auf der Seite von {provider} das Häkchen bei den Kontakten.",
   "contactsMailKeepsWorking": "Deine E-Mails funktionieren so oder so.",
   "contactsFromProvider": "CardDAV · {provider}",
+  "contactsFromGraph": "Graph · {provider}",
+  "contactsGraphDeclined": "{provider} hat deine Kontakte nicht freigegeben. Erlaube es auf der Seite von {provider}; bei einem Arbeitskonto muss es eventuell dein Administrator erlauben.",
   "contactsProviderCantRead": "Deine Kontakte von {provider} können gerade nicht gelesen werden.",
   "contactTag": "Kontakt",
   "contactLabelWork": "Arbeit",

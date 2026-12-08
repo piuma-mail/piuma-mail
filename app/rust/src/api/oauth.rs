@@ -1,5 +1,7 @@
 //! Signing in with a provider's own page (OAuth 2.0, `piuma_core::oauth`):
-//! Microsoft 365 and Outlook.com, Gmail.
+//! Microsoft 365 and Outlook.com, Gmail. The page asks for the contacts
+//! scope too (Google's CardDAV, Microsoft Graph's `Contacts.Read`): mail
+//! works whether the person grants it or not.
 //!
 //! The app asks for the page with [`begin_oauth`] and opens it in the
 //! system browser (Custom Tabs on Android). On the desktop the browser
@@ -326,13 +328,23 @@ async fn finish(account: Account, email: &str) -> Result<SignedIn, EngineError> 
             let session = crate::login::session(id.clone(), stored.clone())
                 .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown provider"))?;
             session.seed_grant(&grant).await;
-            let contacts = request
-                .provider
-                .contacts_scope
-                .as_deref()
-                .and_then(|scope| grant.grants(scope));
             let login = Login::oauth(session.clone()).with_pins(pins);
             remote::check_login(&account, &login).await?;
+            let contacts = if request.provider.contacts_own_token {
+                // Another server's scope (Microsoft Graph): granted when
+                // its own token comes. Unknown when the provider can't be
+                // reached now: looked at again later.
+                session.contacts_granted().await.ok().flatten()
+            } else {
+                request
+                    .provider
+                    .contacts_scope
+                    .as_deref()
+                    .and_then(|scope| grant.grants(scope))
+            };
+            // Asking for the contacts token may have replaced the refresh
+            // token: the keychain keeps the one in hand.
+            let stored = session.stored().await;
             Ok(SignedIn {
                 stored,
                 session,

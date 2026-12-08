@@ -318,7 +318,7 @@ fn unescape(text: &str) -> String {
 
 /// An email address as the card gives it, lowercase; None when it isn't
 /// one.
-fn address(value: &str) -> Option<String> {
+pub(crate) fn address(value: &str) -> Option<String> {
     let value = value.trim();
     let value = match value.get(..7) {
         Some(p) if p.eq_ignore_ascii_case("mailto:") => &value[7..],

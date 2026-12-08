@@ -9,8 +9,11 @@
     "scopes": [
       "https://outlook.office.com/IMAP.AccessAsUser.All",
       "https://outlook.office.com/SMTP.Send",
-      "offline_access"
+      "offline_access",
+      "https://graph.microsoft.com/Contacts.Read"
     ],
+    "contacts_scope": "https://graph.microsoft.com/Contacts.Read",
+    "contacts_own_token": true,
     "params": { "prompt": "select_account" },
     "mechanism": "xoauth2",
     "imap": { "host": "outlook.office365.com", "port": 993, "security": "tls" },
