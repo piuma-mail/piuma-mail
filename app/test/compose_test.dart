@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart';
@@ -79,15 +81,18 @@ class _ManyPeople extends DemoMailSource {
   ];
 }
 
-/// The demo, noting what it is asked to suggest.
+/// The demo, noting what it is asked to suggest; what is typed in [slow]
+/// is answered only once its completer completes.
 class _AskedPeople extends DemoMailSource {
   _AskedPeople() : super(now: _now);
 
   final asked = <String>[];
+  final slow = <String, Completer<void>>{};
 
   @override
-  Future<List<Contact>> suggestRecipients(String typed, {int limit = 6}) {
+  Future<List<Contact>> suggestRecipients(String typed, {int limit = 6}) async {
     asked.add(typed);
+    await slow[typed]?.future;
     return super.suggestRecipients(typed, limit: limit);
   }
 }
@@ -574,6 +579,53 @@ void main() {
     await tester.enterText(_field(0), '');
     await tester.pump(suggestDelay * 2);
     expect(source.asked, ['giu']);
+    expect(find.text('giulia.romano@posta.it'), findsNothing);
+  });
+
+  testWidgets('Enter before typing pauses asks for no suggestions', (
+    tester,
+  ) async {
+    final source = _AskedPeople();
+    await _pump(tester, demo: source);
+    await tester.showKeyboard(_field(0));
+    await tester.enterText(_field(0), 'giulia.romano@posta.it');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump(suggestDelay * 2);
+    await tester.pumpAndSettle();
+    expect(source.asked, isEmpty);
+    expect(tester.widget<TextField>(_field(0)).controller!.text, isEmpty);
+    // The address is in To, with no list of people over the field.
+    expect(find.text('giulia.romano@posta.it'), findsOneWidget);
+    expect(find.text('Wrote to'), findsNothing);
+  });
+
+  testWidgets('compose closed while typing asks for no suggestions', (
+    tester,
+  ) async {
+    final source = _AskedPeople();
+    await _pump(tester, demo: source);
+    await tester.showKeyboard(_field(0));
+    await tester.enterText(_field(0), 'giu');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(suggestDelay * 2);
+    expect(source.asked, isEmpty);
+  });
+
+  testWidgets('a slow answer never replaces a newer one', (tester) async {
+    final source = _AskedPeople();
+    final gi = source.slow['gi'] = Completer<void>();
+    await _pump(tester, demo: source);
+    await tester.showKeyboard(_field(0));
+    await tester.enterText(_field(0), 'gi');
+    await tester.pump(suggestDelay);
+    await tester.enterText(_field(0), 'sar');
+    await tester.pump(suggestDelay);
+    await tester.pumpAndSettle();
+    expect(source.asked, ['gi', 'sar']);
+    expect(find.text('sara@studio.it'), findsOneWidget);
+    gi.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('sara@studio.it'), findsOneWidget);
     expect(find.text('giulia.romano@posta.it'), findsNothing);
   });
 

@@ -1762,6 +1762,8 @@ class _RecipientsFieldState extends State<_RecipientsField> {
   void commit() {
     final parts = typedRecipients(_text.text, widget.expand);
     if (parts.isEmpty) return;
+    // What was typed is gone: so is a lookup still waiting for it.
+    _hide();
     setState(() {
       for (final part in parts) {
         // A contact group's name brings all its addresses.
