@@ -3852,6 +3852,33 @@ class DemoMailSource extends MailSource {
     return _found(accountId, 'dav.$domain', ContactsVia.account);
   }
 
+  /// Whether the person ticks contacts on the demo's Google page.
+  bool contactsGranted = true;
+
+  @override
+  Future<ContactsStatus> allowContacts(int accountId) async {
+    final s = _contacts(accountId);
+    await Future<void>.delayed(contactsDelay);
+    if (!contactsGranted) {
+      return contacts[accountId] = ContactsStatus(
+        state: ContactsState.consentDeclined,
+        server: 'www.googleapis.com',
+        domain: s.domain,
+        via: ContactsVia.provider,
+        provider: s.provider,
+      );
+    }
+    return contacts[accountId] = ContactsStatus(
+      state: ContactsState.on,
+      count: 286,
+      syncedAt: now,
+      server: 'www.googleapis.com',
+      domain: s.domain,
+      via: ContactsVia.provider,
+      provider: s.provider,
+    );
+  }
+
   @override
   Future<ContactsStatus> syncContacts(int accountId) async {
     final s = _contacts(accountId);
@@ -3865,6 +3892,7 @@ class DemoMailSource extends MailSource {
       domain: s.domain,
       via: s.via,
       username: s.username,
+      provider: s.provider,
     );
   }
 

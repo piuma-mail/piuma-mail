@@ -483,3 +483,43 @@ async fn a_token_never_goes_in_the_clear_or_to_another_server() {
     // No token was even asked for.
     assert!(forms.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn whether_contacts_were_granted_comes_from_the_token_answers() {
+    let (base, forms) = token_server(false).await;
+    let mut p = provider(&base, Mechanism::Xoauth2);
+    p.scopes.push("contacts".into());
+    p.contacts_scope = Some("contacts".into());
+    assert_eq!(p.mail_scopes().collect::<Vec<_>>(), ["mail"]);
+    for (refresh, granted) in [("mail-and-contacts", true), ("mail-only", false)] {
+        let s = Session::with_provider(p.clone(), stored(refresh), |_| Ok(()));
+        // Not known yet: a new token says.
+        assert_eq!(
+            s.contacts_granted().await.unwrap(),
+            Some(granted),
+            "{refresh}"
+        );
+        let asked = forms.lock().unwrap().len();
+        // Known now: nothing more is asked.
+        assert_eq!(s.contacts_granted().await.unwrap(), Some(granted));
+        assert_eq!(forms.lock().unwrap().len(), asked);
+    }
+    // A provider that never says is taken at its word.
+    let s = Session::with_provider(p.clone(), stored("refresh-0"), |_| Ok(()));
+    assert_eq!(s.contacts_granted().await.unwrap(), Some(true));
+    // ...and asked once: not a new token at every question.
+    let asked = forms.lock().unwrap().len();
+    assert_eq!(s.contacts_granted().await.unwrap(), Some(true));
+    assert_eq!(forms.lock().unwrap().len(), asked);
+    // One without a contacts scope: nothing to ask.
+    let (s, _) = session(&base, Mechanism::Xoauth2, "refresh-0");
+    let asked = forms.lock().unwrap().len();
+    assert_eq!(s.contacts_granted().await.unwrap(), None);
+    assert_eq!(forms.lock().unwrap().len(), asked);
+    // A sign-in that can't renew says so.
+    let s = Session::with_provider(p, stored("revoked"), |_| Ok(()));
+    assert!(matches!(
+        s.contacts_granted().await,
+        Err(TokenError::Rejected(_))
+    ));
+}
