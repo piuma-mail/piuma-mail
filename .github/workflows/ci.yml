@@ -39,6 +39,8 @@ jobs:
           persist-credentials: false
       - name: Generated files up to date
         run: python3 tools/gen_tokens.py --check
+      - name: Help articles valid and generated files up to date
+        run: python3 tools/gen_help.py --check
 
   core:
     name: Rust engine
