@@ -529,7 +529,7 @@ async fn contacts_on_another_server_get_a_token_of_their_own() {
     let (base, forms) = token_server(false).await;
     // As Microsoft: mail is Outlook's, contacts are Graph's.
     let mut p = provider(&base, Mechanism::Xoauth2);
-    p.scopes = vec!["mail".into(), "offline_access".into(), "graph".into()];
+    p.scopes = vec!["mail".into(), "offline_access".into()];
     p.contacts_scope = Some("graph".into());
     p.contacts_own_token = true;
     p.refresh_scopes = true;
@@ -576,9 +576,13 @@ async fn contacts_on_another_server_get_a_token_of_their_own() {
         Err(TokenError::Rejected(_))
     ));
 
+    // The sign-in page asks for mail alone; the Contacts card's page
+    // asks for contacts too.
+    let signin = Request::new(&p, &client(), "", "http://127.0.0.1:9/");
+    assert_eq!(query(&signin.url)["scope"], "mail offline_access");
+    let request = Request::for_contacts(&p, &client(), "", "http://127.0.0.1:9/");
+    assert_eq!(query(&request.url)["scope"], "mail offline_access graph");
     // The code is traded for mail's token alone.
-    let request = Request::new(&p, &client(), "", "http://127.0.0.1:9/");
-    assert!(query(&request.url)["scope"].contains("graph"));
     let before = forms.lock().unwrap().len();
     request.exchange("a-code").await.unwrap();
     assert_eq!(

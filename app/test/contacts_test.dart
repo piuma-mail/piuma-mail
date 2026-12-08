@@ -233,6 +233,8 @@ void main() {
     testWidgets('$where: Microsoft asks for its OK once and reads Graph', (
       tester,
     ) async {
+      // Where every Microsoft account starts: its sign-in asks for mail
+      // alone, contacts only from this card.
       final demo = DemoMailSource(now: _now)
         ..contacts[_work] = const ContactsStatus(
           state: ContactsState.needsConsent,

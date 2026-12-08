@@ -104,9 +104,13 @@ pub struct Provider {
     /// provider's own mail servers: the only ones its tokens go to.
     #[serde(default)]
     pub server_domains: Vec<String>,
-    /// The scope (one of [`Self::scopes`]) that lets Piuma read the
-    /// person's contacts (Google: CardDAV). The person may leave it
-    /// unticked on the provider's page: mail works without it.
+    /// The scope that lets Piuma read the person's contacts (Google:
+    /// CardDAV; Microsoft: Graph's `Contacts.Read`). The person may leave
+    /// it unticked on the provider's page: mail works without it. When it
+    /// is one of [`Self::scopes`] (Google) the sign-in page asks for it
+    /// too; otherwise (Microsoft, where an organization that lets only
+    /// its admins consent would stop the whole sign-in) only the
+    /// Contacts card does, with [`Request::for_contacts`].
     #[serde(default)]
     pub contacts_scope: Option<String>,
     /// The contacts scope is another server's (Microsoft Graph, while
@@ -377,6 +381,36 @@ impl Request {
     /// A new request for `login_hint`'s account, coming back to
     /// `redirect_uri`.
     pub fn new(provider: &Provider, client: &Client, login_hint: &str, redirect_uri: &str) -> Self {
+        Self::asking(provider, client, login_hint, redirect_uri, false)
+    }
+
+    /// As [`Self::new`], with the provider's contacts scope asked for too
+    /// even when the sign-in page leaves it out ("Allow in the browser"
+    /// on the Contacts card). The code is still traded for mail's token;
+    /// the contacts token comes from the refresh token
+    /// ([`Session::contacts_token`]).
+    pub fn for_contacts(
+        provider: &Provider,
+        client: &Client,
+        login_hint: &str,
+        redirect_uri: &str,
+    ) -> Self {
+        Self::asking(provider, client, login_hint, redirect_uri, true)
+    }
+
+    fn asking(
+        provider: &Provider,
+        client: &Client,
+        login_hint: &str,
+        redirect_uri: &str,
+        contacts: bool,
+    ) -> Self {
+        let mut scopes: Vec<&str> = provider.scopes.iter().map(String::as_str).collect();
+        if let Some(scope) = provider.contacts_scope.as_deref().filter(|_| contacts) {
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
         // 64 characters: within RFC 7636's 43 to 128.
         let verifier = Zeroizing::new(random(48));
         let state = random(24);
@@ -387,7 +421,7 @@ impl Request {
             q.append_pair("response_type", "code")
                 .append_pair("client_id", &client.client_id)
                 .append_pair("redirect_uri", redirect_uri)
-                .append_pair("scope", &provider.scopes.join(" "))
+                .append_pair("scope", &scopes.join(" "))
                 .append_pair("state", &state)
                 .append_pair("code_challenge", &challenge(&verifier))
                 .append_pair("code_challenge_method", "S256");
@@ -446,9 +480,10 @@ impl Request {
     }
 
     /// Trades the code for tokens. When the contacts scope is another
-    /// server's, the token asked for is mail's: the page asked the person
-    /// for both, and the contacts token comes later from the refresh
-    /// token ([`Session::contacts_token`]).
+    /// server's, the token asked for is mail's: the page may have asked
+    /// the person for both ([`Self::for_contacts`]), and the contacts
+    /// token comes later from the refresh token
+    /// ([`Session::contacts_token`]).
     pub async fn exchange(&self, code: &str) -> Result<Grant, TokenError> {
         let mail = self.provider.mail_scopes().collect::<Vec<_>>().join(" ");
         let mut form = vec![
@@ -1102,12 +1137,14 @@ mod tests {
         );
         assert_eq!(google.params["include_granted_scopes"], "true");
         // Microsoft's contacts are Graph's: a token of their own, never
-        // asked for with mail's.
+        // asked for with mail's, nor on the sign-in page.
         assert_eq!(
             ms.contacts_scope.as_deref(),
             Some("https://graph.microsoft.com/Contacts.Read")
         );
         assert!(ms.contacts_own_token && !google.contacts_own_token);
+        assert!(!ms.scopes.iter().any(|s| s.contains("Contacts")));
+        assert_eq!(ms.mail_scopes().count(), ms.scopes.len());
         assert_eq!(
             ms.mail_scopes().collect::<Vec<_>>(),
             [
@@ -1237,6 +1274,36 @@ mod tests {
         assert_eq!(q["login_hint"], "me@outlook.com");
         assert_eq!(q["redirect_uri"], "http://127.0.0.1:5000");
         assert!(q["scope"].contains("IMAP.AccessAsUser.All"));
+        // Microsoft's sign-in asks for mail alone; contacts only from
+        // the Contacts card.
+        assert!(!q["scope"].contains("Contacts.Read"));
+        let consent = Request::for_contacts(p, &client, "", "http://127.0.0.1:5000");
+        let consent = url::Url::parse(&consent.url).unwrap();
+        let q2: BTreeMap<_, _> = consent.query_pairs().into_owned().collect();
+        assert_eq!(
+            q2["scope"],
+            format!("{} https://graph.microsoft.com/Contacts.Read", q["scope"])
+        );
+        // Google's asks for contacts on the sign-in page already: the same.
+        let g = provider("google").unwrap();
+        let scope_of = |r: Request| {
+            url::Url::parse(&r.url)
+                .unwrap()
+                .query_pairs()
+                .find(|(k, _)| k == "scope")
+                .unwrap()
+                .1
+                .into_owned()
+        };
+        assert_eq!(
+            scope_of(Request::new(g, &client, "", "http://127.0.0.1:5000")),
+            scope_of(Request::for_contacts(
+                g,
+                &client,
+                "",
+                "http://127.0.0.1:5000"
+            ))
+        );
         assert_eq!(q["state"].len(), 32);
         assert!(r.verifier.len() >= 43);
         // Two requests never share a state or a verifier.

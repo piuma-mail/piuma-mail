@@ -125,11 +125,13 @@ enum ContactsState {
   /// yet (Microsoft): not yet.
   unavailable,
 
-  /// Google, the contacts scope never asked for (an account added
-  /// before): "Allow in the browser" ([allow_contacts]).
+  /// The contacts scope never granted: a Google account added before
+  /// contacts, or any Microsoft account until the person allows it
+  /// (the sign-in asks for mail alone). "Allow in the browser"
+  /// ([allow_contacts]).
   needsConsent,
 
-  /// Google, the contacts box left unticked on Google's page.
+  /// The contacts scope not granted on the provider's page.
   consentDeclined,
 }
 

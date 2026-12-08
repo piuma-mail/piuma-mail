@@ -112,9 +112,12 @@ token is a separate access token, asked for with the account's refresh token; th
 Graph token is sent only to `https://graph.microsoft.com`, under `/v1.0/me/`: every request,
 `@odata.nextLink` and `@odata.deltaLink` (including a delta link kept on the device) is checked
 against that before it is made, and redirects are never followed. A token Graph refuses (401, 403)
-is renewed once. A missing consent (`consent_required`, AADSTS65001) is told apart from a revoked
-sign-in and only shows "Allow in the browser" on the Contacts card; it is never asked for on a mail
-check. Each answer is capped (4 MiB a page, 256 KiB a photo, at most 200,000 contacts and 5,000
+is renewed once. The Microsoft sign-in page asks for the mail scopes alone, so an organization where
+only administrators may consent never blocks mail; `Contacts.Read` is asked for only when the person
+taps "Allow in the browser" on the Contacts card (incremental consent: the same authorization-code
+flow with the mail scopes plus `Contacts.Read`, after which the Graph token comes from the refresh
+token). A missing consent (`consent_required`, AADSTS65001) is told apart from a revoked sign-in and
+only shows "Allow in the browser" on the Contacts card; it is never asked for on a mail check. Each answer is capped (4 MiB a page, 256 KiB a photo, at most 200,000 contacts and 5,000
 pages a sync, 500 folders), text fields are cut to 1 KiB, and a busy Graph (429, 503) is waited for
 as its `Retry-After` says, at most a minute and three times, before the sync gives up until the next
 mail check. Photos are read only for contacts with an email address and kept as thumbnails.

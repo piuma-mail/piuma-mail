@@ -1,7 +1,10 @@
 //! Signing in with a provider's own page (OAuth 2.0, `piuma_core::oauth`):
-//! Microsoft 365 and Outlook.com, Gmail. The page asks for the contacts
-//! scope too (Google's CardDAV, Microsoft Graph's `Contacts.Read`): mail
-//! works whether the person grants it or not.
+//! Microsoft 365 and Outlook.com, Gmail. Google's sign-in page asks for
+//! the contacts scope too (CardDAV): mail works whether the person grants
+//! it or not. Microsoft's asks for mail alone, so that an organization
+//! where only admins consent never stops mail; Graph's `Contacts.Read` is
+//! asked for later, only from the Contacts card
+//! ([`begin_contacts_consent`]).
 //!
 //! The app asks for the page with [`begin_oauth`] and opens it in the
 //! system browser (Custom Tabs on Android). On the desktop the browser
@@ -103,6 +106,8 @@ struct Pending {
     way_back: WayBack,
     /// The address the person signs in as.
     email: String,
+    /// Asked for the contacts scope too ([`begin_contacts_consent`]).
+    contacts: bool,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -170,7 +175,7 @@ pub async fn begin_oauth(
     let provider = oauth::provider(&provider)
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown provider"))?;
     let client = client_of(provider, client)?;
-    begin_with(provider, client, email).await
+    begin_with(provider, client, email, false).await
 }
 
 /// Starts asking an account's provider for its OK to read the contacts
@@ -178,8 +183,10 @@ pub async fn begin_oauth(
 /// account signed in with. Returns the address to open in the browser;
 /// [`sign_in_again_oauth`] waits for it (the app keeps the new secrets
 /// for the Android Keystore at once, then reads the contacts). The request asks for the
-/// mail scopes too, with the ones already granted (Google's incremental
-/// authorization), so the new sign-in replaces the old one whole.
+/// mail scopes too, with the ones already granted (incremental consent:
+/// Google's `include_granted_scopes`, Microsoft's dynamic consent), so
+/// the new sign-in replaces the old one whole. For Microsoft this is the
+/// only page that asks for `Contacts.Read`.
 pub async fn begin_contacts_consent(account_id: i64) -> Result<String, EngineError> {
     let (account, login) = super::engine::signed_in(AccountId(account_id))?;
     let session = login
@@ -190,7 +197,7 @@ pub async fn begin_contacts_consent(account_id: i64) -> Result<String, EngineErr
     let client = session.stored().await.client;
     let provider = oauth::provider(&session.provider().id)
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown provider"))?;
-    begin_with(provider, client, sign_in_name(&account)).await
+    begin_with(provider, client, sign_in_name(&account), true).await
 }
 
 /// The address an account signs in to its provider as.
@@ -205,6 +212,7 @@ async fn begin_with(
     provider: &'static oauth::Provider,
     client: Client,
     email: String,
+    contacts: bool,
 ) -> Result<String, EngineError> {
     cancel_oauth();
     let way_back = if cfg!(target_os = "android") {
@@ -222,12 +230,17 @@ async fn begin_with(
         (loopback.redirect_uri(), WayBack::Loopback(loopback))
     };
     let (redirect, way_back) = way_back;
-    let request = Request::new(provider, &client, &email, &redirect);
+    let request = if contacts {
+        Request::for_contacts(provider, &client, &email, &redirect)
+    } else {
+        Request::new(provider, &client, &email, &redirect)
+    };
     let url = request.url.clone();
     *lock(&PENDING) = Some(Pending {
         request,
         way_back,
         email: email.trim().to_owned(),
+        contacts,
     });
     Ok(url)
 }
@@ -279,6 +292,10 @@ struct SignedIn {
     /// Whether the person granted the provider's contacts scope: None
     /// when the provider has none, or didn't say.
     contacts: Option<bool>,
+    /// Whether the page asked for the contacts scope: a Microsoft sign-in
+    /// that didn't leaves the card as it was unless contacts were
+    /// granted before ([`super::contacts::after_consent`]).
+    asked_contacts: bool,
 }
 
 /// Waits for the browser, trades the code, and checks `account` signs in
@@ -296,7 +313,10 @@ async fn finish(account: Account, email: &str) -> Result<SignedIn, EngineError> 
         .runtime
         .spawn(async move {
             let Pending {
-                request, way_back, ..
+                request,
+                way_back,
+                contacts: asked_contacts,
+                ..
             } = pending;
             let code = tokio::select! {
                 code = async {
@@ -330,10 +350,19 @@ async fn finish(account: Account, email: &str) -> Result<SignedIn, EngineError> 
             session.seed_grant(&grant).await;
             let login = Login::oauth(session.clone()).with_pins(pins);
             remote::check_login(&account, &login).await?;
+            // Google's sign-in page asks for contacts too; Microsoft's
+            // only from the Contacts card.
+            let asked_contacts = asked_contacts
+                || request
+                    .provider
+                    .contacts_scope
+                    .as_ref()
+                    .is_some_and(|scope| request.provider.scopes.contains(scope));
             let contacts = if request.provider.contacts_own_token {
                 // Another server's scope (Microsoft Graph): granted when
-                // its own token comes. Unknown when the provider can't be
-                // reached now: looked at again later.
+                // its own token comes, from this page or one before.
+                // Unknown when the provider can't be reached now: looked
+                // at again later.
                 session.contacts_granted().await.ok().flatten()
             } else {
                 request
@@ -350,6 +379,7 @@ async fn finish(account: Account, email: &str) -> Result<SignedIn, EngineError> 
                 session,
                 id,
                 contacts,
+                asked_contacts,
             })
         })
         .await
@@ -388,7 +418,7 @@ pub async fn add_oauth_account(
     // The new sign-in first: a look or sync started once the old ones
     // stop counting (`after_consent`) reads with it.
     crate::login::remember_session(id, signed.session);
-    super::contacts::after_consent(id.0, &p.id, signed.contacts);
+    super::contacts::after_consent(id.0, &p.id, signed.contacts, signed.asked_contacts);
     let added = store()?
         .account(id)?
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "just added"))?;
@@ -418,7 +448,12 @@ async fn sign_in_again(account_id: i64) -> Result<(), EngineError> {
     // The new sign-in first: a look or sync started once the old ones
     // stop counting (`after_consent`) reads with it.
     crate::login::remember_session(id, signed.session);
-    super::contacts::after_consent(account_id, &provider, signed.contacts);
+    super::contacts::after_consent(
+        account_id,
+        &provider,
+        signed.contacts,
+        signed.asked_contacts,
+    );
     stop_watching(id);
     watch_account(account)
 }

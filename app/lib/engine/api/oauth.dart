@@ -43,8 +43,10 @@ Future<String> beginOauth({
 /// account signed in with. Returns the address to open in the browser;
 /// [`sign_in_again_oauth`] waits for it (the app keeps the new secrets
 /// for the Android Keystore at once, then reads the contacts). The request asks for the
-/// mail scopes too, with the ones already granted (Google's incremental
-/// authorization), so the new sign-in replaces the old one whole.
+/// mail scopes too, with the ones already granted (incremental consent:
+/// Google's `include_granted_scopes`, Microsoft's dynamic consent), so
+/// the new sign-in replaces the old one whole. For Microsoft this is the
+/// only page that asks for `Contacts.Read`.
 Future<String> beginContactsConsent({required PlatformInt64 accountId}) =>
     RustLib.instance.api.crateApiOauthBeginContactsConsent(
       accountId: accountId,

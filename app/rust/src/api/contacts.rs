@@ -17,7 +17,9 @@
 //! address typed by hand. Microsoft accounts read theirs from Microsoft
 //! Graph (`piuma_core::graph`, `Contacts.Read`), with a token of its own
 //! that goes to `graph.microsoft.com` alone; the same states and choices
-//! apply.
+//! apply, but the sign-in asks for mail alone, so a Microsoft account
+//! starts at [`ContactsState::NeedsConsent`] and `Contacts.Read` is asked
+//! for only from the card ("Allow in the browser").
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -75,10 +77,12 @@ pub enum ContactsState {
     /// An account that signs in with a provider's page without contacts
     /// yet (Microsoft): not yet.
     Unavailable,
-    /// Google, the contacts scope never asked for (an account added
-    /// before): "Allow in the browser" ([allow_contacts]).
+    /// The contacts scope never granted: a Google account added before
+    /// contacts, or any Microsoft account until the person allows it
+    /// (the sign-in asks for mail alone). "Allow in the browser"
+    /// ([allow_contacts]).
     NeedsConsent,
-    /// Google, the contacts box left unticked on Google's page.
+    /// The contacts scope not granted on the provider's page.
     ConsentDeclined,
 }
 
@@ -816,11 +820,15 @@ fn found_or_not(
     }
 }
 
-/// After a sign-in with the provider's page that asked for contacts too
-/// (a new account, signing in again, "Allow in the browser"): what the
-/// person granted decides what the card says next. Granted, the account
-/// looks for its address book again; left unticked, the card says so.
-pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<bool>) {
+/// After a sign-in with the provider's page (a new account, signing in
+/// again, "Allow in the browser"): what the person granted decides what
+/// the card says next. Granted, the account looks for its address book
+/// again; left unticked, the card says so. A page that didn't ask for
+/// contacts (`asked` false: Microsoft's sign-in, which asks for mail
+/// alone) changes the card only when contacts were granted before; else
+/// it stays as it was, and a new account's card asks for the OK
+/// ([`ContactsState::NeedsConsent`]).
+pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<bool>, asked: bool) {
     if contacts_provider(provider).is_none() {
         return;
     }
@@ -840,6 +848,10 @@ pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<boo
         .unwrap_or_default();
     // What the person chose stays: off, or an address typed by hand.
     if choice == "off" || choice == "manual" {
+        return;
+    }
+    // Not asked on this page, and not granted before: nothing new said.
+    if !asked && granted != Some(true) {
         return;
     }
     let next = match granted {
@@ -2485,7 +2497,7 @@ mod tests {
         assert_ne!(s.server, "example.com");
         assert!(books_of(&a).is_empty());
         // Left unticked on Google's page: said so, and a look keeps it.
-        after_consent(id, "google", Some(false));
+        after_consent(id, "google", Some(false), true);
         assert_eq!(
             contacts_status(id).unwrap().state,
             ContactsState::ConsentDeclined
@@ -2495,7 +2507,7 @@ mod tests {
         // Granted: looked for again. A look or sync on its way with the
         // old sign-in stops counting, and the account is free at once.
         let busy = start(id, Activity::Looking).unwrap();
-        after_consent(id, "google", Some(true));
+        after_consent(id, "google", Some(true), true);
         assert_eq!(choice_of(&a), "");
         assert!(!busy.ticket.current());
         assert!(busy.ticket.store().is_none());
@@ -2506,16 +2518,16 @@ mod tests {
             .unwrap()
             .set_setting(&choice_key(id), "off")
             .unwrap();
-        after_consent(id, "google", Some(true));
+        after_consent(id, "google", Some(true), true);
         assert_eq!(choice_of(&a), "off");
         // A provider without contacts changes nothing.
         store().unwrap().set_setting(&choice_key(id), "").unwrap();
-        after_consent(id, "nobody", Some(false));
+        after_consent(id, "nobody", Some(false), true);
         assert_eq!(choice_of(&a), "");
         // An account removed meanwhile gets no choice back.
         let gone = google_account("gone@example.com");
         store().unwrap().remove_account(gone.id).unwrap();
-        after_consent(gone.id.0, "google", Some(false));
+        after_consent(gone.id.0, "google", Some(false), true);
         assert_eq!(choice_of(&gone), "");
     }
 
@@ -2644,7 +2656,7 @@ mod tests {
         open();
         let a = google_account("declined.after@example.com");
         keep_google_book(&a, &[]);
-        after_consent(a.id.0, "google", Some(false));
+        after_consent(a.id.0, "google", Some(false), true);
         sync_now(&a, &google_login(false));
         assert_eq!(books_of(&a)[0].error.as_deref(), Some("consent"));
         assert_eq!(
@@ -2937,21 +2949,40 @@ mod tests {
         open();
         let a = microsoft_account("graph.consent@example.com");
         let id = a.id.0;
+        // A new Microsoft sign-in asks for mail alone: the card is left
+        // to ask for the OK.
+        after_consent(id, "microsoft", None, false);
+        assert_eq!(choice_of(&a), "");
         block_on(look(a.clone(), microsoft_login("ms-noconsent")));
+        assert_eq!(choice_of(&a), "consent");
+        // Signing in again (mail alone) keeps it so.
+        after_consent(id, "microsoft", Some(false), false);
         assert_eq!(choice_of(&a), "consent");
         assert!(books_of(&a).is_empty());
         let s = contacts_status(id).unwrap();
         assert_eq!(s.state, ContactsState::NeedsConsent);
         assert_eq!(s.provider, "Microsoft");
         assert_eq!(due_after(&[], "consent", now_secs(), EVERY), Due::Nothing);
-        // Not granted on Microsoft's page: said so.
-        after_consent(id, "microsoft", Some(false));
+        // Not granted on the page "Allow in the browser" opened: said so.
+        after_consent(id, "microsoft", Some(false), true);
         assert_eq!(
             contacts_status(id).unwrap().state,
             ContactsState::ConsentDeclined
         );
-        // Granted: looked for again, and found.
-        after_consent(id, "microsoft", Some(true));
+        // A sign-in for mail alone leaves that as it is too.
+        after_consent(id, "microsoft", Some(false), false);
+        after_consent(id, "microsoft", None, false);
+        assert_eq!(choice_of(&a), "declined");
+        // Granted before, then a sign-in for mail alone: the Graph token
+        // still comes, so contacts are looked for again.
+        after_consent(id, "microsoft", Some(true), false);
+        assert_eq!(choice_of(&a), "");
+        store()
+            .unwrap()
+            .set_setting(&choice_key(id), "declined")
+            .unwrap();
+        // Granted on the card's page: looked for again, and found.
+        after_consent(id, "microsoft", Some(true), true);
         assert_eq!(choice_of(&a), "");
         block_on(look(a.clone(), microsoft_login("ms-ok")));
         assert_eq!(books_of(&a).len(), 1);
