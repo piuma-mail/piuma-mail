@@ -584,19 +584,17 @@ Matteo approved the mockup and chose the recommended option every time:
     results are kept.
 12. **Subject of encrypted mail**: **protected** (`...` outside, real subject inside, RFC 9788).
 
-## Open questions after the first review (2026-12-08)
+## Questions after the first review (2026-12-08)
 
-The review fixes above keep every decision and the approved boards. Three points touch them and
-are left for Matteo; the plan follows the option marked *(recommended)* until he answers.
+The review fixes above keep every decision and the approved boards. Three points touched them;
+Matteo answered on December 8, 2026.
 
 1. **The companion as a target of "Copy to another device".** Decision 5 keeps secret keys on the
    person's devices; the companion (a server, `docs/design/companion.md`) is technically a linked
-   device. *(recommended)* Never offered as a target, and it never decrypts. Alternative: allowed
-   on purpose, so its webmail can open encrypted mail (a new decision and a new threat-model entry).
-2. **Quoting in replies to unsigned S/MIME CBC mail** (EFAIL reply oracle). The approved E4 quotes
-   as usual. *(recommended)* Keep the quote as approved and accept the risk (section 8); a later
-   change could leave the quote out by default for that case only, with a "Quote the original"
-   button in compose, which would be a new state on E4.
-3. **Wording for a key that had expired when the mail arrived.** Shown as E1 state 3 with the reason
+   device. **Open:** Matteo has not decided yet. The plan keeps the safe default: the companion is
+   never offered as a target and never decrypts (its webmail shows "Encrypted message"). Allowing it
+   later would be a new decision and a new threat-model entry, and does not block PRs 1–7.
+2. **Quoting in replies to unsigned S/MIME CBC mail** (EFAIL reply oracle). **Decided:** keep the
+   quote as in the approved E4 and accept the risk (section 8).
+3. **A key that had expired when the mail arrived.** **Decided:** E1 state 3 with the reason
    "the key had expired when this email arrived", like "the key was withdrawn"; no new state on E1.
-   *(recommended)* Keep it in state 3. Alternative: a neutral state of its own (a new E1 board).
