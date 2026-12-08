@@ -40,7 +40,8 @@ A second review of those later sections changed:
   keyed by an immutable `message.original_id`, not in a table of the main database: the update
   backup (`VACUUM INTO`) and `compact()` would copy every original, and a move would rewrite it
   (section 3, "Whole messages kept here").
-- **`move_local` re-fills the search index's body** for the moved message, inserts with an explicit
+- **`move_local` defers foreign key checks to the commit** (`attachment_unavailable` hangs off
+  `attachment`), **re-fills the search index's body** for the moved message, inserts with an explicit
   column list (never `id`) and never touches an original (section 3, "Moves").
 - **Retention**: switching *into* "after N days" from either other choice, and shortening N, restart
   the count (`pop3_keep_since = now`) with the same confirmation (section 3, "Retention").
@@ -265,10 +266,21 @@ quiet "On this device" line (B4, alternative A).
 
 Foreign keys are on (`store.rs`, `PRAGMA foreign_keys = ON`) and the tables that hang off a message
 (`message_body`, `attachment`, `attachment_thumb`, `inline_image`, `pec_receipt`, `message_asks`,
-…) reference `message(account, mailbox, uid)` with `ON DELETE CASCADE` and no
-`ON UPDATE`; others hold `(account, mailbox, uid)` with no foreign key (`message_labels`,
-`vault_card`, `preview_stale`, `sender_check`, `attachment_unavailable`, …). So a move is **never an
-`UPDATE` of the message key**. In one transaction, per message:
+`sender_check`, …) reference `message(account, mailbox, uid)` with `ON DELETE CASCADE` and no
+`ON UPDATE`; `attachment_unavailable` references `attachment(account, mailbox, uid, part)` the same
+way (a child of a child); others hold `(account, mailbox, uid)` with no foreign key
+(`message_labels`, `vault_card`, `preview_stale`, …). None of these keys is deferrable. So a move is
+**never an `UPDATE` of the message key**, and the child keys need care too: updating `attachment`
+first leaves `attachment_unavailable` pointing at a key that no longer exists, updating
+`attachment_unavailable` first points it at one that doesn't exist yet, and either fails at once.
+The move transaction therefore starts with **`PRAGMA defer_foreign_keys = ON`**: every foreign key
+is checked at `COMMIT` instead of per statement, so the child updates of step 3 can run in any
+order, and a key left wrong anywhere still fails the commit and rolls the whole move back. This is
+chosen over copying `attachment` rows to the new key and deleting the old ones (with
+`attachment_unavailable` updated in between) because it holds for any future child of a child
+without a special case in the loop, and the pragma resets by itself when the transaction ends, so
+no other write runs with deferred keys. `ON DELETE CASCADE` still fires immediately (step 6 finds
+no children left). In one transaction, per message:
 
 1. take a new UID from the target's `next_uid`;
 2. `INSERT INTO message (account, mailbox, uid, folder, …) SELECT account, target, new_uid,
@@ -277,13 +289,15 @@ Foreign keys are on (`store.rs`, `PRAGMA foreign_keys = ON`) and the tables that
    was compacted, `give_messages_an_id` made `id` the `INTEGER PRIMARY KEY`, and the new row must
    get a new one (the old row still holds the old). `folder` is the target's role (as
    `folder_role` says); `original_id` and `snooze_until` are copied as they are;
-3. for every table in `MESSAGE_CHILDREN`, `UPDATE … SET mailbox = target, uid = new_uid WHERE
-   (account, mailbox, uid) = old` (the new parent exists, so the foreign keys hold);
+3. for every table in `MESSAGE_CHILDREN` (including `attachment_unavailable`), `UPDATE … SET
+   mailbox = target, uid = new_uid WHERE (account, mailbox, uid) = old` (the new parent exists; the
+   `attachment` → `attachment_unavailable` key is consistent again once both are updated, which the
+   deferred check sees at `COMMIT`);
 4. **re-fill the search index's body**: the `message_fts_insert` trigger ran at step 2 while
    `message_body` still pointed at the old key, so it indexed `''`, and no trigger fires on an
    `UPDATE` of `message_body` (the old row's index entry goes with it at step 6). So
-   `UPDATE message_fts SET body = (SELECT text FROM message_body WHERE (account, mailbox, uid) =
-   new) WHERE rowid = <new message rowid>` (`last_insert_rowid()` from step 2). The body can't be
+   `UPDATE message_fts SET body = COALESCE((SELECT text FROM message_body WHERE (account, mailbox,
+   uid) = new), '') WHERE rowid = <new message rowid>` (`last_insert_rowid()` from step 2). The body can't be
    moved before step 2 instead: `message_body`'s foreign key needs the new parent to exist;
 5. `UPDATE pop3_seen SET mailbox = target, uid = new_uid WHERE (account, mailbox, uid) = old`
    (indexed by `pop3_seen_message`);
@@ -427,7 +441,14 @@ writing), and `Store::accounts()` then fails the whole list with `UnknownKind("p
    keep reading what they understand and stop writing (today's `outdated`), as designed.
 3. **Gate**: a POP3 account is written to the space only when every device in the space's list seen
    within the horizon advertises `schema >= 2`. Until then it stays on this device, and B5's account
-   row says "Waiting for Pixel 8 to update Piuma." A `FORMAT` bump is not used: it would stop sync
+   row says "Waiting for Pixel 8 to update Piuma." The gate is applied in `space_scan`
+   (`store/space_rows.rs`), **before** a row enters `local.doc`, the same way `local.held` is: the
+   gated account's `account` row, its `SECRETS` row and every row that depends on it (as listed for a
+   held account) are marked present and skipped, so they are neither stamped into the document nor
+   removed. Not in `writable()` (`space_sync.rs`), which filters only what is written: a row kept out
+   there but already in `local.doc` would carry a stamp, and after a reconnect past the horizon
+   (`stale_before` set) `gone_there` would see it stamped before the horizon and missing from the
+   space, and tombstone the gated account here, removing it from this device. A `FORMAT` bump is not used: it would stop sync
    for every older device, POP3 or not.
 
 ## 6. Threat model notes
@@ -479,6 +500,9 @@ writing), and `Store::accounts()` then fails the whole list with `UnknownKind("p
 - **Store tests**: migration from the previous schema; local folders (with `folder_role` and
   `account_folder`) made for a new POP3 account, from the settings file and from the space;
   `move_local` keeps every `MESSAGE_CHILDREN` row and `pop3_seen` pointing at the moved message,
+  with the fixture holding an `attachment` row that has an `attachment_unavailable` row (both move
+  to the new key and the commit's foreign key check passes; a message without a body moves with an
+  empty index body, not `NULL`),
   and leaves `originals.db` untouched (same `original_id`, file not written); **a body search finds
   the message after `move_local`**, on a fresh database and on one that went through `compact()`
   (the `id` column), and the old key finds nothing; the `MESSAGE_CHILDREN` completeness test with
@@ -492,7 +516,9 @@ writing), and `Store::accounts()` then fails the whole list with `UnknownKind("p
   → keep turns `delete_due` back to `stored`); vanished `UIDL` transitions;
   `hot_lookups_use_an_index` covers the new queries.
 - **Space tests**: an unknown account kind is skipped and `accounts()` still lists the others; a
-  POP3 account isn't written while a device lacks `schema >= 2`; a device whose entry has a lower
+  POP3 account isn't written while a device lacks `schema >= 2`, and isn't in `local.doc` either: a
+  gated account survives a sync with `stale_before` set (this device back after the horizon) with
+  its rows and secret, and is written once the gate opens; a device whose entry has a lower
   `schema` pushes at its next sync; merging copies keeps the highest `schema`; a removal is held with
   `local_only`; an arriving POP3 account gets its local folders and `arrived_from`.
 - **Integration against a real server**: `tools/test-pop3-server.sh`, the same pattern as
