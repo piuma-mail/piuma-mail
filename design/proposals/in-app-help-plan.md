@@ -45,7 +45,7 @@ platforms: [all]             # all | desktop | android | ios
 featured: [desktop, phone]   # optional: shown under Common questions (3 per platform)
 related: [signin.wrong-password, signin.oauth]
 aliases: []                  # old ids that must keep working
-launch: true                 # English only: a v1 article, required in all six locales
+launch: true                 # English only: a v1 article, required in all six locales (set in PR 8)
 source: 3f2a9c1e             # translations only: hash of the English file they follow
 ---
 
@@ -76,7 +76,13 @@ Links:
 | --- | --- |
 | `help:signin.oauth` or `help:security.certificates#changed` | Opens another article (at a section) |
 | `https://…` | Opens the browser through `openExternalLink`, host shown first as in mail |
-| `piuma:settings/accounts`, `piuma:settings/notifications`, `piuma:account/signin` … | Opens a place in Piuma from a fixed allowlist in Dart; unknown targets fail the generator check |
+| `piuma:settings/accounts`, `piuma:settings/notifications`, `piuma:account/signin` … | Opens a place in Piuma from a fixed allowlist; unknown targets fail the generator check |
+
+The `piuma:` allowlist has one source: `tools/help_targets.json` (target → route), read by
+`gen_help.py` to check links and to write the `PiumaTarget` enum and its parser into
+`help_ids.g.dart`. `help_links.dart` only maps each generated value to a route with an exhaustive
+`switch`, so a target added to the JSON without a route fails to compile, and the Dart side never
+keeps its own list.
 
 Article ids are `area.topic`, lowercase, dots and hyphens. **An id is never renamed or reused**: a
 rename keeps the old one in `aliases`. Section anchors (`#changed`) are the heading's explicit
@@ -91,7 +97,8 @@ rename keeps the old one in `aliases`. Section anchors (`#changed`) are the head
   headings, platforms, featured, related, aliases, the file path, and whether the translation is
   missing (falls back to English) or stale (`source` differs from the English file's hash).
 - Writes `app/lib/help/help_ids.g.dart`: a `HelpArticle` enum (`signinAppPassword`, …) with the
-  string ids, so error states link with a compile-time name, not a string.
+  string ids, so error states link with a compile-time name, not a string, and the `PiumaTarget`
+  enum from `tools/help_targets.json` (the `piuma:` allowlist).
 - `--check` (in CI, next to `gen_tokens.py --check`) fails when the generated files are out of date,
   or on any error listed under Tests. Stale and missing translations are listed as warnings.
 
@@ -119,15 +126,23 @@ Places:
   `showHelpSheet`. The form underneath is not rebuilt, so what was typed stays.
 - ⌘K (`inbox_screen.dart` palette): up to 3 articles under the existing `paletteHelp` meta, only
   with 2+ letters typed (H5).
-- `?` outside text fields opens the shortcuts sheet, built from the same list as
+- `?` outside text fields (matched by `KeyEvent.character == '?'`, not by a physical key, so it works
+  on non-US layouts where `?` sits elsewhere or needs another modifier) opens the shortcuts sheet, built from the same list as
   `shortcuts_page.dart` (move the list into one shared function), with *Search help* as the way
   into help (H5, decision 5).
 - First-run tip (H6, decision 4): one line in the crash line's place, shown once after the first
-  account is added, stored as a flag by the engine like other settings, gone for good after ✕ or
-  3 days.
+  account is added. The engine stores, like other settings, the time the tip was first shown and
+  whether it was dismissed; it is gone for good after ✕ or 3 days from that first-seen time (not
+  from install). It is never shown on a device set up from another one through Devices & sync
+  (accounts arrived paired, not added here): that setup marks it dismissed.
 - Report a problem from an article (H3, decision 6): the report's Device and app info gains
   "Help read: <id>" (the article's id, nothing else), listed in See what's sent like every other
-  field.
+  field. The engine's report scrubber (`tidy()` in `core/src/feedback.rs`) runs `clean()` on every
+  device value, and its host rule turns `signin.oauth` into `<host>`; so `tidy()` keeps the
+  "Help read" value as is only when it matches `^[a-z0-9-]+(?:\.[a-z0-9-]+)+$` (an article id: no
+  `@`, `/`, `:` or spaces, so nothing personal fits) and cleans it like any other value otherwise.
+  `PRIVACY.md` lists it under "What is sent": "the help article you were reading, if you started the
+  report from one (its id, such as `signin.oauth`)".
 
 ## Contextual links: error → article
 
@@ -142,6 +157,7 @@ Kept in one Dart map in `help_links.dart` so a test can walk every enum value.
 | | `.signInUnavailable`, `.signInDenied`, `.oauthServers` | `signin.oauth` |
 | | `.signInCancelled` | none (the message is enough) |
 | | `.untrusted` | `contacts.carddav-address#redirect` |
+| | `.other` ("Something went wrong while connecting") | `setup.server-settings#reach` |
 | | Microsoft password notice (`oauthMicrosoftNoClient`) | `signin.microsoft` |
 | | Provider needs an app password (`needsAppPassword`) | `signin.app-password` (tab of the provider) |
 | | Autoconfig lists only POP3 | `setup.pop3` |
@@ -152,6 +168,7 @@ Kept in one Dart map in `help_links.dart` so a test can walk every enum value.
 | | `accountCertificateRefused` | `security.certificates` |
 | Contacts card | `contactsCantSignIn`, `contactsWrongPassword` | `contacts.carddav-address#sign-in` |
 | | `contactsCantReach`, `contactsNoBookThere`, `contactsInsecure` | `contacts.carddav-address` |
+| | `ContactsProblem.untrusted` (`contactsUntrusted`) | `contacts.carddav-address#redirect` |
 | | Google / Microsoft "allow" states | `contacts.google-microsoft` |
 | Outbox and send | `sendError*`, `outboxRefused` | `sending.outbox` |
 | Devices & sync | `syncFail*` | `sync.devices` |
@@ -208,14 +225,18 @@ On the device, in Dart, over `index.json` (no full-text engine: 20–60 articles
   feedback search and Common questions, contextual links, ⌘K articles, the `?` sheet's help link,
   the first-run tip) until every v1 article exists in all six. Until then the UI is built and tested
   behind one constant, `helpEnabled` in `app/lib/help/help_index.dart`, `false` in release builds;
-  the last translation PR turns it on.
+  PR 8, after the last translation, turns it on.
 - After launch, English is written first, in the PR that adds or changes the feature, like ARB
   strings; translations follow the same path as ARB translations today (same PR, or a short
   follow-up). Each carries `source:` = hash of the English file it was made from.
-- `gen_help.py --check` **fails** when a v1 article (`launch: true` in the English front matter)
-  misses a locale, and warns on a stale translation or a later article not translated yet, so a
+- `launch: true` is set on the v1 articles in PR 8, together with `helpEnabled` true, once all six
+  locales are in; before that no article carries it, so CI never fails while translations are
+  still landing. From PR 8 on, `gen_help.py --check` **fails** when a v1 article (`launch: true` in
+  the English front matter) misses a locale, and warns on a stale translation or a later article not translated yet, so a
   later fix in English is never blocked. A stale translation is still shown; a missing one shows
-  English with the line on H7 and `lang="en"` semantics: a **safety net** for articles added after
+  English with the line on H7, the article wrapped in `Localizations.override(locale: en)` and its
+  text spans carrying `LocaleStringAttribute(en)` so screen readers switch voice (Flutter's
+  `Semantics` has no `lang` property): a **safety net** for articles added after
   launch, never seen at launch.
 - UI strings around help (Search help, Common questions, All topics, Still stuck?, the fallback line)
   are ARB strings like any other.
@@ -240,13 +261,17 @@ On the device, in Dart, over `index.json` (no full-text engine: 20–60 articles
 - every `piuma:` link is on the allowlist;
 - only the supported Markdown subset;
 - every non-English file has an English original with the same id;
-- every `launch: true` article exists in all six locales;
+- every `launch: true` article exists in all six locales (no article carries it before PR 8);
 - total size of `app/assets/help/` within the budget.
 
 Flutter (`app/test/help/`):
 
-- every `AddAccountError`, `CertificateIssue` and the other mapped states has an article in
-  `HelpArticle`, and it loads in each of the six locales without the fallback line;
+- the map in `help_links.dart` is an exhaustive `switch` over `AddAccountError`,
+  `CertificateIssue` and `ContactsProblem` (no `default`, so a new value fails to compile), returning
+  `HelpArticle?`; the test walks every value and checks that every non-null mapping (and its
+  `#anchor`) resolves in the English index. `.signInCancelled` is the only `null`;
+- the same articles load in all six locales without the fallback line: this test is skipped while
+  `helpEnabled` is false and runs from PR 8, like the `launch: true` check;
 - with `helpEnabled` false, no help entry point is visible;
 - a report started from an article lists "Help read: <id>" in See what's sent;
 - the generated enum matches `index.json`;
@@ -271,18 +296,21 @@ languages are in.
 2. **Content pipeline**: `tools/gen_help.py` (+ `--check` in CI), front-matter schema,
    `index.json`, `help_ids.g.dart`, three English articles. No UI.
 3. **Help in Settings, hidden**: renderer (shared with What's new), index loading and fallback,
-   search, Help & feedback changes, article view, "Help read: <id>" in reports; desktop and phone,
-   goldens (rendered with `helpEnabled` on in tests). Mockup → *In progress*.
+   search, Help & feedback changes, article view, "Help read: <id>" in reports (with the `tidy()`
+   exemption in `core/src/feedback.rs` and a Rust unit test: `signin.oauth` and
+   `security.certificates` stay as they are, while a value with `@`, `/`, a space or a URL is still
+   cleaned; and the `PRIVACY.md` line); desktop and phone, goldens (rendered with `helpEnabled` on
+   in tests). Mockup → *In progress*.
 4. **Contextual links, hidden**: `HelpLink`, help sheet/panel, the error → article map, links under
    every mapped error; desktop and phone.
 5. **Keyboard, ⌘K and the tip, hidden**: `?` sheet with its way into help, articles in the palette,
    the first-run tip.
-6. **All English articles** (the 21 above), marked `launch: true`.
+6. **All English articles** (the 21 above), not yet marked `launch: true`.
 7. **Translations**: `it`, `de`, `es`, `fr`, `pt` (one PR, or one per locale).
-8. **Turn help on**: `helpEnabled` true once `--check` passes with every launch article in all six
-   locales; screen map → *In app*.
+8. **Turn help on**: mark the 21 English articles `launch: true` and set `helpEnabled` true in the
+   same PR; `--check` and the six-locale Flutter test then must pass; screen map → *In app*.
 
-PRs 2–5 and 8 each carry the screen map update and the "Mockup" item of the PR template.
+PRs 3–5 and 8 each carry the screen map update and the "Mockup" item of the PR template.
 
 ## Decisions (2026-12-07)
 
