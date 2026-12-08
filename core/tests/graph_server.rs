@@ -114,10 +114,11 @@ fn answer(
     busy: &AtomicUsize,
 ) -> (u16, String, Vec<u8>) {
     // "good"; "empty", whose default folder holds nothing; "folders",
-    // with more folders than are kept.
+    // with more folders than are kept; "nameless" and "odd", whose
+    // default folder's contact names no folder, or one with an odd id.
     let Some(who) = auth
         .strip_prefix("Bearer ")
-        .filter(|w| ["good", "empty", "folders"].contains(w))
+        .filter(|w| ["good", "empty", "folders", "nameless", "odd"].contains(w))
     else {
         return (401, String::new(), Vec::new());
     };
@@ -134,6 +135,10 @@ fn answer(
         r if r == format!("{me}/contacts") && query.contains("parentFolderId") => {
             if who == "good" {
                 json(r#"{"value":[{"id":"c1","parentFolderId":"DEF"}]}"#.into())
+            } else if who == "nameless" {
+                json(r#"{"value":[{"id":"c1"}]}"#.into())
+            } else if who == "odd" {
+                json(r#"{"value":[{"id":"c1","parentFolderId":".."}]}"#.into())
             } else {
                 json(r#"{"value":[]}"#.into())
             }
@@ -444,6 +449,19 @@ async fn an_empty_default_folder_reads_nothing_and_removes_what_was_kept() {
     assert!(w.cards.is_empty());
     // Nothing to start from yet: from nothing again next time.
     assert_eq!(w.done.unwrap().sync_token, None);
+}
+
+#[tokio::test]
+async fn a_default_folder_its_contacts_dont_name_keeps_what_was_kept() {
+    let known: HashMap<String, String> = [("old".to_owned(), "k".to_owned())].into();
+    for who in ["nameless", "odd"] {
+        let g = Graph::new(who).unwrap();
+        let (r, w) = sync(&g, &graph::default_book(), &BookState::default(), &known).await;
+        assert!(matches!(r, Err(CardDavError::Protocol(_))), "{who}: {r:?}");
+        assert!(w.removed.is_empty(), "{who}");
+        assert!(w.cards.is_empty(), "{who}");
+        assert!(w.done.is_none(), "{who}");
+    }
 }
 
 #[tokio::test]

@@ -1170,12 +1170,28 @@ pub(crate) fn forget_account(account_id: i64) {
 /// gives where they stand after.
 pub async fn sync_contacts(account_id: i64) -> Result<ContactsStatus, EngineError> {
     let (account, login) = signed_in(account_id)?;
-    if store()?.address_books(Some(account.id))?.is_empty() {
+    sync_or_look(account, login).await?;
+    status_now(account_id)
+}
+
+/// As [sync_contacts], once signed in: looks for an address book when
+/// there is none, and reads them otherwise. Nothing once turned off, or
+/// while the provider's page was left unticked (as [look] and
+/// [due_after]): no token asked for, no "Syncing" shown.
+async fn sync_or_look(account: Account, login: Login) -> Result<(), EngineError> {
+    let (choice, empty) = {
+        let db = store()?;
+        let choice = db.setting(&choice_key(account.id.0))?.unwrap_or_default();
+        (choice, db.address_books(Some(account.id))?.is_empty())
+    };
+    if empty {
         look(account, login).await;
-    } else if let Some(busy) = start(account_id, Activity::Syncing { done: 0, total: 0 }) {
+    } else if matches!(choice.as_str(), "off" | "declined") {
+        // Nothing to read with.
+    } else if let Some(busy) = start(account.id.0, Activity::Syncing { done: 0, total: 0 }) {
         sync_account(&account, &login, &busy).await;
     }
-    status_now(account_id)
+    Ok(())
 }
 
 /// Android only, where the app keeps passwords in the Android Keystore:
@@ -3066,6 +3082,30 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("carddav", "https://dav.example.com/alex/a/")]
         );
+    }
+
+    #[test]
+    fn sync_now_reads_nothing_while_left_unticked() {
+        open();
+        let server = microsoft_server();
+        let a = microsoft_account("graph.declined.sync@example.com");
+        keep_graph_book(&a);
+        store()
+            .unwrap()
+            .set_setting(&choice_key(a.id.0), "declined")
+            .unwrap();
+        block_on(sync_or_look(
+            a.clone(),
+            microsoft_login("ms-stale-declined"),
+        ))
+        .unwrap();
+        // No token asked for Graph, nothing read, the book as it was.
+        let seen = server.seen.lock().unwrap().clone();
+        assert!(!seen.iter().any(|r| r.contains("ms-stale-declined")));
+        let b = books_of(&a).remove(0);
+        assert_eq!((b.synced, b.error), (None, None));
+        assert!(activity(a.id.0).is_none());
+        assert_eq!(choice_of(&a), "declined");
     }
 
     #[test]

@@ -457,28 +457,40 @@ impl Graph {
     /// it holds no contact, so nothing to read).
     async fn delta_start(&self, book: &str) -> Result<Option<String>> {
         let folder = if same_book(book, &default_book()) {
-            match self.default_folder().await? {
-                Some(id) => folder_book(&id),
-                None => return Ok(None),
-            }
+            let Some(id) = self.default_folder().await? else {
+                return Ok(None);
+            };
+            // An id that can't name a folder is not an empty folder:
+            // what the device holds stays.
+            folder_book(&id).ok_or_else(|| {
+                CardDavError::Protocol("the default contacts folder has an odd id".into())
+            })?
         } else {
-            Some(book.trim_end_matches('/').to_owned())
+            book.trim_end_matches('/').to_owned()
         };
-        Ok(folder.map(|f| format!("{f}/delta?$select={SELECT}")))
+        Ok(Some(format!("{folder}/delta?$select={SELECT}")))
     }
 
     /// The default contacts folder's id, as its contacts name it
-    /// (`parentFolderId`): Graph has no other way to it. None when it
-    /// holds no contact.
+    /// (`parentFolderId`): Graph has no other way to it. None only when
+    /// it holds no contact; a contact that doesn't name a usable folder
+    /// is an error, never an empty folder (that would remove everything).
     async fn default_folder(&self) -> Result<Option<String>> {
         let url = format!("{}?$top=1&$select=parentFolderId", default_book());
         let page: Page = self.page(&url).await?;
-        Ok(page
-            .value
+        if page.value.is_empty() {
+            return Ok(None);
+        }
+        page.value
             .iter()
             .find_map(|c| c.get("parentFolderId")?.as_str())
             .filter(|id| segment(id))
-            .map(str::to_owned))
+            .map(|id| Some(id.to_owned()))
+            .ok_or_else(|| {
+                CardDavError::Protocol(
+                    "the default contacts folder's contacts don't name it".into(),
+                )
+            })
     }
 
     /// A page of JSON from Graph.
