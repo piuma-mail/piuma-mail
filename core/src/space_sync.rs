@@ -211,6 +211,7 @@ pub async fn about(t: &mut impl Transport) -> Result<Option<space::About>> {
 fn device(me: &Me) -> Device {
     Device {
         sign: space::sign_public(&me.secret),
+        schema: SCHEMA,
         ..me.device.clone()
     }
 }
@@ -539,12 +540,7 @@ fn open_copies(
             continue;
         }
         space_merge::merge(&mut space.content.tables, &other.content.tables);
-        for d in &other.content.devices {
-            match space.content.devices.iter_mut().find(|x| x.id == d.id) {
-                Some(x) => x.last_seen = x.last_seen.max(d.last_seen),
-                None => space.content.devices.push(d.clone()),
-            }
-        }
+        merge_devices(&mut space.content.devices, &other.content.devices);
     }
     space
         .content
@@ -633,6 +629,21 @@ async fn put(
     t.put(&Note::Space(sealed.clone())).await?;
     t.remove(older).await?;
     Ok(sealed)
+}
+
+/// Takes another accepted copy's device list into `devices`: when each
+/// was last seen and the schema each understands only rise, so an older
+/// copy never lowers them.
+fn merge_devices(devices: &mut Vec<Device>, other: &[Device]) {
+    for d in other {
+        match devices.iter_mut().find(|x| x.id == d.id) {
+            Some(x) => {
+                x.last_seen = x.last_seen.max(d.last_seen);
+                x.schema = x.schema.max(d.schema);
+            }
+            None => devices.push(d.clone()),
+        }
+    }
 }
 
 /// An entry by this device, after the newest ones `trust` takes.
@@ -835,16 +846,16 @@ async fn settle(
     let rows = writable(&kept);
     let differs = clamped || !space_merge::same(&rows, &remote.content.tables);
     let now = space::now();
-    let stale_seen = remote
-        .content
-        .devices
-        .iter()
-        .find(|d| d.id == me.device.id)
-        .is_none_or(|d| now - d.last_seen >= TOUCH_EVERY);
+    let listed = remote.content.devices.iter().find(|d| d.id == me.device.id);
+    let stale_seen = listed.is_none_or(|d| now - d.last_seen >= TOUCH_EVERY);
+    // An updated build says what it understands at once, not at the next
+    // TOUCH_EVERY: other devices wait for it before writing newer rows.
+    let advertise = listed.is_none_or(|d| d.schema < SCHEMA);
     let pushed = !outdated
         && (joining
             || differs
             || stale_seen
+            || advertise
             || ids.len() > 1
             || remote.converted()
             || rotated
@@ -1632,6 +1643,7 @@ mod tests {
                 last_seen: 0,
                 public: space::public_key(&secret),
                 sign: space::sign_public(&secret),
+                schema: SCHEMA,
             },
             secret,
         }
@@ -1760,6 +1772,87 @@ mod tests {
         assert!(!leave(&mut t, &store, &me).await.unwrap());
         assert_eq!(t.snapshot(), before);
         assert!(!state(&store).unwrap().trust.verified());
+    }
+
+    /// Device lists of several copies merge as maxima: an older copy
+    /// lowers neither when a device was seen nor the schema it understands
+    /// (design/proposals/pop3-accounts.md § 5, "Merged as a maximum").
+    #[test]
+    fn merged_device_lists_keep_the_highest_schema() {
+        let dev = |id: &str, last_seen: i64, schema: u32| Device {
+            id: id.into(),
+            name: id.into(),
+            kind: "laptop".into(),
+            last_seen,
+            public: vec![1; 32],
+            sign: Vec::new(),
+            schema,
+        };
+        let mut devices = vec![dev("mac", 50, 2), dev("pixel", 10, 0)];
+        merge_devices(
+            &mut devices,
+            &[dev("mac", 90, 1), dev("pixel", 5, 1), dev("ipad", 7, 1)],
+        );
+        let got: Vec<(&str, i64, u32)> = devices
+            .iter()
+            .map(|d| (d.id.as_str(), d.last_seen, d.schema))
+            .collect();
+        assert_eq!(got, [("mac", 90, 2), ("pixel", 10, 1), ("ipad", 7, 1)]);
+    }
+
+    /// A device the space lists with an older schema (as an older build
+    /// wrote it) writes itself again at its next round, not an hour later
+    /// (§ 5, "Pushed when it rises"); then it settles.
+    #[tokio::test]
+    async fn a_rising_schema_is_written_at_the_next_round() {
+        let me = me();
+        let store = Mutex::new(Store::open_in_memory().unwrap());
+        let mut t = Memory::new();
+        create(&mut t, &store, Vec::new(), &me).await.unwrap();
+        let settle = |r: Round| match r {
+            Round::Done(r) => r,
+            _ => panic!("expected a round"),
+        };
+        settle(round(&mut t, &store, Vec::new(), &me, None).await.unwrap());
+        let r = settle(round(&mut t, &store, Vec::new(), &me, None).await.unwrap());
+        assert!(!r.pushed);
+        let listed = |s: &Space| {
+            s.content
+                .devices
+                .iter()
+                .find(|d| d.id == me.device.id)
+                .map(|d| d.schema)
+        };
+        assert_eq!(listed(&r.space), Some(SCHEMA));
+
+        // The same space, as a build from before `schema` wrote it.
+        let mut space = open(&mut t, &store, &me).await.unwrap();
+        for d in &mut space.content.devices {
+            d.schema = 0;
+        }
+        space.content.generation += 1;
+        let members = state(&store).unwrap().trust.state().members;
+        let older: Vec<String> = t
+            .notes()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        t.put(&Note::Space(space.seal_for(
+            &me.device.id,
+            &me.secret,
+            &members,
+        )))
+        .await
+        .unwrap();
+        t.remove(&older).await.unwrap();
+
+        let r = settle(round(&mut t, &store, Vec::new(), &me, None).await.unwrap());
+        assert!(r.pushed);
+        assert_eq!(listed(&r.space), Some(SCHEMA));
+        let r = settle(round(&mut t, &store, Vec::new(), &me, None).await.unwrap());
+        assert!(!r.pushed);
     }
 
     /// The generation never wraps around.

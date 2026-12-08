@@ -2743,7 +2743,12 @@ impl Store {
                     session_url: jmap_url.unwrap_or_default(),
                     username: username.unwrap_or_else(|| email.clone()),
                 },
-                other => return Err(StoreError::UnknownKind(other.to_owned())),
+                // A kind a newer build added, synced from another device:
+                // left out, not a failure of the whole list.
+                other => {
+                    log::warn!("account {}: unknown kind {other:?}, skipped", id.0);
+                    continue;
+                }
             };
             out.push(Account {
                 id,
@@ -12101,6 +12106,82 @@ From: <help@bank.example>\r\n\r\nHi";
         assert_eq!(phone.address_groups().unwrap().len(), 1);
         // The phone's own account stays: absence removes nothing.
         assert!(phone.account(p).unwrap().is_some());
+    }
+
+    /// An account of a kind a newer build added (POP3, design/proposals/
+    /// pop3-accounts.md § 5 "Older builds and the sync space") neither
+    /// breaks the list nor goes in here: it stays in the space, its rows
+    /// wait, and it is taken once this build can read it.
+    #[test]
+    fn an_account_of_an_unknown_kind_is_left_in_the_space() {
+        use crate::space_merge::{self, Local};
+        let mut mac = Store::open_in_memory().unwrap();
+        let w = mac
+            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+            .unwrap();
+        let h = mac
+            .add_account(&imap_account("Home", "teo@posta.it", "#E0782F"))
+            .unwrap();
+        mac.add_alias(h, "casa@posta.it").unwrap();
+        mac.conn
+            .execute("UPDATE account SET kind = 'pop3' WHERE id = ?1", [h.0])
+            .unwrap();
+        // The list leaves it out instead of failing.
+        let listed: Vec<AccountId> = mac.accounts().unwrap().iter().map(|a| a.id).collect();
+        assert_eq!(listed, [w]);
+        assert!(mac.account(h).unwrap().is_none());
+
+        let mut phone = Store::open_in_memory().unwrap();
+        carry(&mut mac, &mut phone);
+        let emails: Vec<String> = phone
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .map(|a| a.email)
+            .collect();
+        assert_eq!(emails, ["matteo@studio.it"]);
+        let n: u32 = phone
+            .conn
+            .query_row("SELECT COUNT(*) FROM account", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        let gid = space_merge::account_id("teo@posta.it");
+        let local = phone.space_local().unwrap();
+        let row = &local.doc["account"][&gid];
+        assert!(!row.del);
+        assert_eq!(row.v["kind"], "pop3");
+        assert!(!local.here.contains(&Local::key("account", &gid)));
+
+        // A later look here neither removes it nor writes it again.
+        let mut local = phone.space_local().unwrap();
+        let digest = |g: &str, v: &str| format!("{g}:{v}");
+        let changed = phone
+            .space_scan(
+                &mut local,
+                &[],
+                &digest,
+                "to",
+                space_merge::now_ms(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(!changed);
+        assert!(!local.doc["account"][&gid].del);
+
+        // Once it can be read, it goes in with what waited for it.
+        mac.conn
+            .execute("UPDATE account SET kind = 'imap' WHERE id = ?1", [h.0])
+            .unwrap();
+        carry(&mut mac, &mut phone);
+        let home = phone
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.email == "teo@posta.it")
+            .unwrap()
+            .id;
+        assert_eq!(phone.aliases(home).unwrap(), ["casa@posta.it"]);
     }
 
     #[test]

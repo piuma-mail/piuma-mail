@@ -34,6 +34,7 @@ fn dev(name: &str) -> Dev {
                 last_seen: 0,
                 public: space::public_key(&secret),
                 sign: space::sign_public(&secret),
+                schema: piuma_core::space_merge::SCHEMA,
             },
             secret,
         },

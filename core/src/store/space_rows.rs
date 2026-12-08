@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{from_json, refile_inbox, to_json, Result, Store, StoreError};
 use crate::space_merge::{self, Key, Local, Row, Tables, SECRETS, SYNCED};
-use crate::AccountId;
+use crate::{AccountId, AccountKind};
 
 /// Where the space's bookkeeping is kept, in `space_state`.
 const STATE: &str = "local";
@@ -714,6 +714,19 @@ impl Store {
                     || !local.here.contains(&key)
                     || local.catchup.contains(&key);
                 if !wanted {
+                    continue;
+                }
+                // An account of a kind a newer build added: not taken, and
+                // not marked here, so it stays in the space as it is and is
+                // looked at again each round (an update takes it). Its
+                // password and rows wait, as for a missing account.
+                if spec.table == "account"
+                    && row
+                        .v
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| !AccountKind::is_known(k))
+                {
                     continue;
                 }
                 if spec.table == "account" {
