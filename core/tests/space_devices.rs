@@ -2109,3 +2109,89 @@ async fn a_back_dated_unlink_before_the_unlinkers_later_entries_stops_nobody_for
     assert!(space_sync::state(&x.store).unwrap().conflict.is_empty());
     assert_eq!(readers(&t), ids(&[&a, &b, &x]));
 }
+
+#[tokio::test]
+async fn an_account_of_an_unknown_kind_and_its_password_are_carried_as_they_are() {
+    const POP: &str = "teo@pop.example";
+    let (a, b) = (dev("New"), dev("Old"));
+    a.add(HOME);
+    b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+    // A newer build added a POP3 account, with its password.
+    let mut s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    let home = space_merge::account_id(HOME);
+    let pop = space_merge::account_id(POP);
+    let mut row = s.content.tables["account"][&home].clone();
+    row.v.insert("email".into(), POP.into());
+    row.v.insert("kind".into(), "pop3".into());
+    row.s.t = space_merge::now_ms();
+    s.content
+        .tables
+        .get_mut("account")
+        .unwrap()
+        .insert(pop.clone(), row.clone());
+    let mut password = s.content.tables[space_merge::SECRETS][&home].clone();
+    password.v.insert("value".into(), "pw-pop".into());
+    password.s = row.s.clone();
+    s.content
+        .tables
+        .get_mut(space_merge::SECRETS)
+        .unwrap()
+        .insert(pop.clone(), password.clone());
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+
+    // The older build changes something else and writes.
+    tick().await;
+    b.set("notify.mode", "people");
+    b.note();
+    assert!(b.round(&mut t).await.pushed);
+    assert!(b.id(POP).is_none());
+    let s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    assert_eq!(s.content.tables["account"][&pop], row);
+    assert_eq!(s.content.tables[space_merge::SECRETS][&pop], password);
+    // Settled: nothing more to write.
+    assert!(!b.round(&mut t).await.pushed);
+}
+
+#[tokio::test]
+async fn copies_of_one_generation_keep_the_newest_schema() {
+    let (a, b, c) = (dev("Mac"), dev("Pixel"), dev("Old"));
+    for d in [&a, &b, &c] {
+        d.add(HOME);
+    }
+    let (mut t, _) = space(&[&a, &b, &c]).await;
+    let s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    // Two copies of the same generation: the one a newer build wrote is
+    // not the one on top (the higher signer wins the tie).
+    let (newer, other) = if a.me.device.id < b.me.device.id {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let mut ahead = s.clone();
+    ahead.content.schema = SCHEMA + 1;
+    ahead.content.generation += 1;
+    let mut same = s;
+    same.content.generation += 1;
+    let ids: Vec<String> = spaces(&t).into_iter().map(|(id, _)| id).collect();
+    t.put(&Note::Space(
+        ahead.seal(&newer.me.device.id, &newer.me.secret),
+    ))
+    .await
+    .unwrap();
+    t.put(&Note::Space(
+        same.seal(&other.me.device.id, &other.me.secret),
+    ))
+    .await
+    .unwrap();
+    t.remove(&ids).await.unwrap();
+
+    // The older build reads, and writes nothing.
+    c.set("notify.mode", "people");
+    c.note();
+    let before = t.snapshot().len();
+    let r = c.round(&mut t).await;
+    assert!(r.outdated && !r.pushed);
+    assert_eq!(t.snapshot().len(), before);
+}

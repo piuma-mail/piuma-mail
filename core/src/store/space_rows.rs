@@ -64,6 +64,55 @@ pub struct Applied {
 /// The local rowid of each synced row here, by "table/gid".
 pub(crate) type Index = HashMap<String, i64>;
 
+/// An account row of a kind this build can't read (a newer build's, as
+/// "pop3"; design/proposals/pop3-accounts.md § 5): it stays in the space
+/// as it is. A kind that isn't a string is one too.
+fn unknown_kind(row: &Row) -> bool {
+    !row.v
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(AccountKind::is_known)
+}
+
+/// The global ids of the live accounts in `tables` this build can't read.
+fn unreadable(tables: &Tables) -> BTreeSet<String> {
+    tables
+        .get("account")
+        .into_iter()
+        .flatten()
+        .filter(|(_, r)| !r.del && unknown_kind(r))
+        .map(|(g, _)| g.clone())
+        .collect()
+}
+
+/// Whether `row` of `table`, as the space has it, waits for a row it points
+/// at: live in `doc` but not in this device's tables (`here`), as an
+/// account of a kind this build can't read and what points at it. The
+/// version here is then behind the space's, not edited.
+fn waits(doc: &Tables, here: &BTreeSet<String>, table: &str, row: &Row) -> bool {
+    let missing = |target: &str, g: &str| {
+        !here.contains(&Local::key(target, g))
+            && doc
+                .get(target)
+                .and_then(|t| t.get(g))
+                .is_some_and(|r| !r.del)
+    };
+    if table == "setting" {
+        let key = row.v.get("key").and_then(Value::as_str).unwrap_or_default();
+        return space_merge::setting_in(key, |g| (!missing("account", g)).then_some(0)).is_none()
+            && space_merge::setting_in(key, |_| Some(0)).is_some();
+    }
+    let Some(spec) = SYNCED.iter().find(|s| s.table == table) else {
+        return false;
+    };
+    spec.refs.iter().any(|(col, target)| {
+        row.v
+            .get(*col)
+            .and_then(Value::as_str)
+            .is_some_and(|g| missing(target, g))
+    })
+}
+
 fn columns(conn: &rusqlite::Connection, table: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare("SELECT name FROM pragma_table_info(?1)")?;
     let names = stmt
@@ -311,6 +360,11 @@ impl Store {
     ) -> Result<bool> {
         let adopt = remote.filter(|_| !local.started);
         let (rows, _) = self.space_rows(secrets, !local.started)?;
+        // Accounts the space has as a kind this build can't read: an account
+        // here with the same address (another kind before a newer build
+        // changed it) is neither written over them nor removed from the
+        // space when it goes here; it is as if not here.
+        let unreadable = unreadable(&local.doc);
         // Accounts whose removal waits (for the person, or to be carried
         // out), with their password and rows: neither stamped nor removed.
         let held: BTreeSet<String> = local
@@ -351,6 +405,15 @@ impl Store {
             for (gid, row) in table_rows {
                 let key = Local::key(table, gid);
                 present.insert(key.clone());
+                if (table == "account" || table == SECRETS) && unreadable.contains(gid) {
+                    local.here.remove(&key);
+                    if table == "account" {
+                        local.removing.remove(gid);
+                        local.confirmed.remove(gid);
+                        local.held.remove(gid);
+                    }
+                    continue;
+                }
                 if held.contains(&key) {
                     continue;
                 }
@@ -413,6 +476,12 @@ impl Store {
                             .or_default()
                             .insert(gid.clone(), Row::tombstone(p.s));
                         local.here.insert(key);
+                    }
+                    // The space's version waits for a row it points at:
+                    // the one here is behind it, not edited, and is taken
+                    // again once it can be.
+                    Some(p) if !p.del && waits(&local.doc, &local.here, table, &p) => {
+                        local.here.remove(&key);
                     }
                     Some(mut p) if !p.del => {
                         if local.here.contains(&key)
@@ -493,6 +562,34 @@ impl Store {
                 }
             }
         }
+        // Away since before the horizon: rows not looked at above (waiting,
+        // as those of an account of a kind this build can't read) that the
+        // space no longer has were removed elsewhere too. Passwords go with their
+        // account, when the merged rows are compacted.
+        if let (Some(h), Some(r)) = (stale_before, remote) {
+            let last_merge = local.last_merge;
+            for (table, rows) in local.doc.iter_mut() {
+                if table == SECRETS {
+                    continue;
+                }
+                for (gid, p) in rows.iter_mut() {
+                    let key = Local::key(table, gid);
+                    // An account the space has as a kind this build can't
+                    // read is not looked at above, even with one here.
+                    let skipped =
+                        !present.contains(&key) || (table == "account" && unreadable.contains(gid));
+                    if !p.del
+                        && skipped
+                        && !held.contains(&key)
+                        && p.s.t < h
+                        && p.s.t <= last_merge
+                        && r.get(table).and_then(|t| t.get(gid)).is_none()
+                    {
+                        *p = Row::tombstone(p.s.clone());
+                    }
+                }
+            }
+        }
         // Rows that were here and are gone: removed on this device.
         let gone: Vec<String> = local
             .here
@@ -512,6 +609,9 @@ impl Store {
                 local.removing.remove(gid);
                 local.confirmed.remove(gid);
                 local.held.remove(gid);
+                if unreadable.contains(gid) {
+                    continue;
+                }
             }
             for rows in local.held.values_mut() {
                 rows.remove(&key);
@@ -594,6 +694,12 @@ impl Store {
         digest: &dyn Fn(&str, &str) -> String,
     ) -> Result<Applied> {
         let (_, mut index) = self.space_rows(&[], false)?;
+        // An account here the space now has as a kind this build can't read
+        // (the same address, changed on a newer build): as if not here, so
+        // its password and what points at it wait (see [Store::space_scan]).
+        for gid in unreadable(merged) {
+            index.remove(&Local::key("account", &gid));
+        }
         let mut out = Applied::default();
         let tx = self.conn.transaction()?;
         let mut settings = false;
@@ -716,24 +822,18 @@ impl Store {
                 if !wanted {
                     continue;
                 }
-                // An account of a kind a newer build added: not taken, and
-                // not marked here, so it stays in the space as it is and is
-                // looked at again each round (an update takes it). Its
-                // password and rows wait, as for a missing account.
-                if spec.table == "account"
-                    && row
-                        .v
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .is_some_and(|k| !AccountKind::is_known(k))
-                {
-                    continue;
-                }
                 if spec.table == "account" {
                     // Written again since its removal: it stays.
                     local.removing.remove(gid);
                     local.confirmed.remove(gid);
                     local.held.remove(gid);
+                    // Of a kind a newer build added: not taken, and not
+                    // marked here, so it stays in the space as it is and is
+                    // looked at again each round (an update takes it). Its
+                    // password and rows wait, as for a missing account.
+                    if unknown_kind(row) {
+                        continue;
+                    }
                 }
                 let mut values: Vec<(String, rusqlite::types::Value)> = Vec::new();
                 let mut ok = true;
@@ -747,9 +847,18 @@ impl Store {
                             None => values.push((c.clone(), rusqlite::types::Value::Null)),
                             Some(g) => match index.get(&Local::key(target, g)) {
                                 Some(&id) => values.push((c.clone(), id.into())),
-                                // Gone, or not here yet: an optional link
-                                // is left empty, a required one waits.
-                                None if !required.contains(c) => {
+                                // Gone: an optional link is left empty.
+                                // Not here yet (live in the space, as an
+                                // account of a kind this build can't read),
+                                // a required link, or a rule's account
+                                // (empty would be every account): it waits.
+                                None if !required.contains(c)
+                                    && !(spec.table == "rule" && c == "account")
+                                    && !merged
+                                        .get(*target)
+                                        .and_then(|t| t.get(g))
+                                        .is_some_and(|r| !r.del) =>
+                                {
                                     values.push((c.clone(), rusqlite::types::Value::Null))
                                 }
                                 None => {
@@ -776,7 +885,12 @@ impl Store {
                     }
                     values.push((c.clone(), from_json(v)));
                 }
-                if !ok || values.is_empty() {
+                if !ok {
+                    // Taken again at a later round, not left behind.
+                    local.here.remove(&key);
+                    continue;
+                }
+                if values.is_empty() {
                     continue;
                 }
                 let names: Vec<&str> = values.iter().map(|(c, _)| c.as_str()).collect();

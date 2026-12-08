@@ -536,6 +536,9 @@ fn open_copies(
     for &i in &verdict.accepted {
         let other = copies[i].1.expect("taken");
         space.content.horizon = space.content.horizon.max(other.content.horizon);
+        // Rows of a newer schema merged in keep the space at it, whichever
+        // copy is on top: an older build reads, and doesn't write them.
+        space.content.schema = space.content.schema.max(other.content.schema);
         if Some(i) == top {
             continue;
         }
