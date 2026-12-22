@@ -155,7 +155,6 @@ This describes implementations in this repository, not a tested-provider list. M
 | Certified mail (PEC) | Provider presets and receipt handling | Implementation exists; no claim of comprehensive provider validation |
 | Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows, Android, Linux (AppImage) and macOS (not yet signed with a Developer ID); iOS is build-from-source, and iPhone/iPad readiness is not claimed |
 | Updates | The Windows app updates itself from GitHub prereleases | Android updates come from a new APK (by hand or through Obtainium) |
-| Wear OS | A small watch app ([`wear/`](wear/)) that shows the inbox sent by the phone app | No watch build is published |
 | Microsoft 365 / Proton | Dedicated Graph and Bridge flows deferred | Not advertised as available integrations |
 | Optional companion | A future direction for instant iPhone notifications and reliable sending while the app is closed | Not an available service or a current dependency |
 
@@ -203,7 +202,6 @@ Start with a small, concrete improvement: a reproducible bug, a clearer setup gu
 | [`core/`](core/) | Rust mail engine, synchronization, SQLite storage and search |
 | [`app/`](app/) | Flutter interface and engine bridge |
 | [`design/`](design/) | `tokens.json`, the single source for colors, fonts, shapes and motion |
-| [`wear/`](wear/) | Wear OS watch app, fed by the phone app |
 | [`relay/`](relay/) | Optional in-app report delivery, separate from mailbox traffic |
 | [`tools/`](tools/) | Development and asset generation scripts |
 | [`docs/`](docs/) | Presentation assets and where they come from ([notes](docs/images/README.md)) |

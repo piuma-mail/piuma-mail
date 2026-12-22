@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Known vulnerabilities in the Dart packages the app and the watch ship.
+"""Known vulnerabilities in the Dart packages the app ships.
 
 Reads pubspec.lock files and asks OSV (https://osv.dev, which carries the
 GitHub advisories for the Pub ecosystem) about every hosted package at its
 locked version. Fails, listing them, when any has an advisory not in
 IGNORED. Dev dependencies are checked too: they run on every build.
 
-    python3 tools/pub_advisories.py app/pubspec.lock wear/pubspec.lock
+    python3 tools/pub_advisories.py app/pubspec.lock
 """
 
 import json
@@ -59,4 +59,4 @@ def main(paths):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or ["app/pubspec.lock", "wear/pubspec.lock"])
+    main(sys.argv[1:] or ["app/pubspec.lock"])

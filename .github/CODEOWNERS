@@ -9,11 +9,9 @@
 /deny.toml                  @TeoVader
 /Cargo.lock                 @TeoVader
 /app/pubspec.lock           @TeoVader
-/wear/pubspec.lock          @TeoVader
 /relay/package-lock.json    @TeoVader
 /third_party/               @TeoVader
 /app/android/app/build.gradle.kts   @TeoVader
-/wear/android/app/build.gradle.kts  @TeoVader
 /app/rust/src/api/updates.rs        @TeoVader
 /SECURITY.md                @TeoVader
 /docs/threat-model.md       @TeoVader

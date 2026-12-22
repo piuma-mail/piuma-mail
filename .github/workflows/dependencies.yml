@@ -77,7 +77,7 @@ jobs:
       - name: Up to date
         run: python3 tools/gen_rust_licenses.py --check
 
-  # The app's and the watch's Dart packages, against OSV (GitHub's
+  # The app's Dart packages, against OSV (GitHub's
   # advisories for pub). Dependabot alerts cover them too, but don't stop
   # a pull request.
   dart:
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 tools/pub_advisories.py app/pubspec.lock wear/pubspec.lock
+      - run: python3 tools/pub_advisories.py app/pubspec.lock
 
   relay:
     name: Relay npm audit

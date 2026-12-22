@@ -28,7 +28,7 @@ copied off a machine, or used for something we did not sign.
      new key; if the old one is still in our hands, ship a release signed with **key rotation**
      (`apksigner rotate` and a v3.1 signing lineage, Android 13+) so installs move to the new key;
      older Android versions need an uninstall and a fresh install (mail stays on the servers; local
-     drafts and settings go). The Wear OS app moves with the phone app.
+     drafts and settings go).
 4. **Replace the secrets** (`WINDOWS_SIGN_*` or Azure, `APPLE_*`, `PIUMA_KEYSTORE_*`), update
    `PIUMA_ANDROID_CERT_SHA256`, store the new key's offline backup (see CONTRIBUTING.md).
 5. **Tell users**: a GitHub security advisory and a pinned issue: what was affected, from when, how to

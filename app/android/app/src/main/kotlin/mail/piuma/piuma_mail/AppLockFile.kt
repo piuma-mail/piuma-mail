@@ -8,9 +8,8 @@ import java.nio.file.Files
 /**
  * The app lock as the app left it (`app/lib/lock/`): `app-lock.json` next
  * to the database, there only while the lock is on. Not secret: the PIN's
- * hash is in the Keystore with the passwords. The background service and
- * the watch link read it so that, while the lock is on, notices say only
- * "New message" and the watch gets no mail.
+ * hash is in the Keystore with the passwords. The background service
+ * reads it so that, while the lock is on, notices say only "New message".
  */
 object AppLockFile {
     private fun file(context: Context) = File(context.filesDir, "app-lock.json")

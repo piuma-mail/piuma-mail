@@ -8186,7 +8186,7 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get lockSettingNote =>
-      'Solange die Sperre an ist, zeigen Mitteilungen und eine gekoppelte Uhr nie Ihre Mails, auch wenn Piuma entsperrt ist: Mitteilungen zeigen nur „Neue Nachrichten“, ohne Absender, Betreff oder Tasten, und die Uhr zeigt keine Mails. Auch in den zuletzt verwendeten Apps ist Piuma verborgen. Die Sperre hält andere aus der App fern; sie verschlüsselt die Mails auf diesem Gerät nicht.';
+      'Solange die Sperre an ist, zeigen Mitteilungen nie Ihre Mails, auch wenn Piuma entsperrt ist: Sie zeigen nur „Neue Nachrichten“, ohne Absender, Betreff oder Tasten. Auch in den zuletzt verwendeten Apps ist Piuma verborgen. Die Sperre hält andere aus der App fern; sie verschlüsselt die Mails auf diesem Gerät nicht.';
 
   @override
   String get noticeLocked => 'Neue Nachrichten';

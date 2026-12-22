@@ -8171,7 +8171,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get lockSettingNote =>
-      'Con el bloqueo activado, las notificaciones y un reloj vinculado nunca muestran tu correo, ni siquiera con Piuma desbloqueado: las notificaciones dicen solo «Mensajes nuevos», sin remitente, asunto ni botones, y el reloj no muestra correo. Piuma también se oculta en las apps recientes. El bloqueo deja a los demás fuera de la app; no cifra el correo guardado en este dispositivo.';
+      'Con el bloqueo activado, las notificaciones nunca muestran tu correo, ni siquiera con Piuma desbloqueado: dicen solo «Mensajes nuevos», sin remitente, asunto ni botones. Piuma también se oculta en las apps recientes. El bloqueo deja a los demás fuera de la app; no cifra el correo guardado en este dispositivo.';
 
   @override
   String get noticeLocked => 'Mensajes nuevos';

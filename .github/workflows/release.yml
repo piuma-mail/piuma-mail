@@ -2,7 +2,7 @@ name: Release
 
 # Manual release of one commit of main: v0.1.0-beta.N, a GitHub prerelease
 # with the Windows installer and update packages (Velopack; installed apps
-# update from them, x64 and ARM64), the Android phone and Wear OS APKs
+# update from them, x64 and ARM64), the Android APK
 # (Obtainium or a manual install), a Linux AppImage and a macOS app:
 # signed and notarised once Apple credentials exist, until then an
 # unsigned (ad-hoc signed) one users open by hand. "canary" makes an
@@ -426,7 +426,7 @@ jobs:
             echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
             echo "Reports go to $RELAY"
           fi
-      - name: Phone APK
+      - name: APK
         working-directory: app
         env:
           BUILD: ${{ needs.gate.outputs.build }}
@@ -442,16 +442,6 @@ jobs:
             build/app/outputs/flutter-apk/app-release.apk libpiuma_bridge.so
           mkdir -p "$RUNNER_TEMP/apk"
           cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/apk/PiumaMail-android-arm64.apk"
-      # The watch talks only to a phone app signed with the same key: it
-      # ships in the same release. Watches may be 32-bit: every ABI.
-      - name: Wear OS APK
-        working-directory: wear
-        env:
-          BUILD: ${{ needs.gate.outputs.build }}
-        run: |
-          flutter build apk --release --build-name 0.1.0 --build-number "$BUILD"
-          sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk
-          cp build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/apk/PiumaMail-wear.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-unsigned
@@ -466,7 +456,7 @@ jobs:
     environment: signing
     runs-on: ubuntu-latest
     permissions: {}
-    # The SHA-256 of the signed APKs; empty when there is no key.
+    # The SHA-256 of the signed APK; empty when there is no key.
     outputs:
       sums: ${{ steps.sign.outputs.sums }}
     steps:
@@ -488,47 +478,40 @@ jobs:
             case ",$REQUIRE," in
               *,android,*) echo "::error::PIUMA_REQUIRE_SIGNED includes android, but PIUMA_KEYSTORE_B64 / PIUMA_KEYSTORE_PASSWORD are not set."; exit 1 ;;
             esac
-            echo "::warning::No Android key: this release has no APKs. See CONTRIBUTING.md."
+            echo "::warning::No Android key: this release has no APK. See CONTRIBUTING.md."
             exit 0
           fi
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           ks="$RUNNER_TEMP/release.keystore"
           trap 'rm -f "$ks"' EXIT
           printf '%s' "$PIUMA_KEYSTORE_B64" | base64 -d > "$ks"
-          # Only the phone and watch APKs, by name: attest refuses any other.
-          for apk in unsigned/PiumaMail-android-arm64.apk unsigned/PiumaMail-wear.apk; do
-            [ -f "$apk" ] || { echo "::error::$apk is missing from the build."; exit 1; }
-            out="signed/$(basename "$apk")"
-            "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$ALIAS" \
-              --ks-pass env:PIUMA_KEYSTORE_PASSWORD --key-pass env:PIUMA_KEYSTORE_PASSWORD \
-              --out "$out" "$apk"
-            rm -f "$out.idsig"
-            "$tools/apksigner" verify --print-certs "$out" | tee "$RUNNER_TEMP/certs.txt"
-            # One line per signer: "Signer #1 certificate SHA-256 digest: …"
-            # from older build-tools, "V3.0 Signer: certificate SHA-256
-            # digest: …" (one per scheme) from build-tools 37.
-            sha=$(sed -n -E 's/^(Signer #[0-9]+|V[0-9.]+ Signer( #[0-9]+)?:) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\3/p' "$RUNNER_TEMP/certs.txt" | tr 'A-F' 'a-f' | sort -u)
-            if [ -z "$sha" ]; then
-              echo "::error::No signer certificate SHA-256 digest found in apksigner's output for $(basename "$out") (see above): has its format changed?"
-              exit 1
-            fi
-            if [ "$(printf '%s\n' "$sha" | wc -l)" != 1 ]; then
-              echo "::error::$(basename "$out") has more than one signer certificate: $(echo $sha)."
-              exit 1
-            fi
-            echo "$(basename "$out"): $sha"
-            echo "$sha" >> "$RUNNER_TEMP/shas.txt"
-            if [ -n "$EXPECTED" ] && [ "$sha" != "$(echo "$EXPECTED" | tr -d ': ' | tr 'A-F' 'a-f')" ]; then
-              echo "::error::$(basename "$out") is signed by $sha, not PIUMA_ANDROID_CERT_SHA256."
-              exit 1
-            fi
-          done
-          # Phone and watch must share the key, or they never pair.
-          if [ "$(sort -u "$RUNNER_TEMP/shas.txt" | wc -l)" != 1 ]; then
-            echo "::error::The phone and watch APKs are signed with different keys."
+          # Only this APK, by name: attest refuses any other.
+          apk=unsigned/PiumaMail-android-arm64.apk
+          [ -f "$apk" ] || { echo "::error::$apk is missing from the build."; exit 1; }
+          out="signed/$(basename "$apk")"
+          "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$ALIAS" \
+            --ks-pass env:PIUMA_KEYSTORE_PASSWORD --key-pass env:PIUMA_KEYSTORE_PASSWORD \
+            --out "$out" "$apk"
+          rm -f "$out.idsig"
+          "$tools/apksigner" verify --print-certs "$out" | tee "$RUNNER_TEMP/certs.txt"
+          # One line per signer: "Signer #1 certificate SHA-256 digest: …"
+          # from older build-tools, "V3.0 Signer: certificate SHA-256
+          # digest: …" (one per scheme) from build-tools 37.
+          sha=$(sed -n -E 's/^(Signer #[0-9]+|V[0-9.]+ Signer( #[0-9]+)?:) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\3/p' "$RUNNER_TEMP/certs.txt" | tr 'A-F' 'a-f' | sort -u)
+          if [ -z "$sha" ]; then
+            echo "::error::No signer certificate SHA-256 digest found in apksigner's output for $(basename "$out") (see above): has its format changed?"
             exit 1
           fi
-          { echo "sums<<SUMS_EOF"; (cd signed && sha256sum -- PiumaMail-android-arm64.apk PiumaMail-wear.apk); echo "SUMS_EOF"; } >> "$GITHUB_OUTPUT"
+          if [ "$(printf '%s\n' "$sha" | wc -l)" != 1 ]; then
+            echo "::error::$(basename "$out") has more than one signer certificate: $(echo $sha)."
+            exit 1
+          fi
+          echo "$(basename "$out"): $sha"
+          if [ -n "$EXPECTED" ] && [ "$sha" != "$(echo "$EXPECTED" | tr -d ': ' | tr 'A-F' 'a-f')" ]; then
+            echo "::error::$(basename "$out") is signed by $sha, not PIUMA_ANDROID_CERT_SHA256."
+            exit 1
+          fi
+          { echo "sums<<SUMS_EOF"; (cd signed && sha256sum -- PiumaMail-android-arm64.apk); echo "SUMS_EOF"; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-android
@@ -895,7 +878,7 @@ jobs:
           check windows-x64 "$WIN_X64" "$(win_names "win$suffix")"
           check windows-arm64 "$WIN_ARM64" "$(win_names "win-arm64$suffix")"
           check linux "$LINUX" 'PiumaMail-linux-x86_64\.AppImage'
-          [ -z "$ANDROID" ] || check android "$ANDROID" 'PiumaMail-android-arm64\.apk|PiumaMail-wear\.apk'
+          [ -z "$ANDROID" ] || check android "$ANDROID" 'PiumaMail-android-arm64\.apk'
           # Exactly one macOS app: Developer ID-signed when the gate asked
           # for it, ad-hoc signed otherwise.
           if [ "$APPLE" = true ]; then
@@ -1088,8 +1071,7 @@ jobs:
             need '^PiumaMail-win-arm64-Setup\.exe$' "Windows ARM64 installer"
           fi
           if [ "$ANDROID" = true ]; then
-            need '^PiumaMail-android-arm64\.apk$' "phone APK"
-            need '^PiumaMail-wear\.apk$' "Wear OS APK"
+            need '^PiumaMail-android-arm64\.apk$' "Android APK"
           fi
           # Exactly one macOS app, the one the gate chose.
           signed='^PiumaMail-macos-universal\.zip$'; unsigned='^PiumaMail-macos-universal-unsigned\.zip$'
