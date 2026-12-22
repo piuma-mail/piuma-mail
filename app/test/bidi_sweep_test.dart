@@ -74,7 +74,7 @@ SystemNotice(id: 1, title: safeBidi(n.sender), subject: safeBidi(n.subject), pre
 
 /// Field names whose values come from outside.
 final _untrusted = RegExp(
-  r'(?<!widget|RuleAction)\.(subject|sender|fromEmail|fromName|preview|snippet|fileName|folderName|label)\b',
+  r'(?<!widget)\.(subject|sender|fromEmail|fromName|preview|snippet|fileName|folderName|label)\b',
 );
 
 /// Wrappers that clean it; `initials` keeps only letters and digits.

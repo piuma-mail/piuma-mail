@@ -1381,7 +1381,8 @@ class AppLocalizationsFr extends AppLocalizations {
   String get organizingTitle => 'Organisation';
 
   @override
-  String get organizingSubtitle => 'Espaces, règles, dossiers et libellés.';
+  String get organizingSubtitle =>
+      'Espaces, newsletters, dossiers et libellés.';
 
   @override
   String signaturesCount(int count) {
@@ -2238,158 +2239,13 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String get rulesTitle => 'Règles et dossiers';
-
-  @override
-  String get rulesSubtitle =>
-      'Trie votre courrier comme vous le feriez. Chaque règle se lit comme une phrase.';
-
-  @override
-  String get rulesWhere =>
-      'Les règles s’exécutent sur cet appareil, sur les nouveaux e-mails de la boîte de réception';
-
-  @override
-  String get rulesHeading => 'Règles';
-
-  @override
-  String get rulesNew => 'Nouvelle règle';
-
-  @override
-  String get rulesEdit => 'Modifier la règle';
-
-  @override
-  String get rulesNone =>
-      'Pas encore de règles à vous. Une règle trie les nouveaux e-mails dès leur arrivée, comme vous le feriez.';
-
-  @override
-  String get ruleWhen => 'Quand';
-
-  @override
-  String get ruleThen => 'alors';
-
-  @override
-  String get ruleFieldSender => 'l’expéditeur';
-
-  @override
-  String get ruleFieldSubject => 'l’objet';
-
-  @override
-  String get ruleFieldRecipient => 'le destinataire';
-
-  @override
-  String get ruleOpContains => 'contient';
-
-  @override
-  String get ruleOpIs => 'est';
-
-  @override
-  String get ruleOpStarts => 'commence par';
-
-  @override
-  String get ruleOpNotContains => 'ne contient pas';
-
-  @override
-  String get ruleDoMove => 'déplacer vers';
-
-  @override
-  String get ruleDoArchive => 'archiver';
-
-  @override
-  String get ruleDoRead => 'marquer comme lu';
-
-  @override
-  String get ruleText => 'Texte à chercher';
-
-  @override
-  String get ruleTextHint => 'texte';
-
-  @override
-  String get ruleTrayField => 'Champ';
-
-  @override
-  String get ruleTrayOp => 'Condition';
-
-  @override
-  String get ruleTrayAction => 'Action';
-
-  @override
-  String get ruleTrayFolder => 'Dossier';
-
-  @override
-  String get rulePickFolder => 'un dossier';
-
-  @override
-  String get ruleNoFolders => 'Vos comptes n’ont pas encore de dossiers à eux.';
-
-  @override
-  String get ruleApplyToo => 'Appliquer aussi à ceux-ci';
-
-  @override
-  String get ruleSave => 'Enregistrer la règle';
-
-  @override
-  String get ruleDelete => 'Supprimer la règle';
-
-  @override
-  String get rulePaused => 'En pause';
-
-  @override
-  String get ruleFresh => 'Active dès maintenant';
+  String get newslettersDoArchive => 'archiver';
 
   @override
   String get foldersHeading => 'Dossiers';
 
   @override
   String get foldersNone => 'Aucun dossier à lui';
-
-  @override
-  String ruleApplies(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'S’applique à $count e-mails existants',
-      one: 'S’applique à $count e-mail existant',
-      zero: 'Aucun e-mail existant ne correspond',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String ruleSorted(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count e-mails triés',
-      one: '1 e-mail trié',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String ruleLastToday(String time) {
-    return 'dernier aujourd’hui $time';
-  }
-
-  @override
-  String ruleLastOn(String date) {
-    return 'dernier le $date';
-  }
-
-  @override
-  String ruleSwitch(String rule) {
-    return 'Règle active : $rule';
-  }
-
-  @override
-  String rulesCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count',
-      zero: 'Aucune',
-    );
-    return '$_temp0';
-  }
 
   @override
   String get inviteLabel => 'Invitation';
@@ -3653,9 +3509,6 @@ class AppLocalizationsFr extends AppLocalizations {
   String get verifiedSenderLabel => 'Expéditeur vérifié';
 
   @override
-  String get ruleFieldBody => 'le corps';
-
-  @override
   String get newFolder => 'Nouveau dossier';
 
   @override
@@ -4392,11 +4245,11 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String get ruleNewsletters =>
+  String get newslettersReadWeek =>
       'Quand une newsletter a été lue il y a plus de 7 jours';
 
   @override
-  String get ruleBuiltIn => 'Intégrée · tous les comptes';
+  String get newslettersBuiltIn => 'Intégrée · tous les comptes';
 
   @override
   String get syncTurnOff => 'Désactiver la synchronisation sur cet appareil';
@@ -4459,22 +4312,6 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get shortcutPalette => 'Palette de commandes';
-
-  @override
-  String ruleSuggest(String name, String folder) {
-    return 'Vous déplacez souvent les e-mails de $name vers $folder. Créer une règle ?';
-  }
-
-  @override
-  String ruleSuggestMeta(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Suggéré sur l’appareil · $count déplacements le mois dernier',
-      one: 'Suggéré sur l’appareil · 1 déplacement le mois dernier',
-    );
-    return '$_temp0';
-  }
 
   @override
   String get actionForward => 'Transférer';
@@ -4656,9 +4493,6 @@ class AppLocalizationsFr extends AppLocalizations {
   String get senderCopyAddress => 'Copier l’adresse';
 
   @override
-  String get senderRules => 'Règles et dossiers';
-
-  @override
   String get senderContent => 'Contenu de l’expéditeur';
 
   @override
@@ -4673,16 +4507,16 @@ class AppLocalizationsFr extends AppLocalizations {
   String get folderMoveDown => 'Descendre';
 
   @override
-  String get ruleUnopenedNewsletters => 'Newsletters';
+  String get newslettersUnopened => 'Newsletters';
 
   @override
-  String get ruleUnopenedFor => ' non ouvertes depuis ';
+  String get newslettersUnopenedFor => ' non ouvertes depuis ';
 
   @override
-  String get ruleUnopenedDays => '30 jours';
+  String get newslettersUnopenedDays => '30 jours';
 
   @override
-  String ruleNightly(int count) {
+  String newslettersNightly(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
@@ -4691,15 +4525,6 @@ class AppLocalizationsFr extends AppLocalizations {
       zero: 'tous les comptes',
     );
     return 'Chaque nuit · $_temp0';
-  }
-
-  @override
-  String get rulesWhereSynced =>
-      'Les règles s’exécutent sur cet appareil et se synchronisent sur tous vos appareils';
-
-  @override
-  String rulesWhereSyncedAt(String ago) {
-    return 'Les règles s’exécutent sur cet appareil et se synchronisent sur tous vos appareils · mis à jour $ago';
   }
 
   @override
@@ -4857,19 +4682,6 @@ class AppLocalizationsFr extends AppLocalizations {
   String get labelMenu => 'Libellé…';
 
   @override
-  String get ruleDoLabel => 'ajouter le libellé';
-
-  @override
-  String get ruleTrayLabel => 'Libellé';
-
-  @override
-  String get rulePickLabel => 'un libellé';
-
-  @override
-  String get ruleNoLabels =>
-      'Aucun libellé pour l’instant : créez-en un avec + Libellé sous Dossiers et libellés.';
-
-  @override
   String get foldersAndLabelsHeading => 'Dossiers et libellés';
 
   @override
@@ -4882,7 +4694,7 @@ class AppLocalizationsFr extends AppLocalizations {
   String get labelsNone => 'Aucun libellé pour l’instant.';
 
   @override
-  String rulesFoldersCount(int count) {
+  String foldersCount(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
@@ -4893,7 +4705,7 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String rulesLabelsCount(int count) {
+  String labelsCount(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,

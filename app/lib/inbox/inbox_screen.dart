@@ -3716,8 +3716,6 @@ class _InboxScreenState extends State<InboxScreen> {
         _openSearch('from:${row.fromEmail}');
       case OpenFromSender(:final row):
         _openFound(row);
-      case RulesForSender():
-        _openSettings(section: SettingsSection.organizing);
       case null:
         break;
     }

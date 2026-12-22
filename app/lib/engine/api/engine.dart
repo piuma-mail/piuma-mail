@@ -8,9 +8,9 @@ import 'calendars.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `add_checked_account`, `address`, `after_sent`, `answer_info`, `backoff`, `blocking`, `body_block`, `body_marks`, `bulk_reader`, `certificate_error`, `changes_dropped`, `checked_list`, `combine_rows`, `core_draft`, `core_images`, `core_marks`, `deliver_outbox`, `deliver`, `delivery_of`, `draft_signature_key`, `emit`, `engine`, `erase_draft`, `file_risk`, `filter`, `first_name`, `follow`, `full_body`, `hold`, `holds_any`, `holds`, `image_data`, `in_conversation`, `inbox_row`, `invite_info`, `is_open`, `keep_account`, `keep_following`, `keep_outcome`, `kept_outcome`, `kick_maintenance`, `log_moves`, `new`, `new`, `new`, `notices_for`, `now_secs`, `of`, `outbox_sender`, `panics_when_held_here`, `person_info`, `pick_bulk`, `pins_of`, `put_away`, `queue_draft`, `queue_message`, `reader`, `remind_sent`, `rule_from`, `rule_info`, `save_waiting_drafts`, `secrets_changed`, `send_outbox_at`, `send_outbox`, `set_waiting`, `settle_waiting`, `signed_in`, `start_maintenance`, `stop_watching`, `store`, `supervise`, `switch`, `take_outgoing`, `take_restored`, `to_core`, `to_core`, `translator`, `undo_seen`, `wait_for_credentials`, `waiting_id`, `waiting_row`, `waits_on`, `watch_account`, `with_files`, `within`
+// These functions are ignored because they are not marked as `pub`: `add_checked_account`, `address`, `after_sent`, `answer_info`, `backoff`, `blocking`, `body_block`, `body_marks`, `bulk_reader`, `certificate_error`, `changes_dropped`, `checked_list`, `combine_rows`, `core_draft`, `core_images`, `core_marks`, `deliver_outbox`, `deliver`, `delivery_of`, `draft_signature_key`, `emit`, `engine`, `erase_draft`, `file_risk`, `filter`, `first_name`, `follow`, `full_body`, `hold`, `holds_any`, `holds`, `image_data`, `in_conversation`, `inbox_row`, `invite_info`, `is_open`, `keep_account`, `keep_following`, `keep_outcome`, `kept_outcome`, `kick_maintenance`, `new`, `new`, `new`, `notices_for`, `now_secs`, `of`, `outbox_sender`, `panics_when_held_here`, `person_info`, `pick_bulk`, `pins_of`, `put_away`, `queue_draft`, `queue_message`, `reader`, `remind_sent`, `save_waiting_drafts`, `secrets_changed`, `send_outbox_at`, `send_outbox`, `set_waiting`, `settle_waiting`, `signed_in`, `start_maintenance`, `stop_watching`, `store`, `supervise`, `switch`, `take_outgoing`, `take_restored`, `to_core`, `to_core`, `translator`, `undo_seen`, `wait_for_credentials`, `waiting_id`, `waiting_row`, `waits_on`, `watch_account`, `with_files`, `within`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AbortOnDrop`, `Engine`, `Followed`, `Queued`, `StoreGuard`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `deref_mut`, `deref`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `deref_mut`, `deref`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `row`, `row`, `row`
 
 /// Opens (or creates) the local database. Call once at startup, and wait
@@ -344,7 +344,7 @@ FeatureSettings featureSettings() =>
 Future<void> setFeatureSettings({required FeatureSettings settings}) =>
     RustLib.instance.api.crateApiEngineSetFeatureSettings(settings: settings);
 
-/// Settings › Rules & folders: read newsletters more than a week old leave
+/// Settings › Organizing: read newsletters more than a week old leave
 /// for Archive with the next sync. On unless turned off.
 Future<bool> archiveReadNewsletters() =>
     RustLib.instance.api.crateApiEngineArchiveReadNewsletters();
@@ -976,46 +976,6 @@ Future<Uint8List?> attachmentThumb({
   uid: uid,
   partId: partId,
 );
-
-/// Every rule, in the order they are tried: the first that matches wins.
-Future<List<RuleInfo>> rules() => RustLib.instance.api.crateApiEngineRules();
-
-/// Adds a rule (id 0) or changes one. It sorts new inbox mail from now
-/// on; returns its id.
-Future<PlatformInt64> saveRule({required RuleInfo rule}) =>
-    RustLib.instance.api.crateApiEngineSaveRule(rule: rule);
-
-Future<void> deleteRule({required PlatformInt64 id}) =>
-    RustLib.instance.api.crateApiEngineDeleteRule(id: id);
-
-Future<void> setRuleEnabled({
-  required PlatformInt64 id,
-  required bool enabled,
-}) =>
-    RustLib.instance.api.crateApiEngineSetRuleEnabled(id: id, enabled: enabled);
-
-/// The inbox mail already here that `rule` would sort, newest first, at
-/// most `limit`: for "Applies to N existing emails".
-Future<List<InboxRow>> rulePreview({
-  required RuleInfo rule,
-  required int limit,
-}) => RustLib.instance.api.crateApiEngineRulePreview(rule: rule, limit: limit);
-
-/// "Move to Vault" on mail already here: each keeps a card in the Vault
-/// once archived. Returns the ones that can be followed there (those
-/// with a Message-ID); archive only those.
-Future<List<MessageRef>> pinToVault({required List<MessageRef> messages}) =>
-    RustLib.instance.api.crateApiEnginePinToVault(messages: messages);
-
-/// The rule worth suggesting now, if any.
-Future<RuleSuggestion?> ruleSuggestion() =>
-    RustLib.instance.api.crateApiEngineRuleSuggestion();
-
-/// Not now: the same suggestion doesn't come back.
-Future<void> dismissRuleSuggestion({required RuleSuggestion suggestion}) =>
-    RustLib.instance.api.crateApiEngineDismissRuleSuggestion(
-      suggestion: suggestion,
-    );
 
 /// Answers the invite a message carries: the organizer gets the reply
 /// their calendar reads, with `subject` and `text` for people, and the
@@ -2831,135 +2791,6 @@ class RecipientSuggestion {
           label == other.label;
 }
 
-/// What a rule does with a match.
-enum RuleDo {
-  /// Into `target`, one of the account's own folders.
-  moveTo,
-  archive,
-  markRead,
-
-  /// Puts the label whose keyword is `target` on.
-  label,
-
-  /// "Move to Vault": into Archive, with its card always in the Vault.
-  vault,
-}
-
-/// What a rule looks at.
-enum RuleField { sender, subject, recipient, body }
-
-/// A rule, as the person wrote it: "When the sender contains @studio.it,
-/// move to Worksite".
-class RuleInfo {
-  /// 0 for a new rule.
-  final PlatformInt64 id;
-
-  /// The account whose mail it sorts; None for every account.
-  final PlatformInt64? accountId;
-  final RuleField field;
-  final RuleOp op;
-  final String value;
-  final RuleDo action;
-
-  /// The folder's server name, for a move; the label's keyword, for a
-  /// label; empty otherwise.
-  final String target;
-  final bool enabled;
-
-  /// When it last sorted something, in Unix seconds.
-  final PlatformInt64? lastRun;
-
-  /// How many emails it has sorted.
-  final int matched;
-
-  const RuleInfo({
-    required this.id,
-    this.accountId,
-    required this.field,
-    required this.op,
-    required this.value,
-    required this.action,
-    required this.target,
-    required this.enabled,
-    this.lastRun,
-    required this.matched,
-  });
-
-  @override
-  int get hashCode =>
-      id.hashCode ^
-      accountId.hashCode ^
-      field.hashCode ^
-      op.hashCode ^
-      value.hashCode ^
-      action.hashCode ^
-      target.hashCode ^
-      enabled.hashCode ^
-      lastRun.hashCode ^
-      matched.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is RuleInfo &&
-          runtimeType == other.runtimeType &&
-          id == other.id &&
-          accountId == other.accountId &&
-          field == other.field &&
-          op == other.op &&
-          value == other.value &&
-          action == other.action &&
-          target == other.target &&
-          enabled == other.enabled &&
-          lastRun == other.lastRun &&
-          matched == other.matched;
-}
-
-/// How a rule compares, ignoring case.
-enum RuleOp { contains, is_, startsWith, notContains }
-
-/// "You often move emails from Ferrovia Rapida to Travel. Create a rule?"
-class RuleSuggestion {
-  final PlatformInt64 accountId;
-
-  /// The sender's address, lowercase.
-  final String sender;
-  final String name;
-
-  /// The folder's server name.
-  final String target;
-
-  /// How many times in the last month.
-  final int moves;
-
-  const RuleSuggestion({
-    required this.accountId,
-    required this.sender,
-    required this.name,
-    required this.target,
-    required this.moves,
-  });
-
-  @override
-  int get hashCode =>
-      accountId.hashCode ^
-      sender.hashCode ^
-      name.hashCode ^
-      target.hashCode ^
-      moves.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is RuleSuggestion &&
-          runtimeType == other.runtimeType &&
-          accountId == other.accountId &&
-          sender == other.sender &&
-          name == other.name &&
-          target == other.target &&
-          moves == other.moves;
-}
-
 /// A message found by a search.
 class SearchHit {
   final InboxRow row;
@@ -3620,7 +3451,7 @@ class TrustedSenderInfo {
           since == other.since;
 }
 
-/// The nightly built-in rule of Settings › Rules & folders: newsletters
+/// Settings › Organizing, every night: newsletters
 /// left unopened for 30 days leave for Archive. Off unless turned on.
 class UnopenedNewsletters {
   final bool on_;

@@ -14,7 +14,7 @@ import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/notify/unread_badge.dart';
 import 'package:piuma_mail/settings/list_options.dart';
 import 'package:piuma_mail/settings/quota_card.dart';
-import 'package:piuma_mail/settings/rules_page.dart';
+import 'package:piuma_mail/settings/organizing_page.dart';
 
 final _now = DateTime(2026, 10, 15, 10, 30);
 

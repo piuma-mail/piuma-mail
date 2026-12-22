@@ -760,7 +760,7 @@ String labelColorName(AppLocalizations l, String color) => switch (color) {
 };
 
 /// A new label, or [label] renamed, recolored or deleted: a name and one
-/// of the five colors (`LabelsToApprove`, Rules & folders).
+/// of the five colors (`LabelsToApprove`, Organizing).
 Future<void> showLabelEditor(
   BuildContext context, {
   required MailSource source,

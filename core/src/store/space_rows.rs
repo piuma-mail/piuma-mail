@@ -505,7 +505,10 @@ impl Store {
             let Some((table, gid)) = key.split_once('/') else {
                 continue;
             };
-            if table == SECRETS {
+            // A table this version no longer syncs (rules) isn't looked at,
+            // so its rows aren't removed: they stay in the space as they
+            // are, for the devices that still use them.
+            if table == SECRETS || space_merge::spec(table).is_none() {
                 continue;
             }
             if table == "account" {
@@ -661,21 +664,6 @@ impl Store {
                         if local.removing.contains(&owner) {
                             continue;
                         }
-                    }
-                }
-                if spec.table == "label" {
-                    // As removing it here: its rules have nothing left to
-                    // put on (their removal travels from here as well).
-                    let keyword: Option<String> = tx
-                        .query_row("SELECT keyword FROM label WHERE rowid = ?1", [rowid], |r| {
-                            r.get(0)
-                        })
-                        .optional()?;
-                    if let Some(k) = keyword {
-                        tx.execute(
-                            "DELETE FROM rule WHERE action = 'label' AND target = ?1",
-                            [k],
-                        )?;
                     }
                 }
                 tx.execute(

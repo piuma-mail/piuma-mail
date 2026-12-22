@@ -544,12 +544,6 @@ fn a_removed_then_added_account_starts_clean() {
     ] {
         store.set_setting(&key, "0").unwrap();
     }
-    store
-        .set_setting(
-            "rules.not_now",
-            &format!("{} a@b.c Clients\n99 d@e.f Travel", x.0),
-        )
-        .unwrap();
     store.remove_account(x).unwrap();
     let y = store.add_account(&account("other@posta.it")).unwrap();
     assert_ne!(x, y);
@@ -562,10 +556,6 @@ fn a_removed_then_added_account_starts_clean() {
     ] {
         assert_eq!(store.setting(&key).unwrap(), None, "{key}");
     }
-    assert_eq!(
-        store.setting("rules.not_now").unwrap().as_deref(),
-        Some("99 d@e.f Travel")
-    );
     // Even the highest id is never given again.
     store.remove_account(y).unwrap();
     let z = store.add_account(&account(WORK)).unwrap();
@@ -1025,48 +1015,116 @@ async fn a_device_nobody_vouched_for_is_not_heard() {
     assert!(!r.space.content.extra.contains_key("note"));
 }
 
+/// Devices on older versions keep rules in the space. This one has none:
+/// it opens, merges and writes the space, and leaves their rules as they
+/// are, neither taken nor removed.
 #[tokio::test]
-async fn a_label_removed_elsewhere_takes_its_rules_along() {
-    use piuma_core::rules::{Action, Field, Op, Rule};
+async fn rules_of_older_versions_stay_in_the_space() {
     let (a, b) = (dev("Mac"), dev("Pixel"));
-    for d in [&a, &b] {
-        d.add(HOME);
-    }
-    let label = a
-        .store
-        .lock()
+    a.add(HOME);
+    b.add(WORK);
+    let (mut t, recovery) = space(&[&a, &b]).await;
+    let home = space_merge::account_id(HOME);
+    let rule = |t: i64, account: serde_json::Value, action: &str| space_merge::Row {
+        s: space_merge::Stamp {
+            t,
+            c: 0,
+            d: "older".into(),
+        },
+        del: false,
+        v: serde_json::json!({
+            "account": account, "field": "sender", "op": "contains",
+            "value": "@acme.it", "action": action, "target": "Clients",
+            "enabled": 1, "created_at": 1,
+        })
+        .as_object()
         .unwrap()
-        .add_label("Clients", "coral")
-        .unwrap();
-    let (mut t, _) = space(&[&a, &b]).await;
-    // While A removes the label, B makes a rule that puts it on.
-    a.store.lock().unwrap().remove_label(label.id).unwrap();
-    a.round(&mut t).await;
-    b.store
-        .lock()
+        .clone(),
+    };
+    // An older device writes its rules, and a change next to them.
+    let now = space_merge::now_ms();
+    let mut s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    let mut rules = space_merge::Table::new();
+    rules.insert("r1".into(), rule(now, home.clone().into(), "move"));
+    rules.insert("r2".into(), rule(now, serde_json::Value::Null, "label"));
+    // One it can't have made, of an account nobody has.
+    rules.insert("r3".into(), rule(now, "nobody".into(), "?"));
+    let gone = space_merge::Row::tombstone(rules["r1"].s.clone());
+    rules.insert("r4".into(), gone);
+    s.content.tables.insert("rule".into(), rules.clone());
+    s.content
+        .tables
+        .get_mut("account")
         .unwrap()
-        .save_rule(&Rule {
-            id: 0,
-            account: None,
-            field: Field::Sender,
-            op: Op::Contains,
-            value: "@acme.it".into(),
-            action: Action::Label(label.keyword.clone()),
-            enabled: true,
-            last_run: None,
-            matched: 0,
+        .get_mut(&home)
+        .map(|r| {
+            r.v.insert("name".into(), "Renamed".into());
+            r.s = rules["r1"].s.clone();
         })
         .unwrap();
-    // B's rule goes with the label there; the removal reaches A next.
-    b.round(&mut t).await;
-    a.round(&mut t).await;
-    b.round(&mut t).await;
-    a.round(&mut t).await;
-    for d in [&a, &b] {
-        let s = d.store.lock().unwrap();
-        assert!(s.labels().unwrap().is_empty());
-        assert!(s.rules().unwrap().is_empty());
+    s.content.generation += 1;
+    let ids: Vec<String> = spaces(&t).into_iter().map(|(id, _)| id).collect();
+    t.put(&Note::Space(s.seal(&a.me.device.id, &a.me.secret)))
+        .await
+        .unwrap();
+    t.remove(&ids).await.unwrap();
+
+    // This device was updated from a version that kept rules: it knows the
+    // space's rows as its own.
+    {
+        let store = b.store.lock().unwrap();
+        let mut local = store.space_local().unwrap();
+        local.doc.insert("rule".into(), rules.clone());
+        for gid in ["r1", "r2"] {
+            local.here.insert(space_merge::Local::key("rule", gid));
+        }
+        store.set_space_local(&local).unwrap();
     }
+    b.note();
+    let r = b.round(&mut t).await;
+    assert_eq!((r.refused, r.outdated), (0, false));
+    assert!(r.applied.took);
+
+    // Both keep syncing through it, and the rules stay as they were.
+    tick().await;
+    b.set("appearance.theme", "dark");
+    b.note();
+    assert!(b.round(&mut t).await.pushed);
+    a.round(&mut t).await;
+    assert_eq!(a.get("appearance.theme").as_deref(), Some("dark"));
+    tick().await;
+    a.set("appearance.theme", "light");
+    a.note();
+    assert!(a.round(&mut t).await.pushed);
+    b.round(&mut t).await;
+    assert_eq!(b.get("appearance.theme").as_deref(), Some("light"));
+    for d in [&a, &b] {
+        let id = d.id(HOME).unwrap();
+        let store = d.store.lock().unwrap();
+        let account = store.accounts().unwrap().into_iter().find(|x| x.id == id);
+        assert_eq!(account.unwrap().name, "Renamed");
+        let local = store.space_local().unwrap();
+        assert!(!local.here.iter().any(|k| k.starts_with("rule/")));
+    }
+    let s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    assert_eq!(s.content.tables["rule"], rules);
+
+    // A device linked now takes the rest just the same.
+    let c = dev("New");
+    space_sync::recover(
+        &mut t,
+        &recovery.phrase(),
+        &c.store,
+        c.secrets(),
+        &c.me,
+        Some(HOME),
+    )
+    .await
+    .unwrap();
+    c.round(&mut t).await;
+    assert!(c.id(HOME).is_some() && c.id(WORK).is_some());
+    let s = space_sync::open(&mut t, &c.store, &c.me).await.unwrap();
+    assert_eq!(s.content.tables["rule"], rules);
 }
 
 #[tokio::test]

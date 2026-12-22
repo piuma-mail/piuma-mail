@@ -34,11 +34,6 @@ class AllFromSender extends SenderPick {
   const AllFromSender();
 }
 
-/// Rules & folders, from the card's ⋯ menu.
-class RulesForSender extends SenderPick {
-  const RulesForSender();
-}
-
 /// One of their emails.
 class OpenFromSender extends SenderPick {
   const OpenFromSender(this.row);
@@ -433,7 +428,6 @@ class _SenderCardState extends State<SenderCard> {
                       controller: _menu,
                       onCopy: () =>
                           Clipboard.setData(ClipboardData(text: _email)),
-                      onRules: () => _pick(const RulesForSender()),
                     ),
                   ],
                 ),
@@ -1480,18 +1474,13 @@ class _Addresses extends StatelessWidget {
   }
 }
 
-/// The card's ⋯: Copy address and Rules & folders (not drawn on the
-/// boards beyond the button).
+/// The card's ⋯: Copy address (not drawn on the boards beyond the
+/// button).
 class _MoreMenu extends StatelessWidget {
-  const _MoreMenu({
-    required this.controller,
-    required this.onCopy,
-    required this.onRules,
-  });
+  const _MoreMenu({required this.controller, required this.onCopy});
 
   final MenuController controller;
   final VoidCallback onCopy;
-  final VoidCallback onRules;
 
   @override
   Widget build(BuildContext context) {
@@ -1525,10 +1514,7 @@ class _MoreMenu extends StatelessWidget {
           ),
         ),
       ),
-      menuChildren: [
-        item(PiumaIcon.copy, l.senderCopyAddress, onCopy),
-        item(PiumaIcon.folder, l.senderRules, onRules),
-      ],
+      menuChildren: [item(PiumaIcon.copy, l.senderCopyAddress, onCopy)],
       builder: (context, menu, _) => PiumaPressable(
         onTap: () => menu.isOpen ? menu.close() : menu.open(),
         semanticLabel: l.moreActions,

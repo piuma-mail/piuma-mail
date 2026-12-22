@@ -237,12 +237,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   QuotaInfo dco_decode_box_autoadd_quota_info(dynamic raw);
 
   @protected
-  RuleInfo dco_decode_box_autoadd_rule_info(dynamic raw);
-
-  @protected
-  RuleSuggestion dco_decode_box_autoadd_rule_suggestion(dynamic raw);
-
-  @protected
   ScannedInvite dco_decode_box_autoadd_scanned_invite(dynamic raw);
 
   @protected
@@ -597,9 +591,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<RecipientSuggestion> dco_decode_list_recipient_suggestion(dynamic raw);
 
   @protected
-  List<RuleInfo> dco_decode_list_rule_info(dynamic raw);
-
-  @protected
   List<SavedSearchInfo> dco_decode_list_saved_search_info(dynamic raw);
 
   @protected
@@ -795,9 +786,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   QuotaInfo? dco_decode_opt_box_autoadd_quota_info(dynamic raw);
 
   @protected
-  RuleSuggestion? dco_decode_opt_box_autoadd_rule_suggestion(dynamic raw);
-
-  @protected
   ScannedInvite? dco_decode_opt_box_autoadd_scanned_invite(dynamic raw);
 
   @protected
@@ -877,21 +865,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RecipientSuggestion dco_decode_recipient_suggestion(dynamic raw);
-
-  @protected
-  RuleDo dco_decode_rule_do(dynamic raw);
-
-  @protected
-  RuleField dco_decode_rule_field(dynamic raw);
-
-  @protected
-  RuleInfo dco_decode_rule_info(dynamic raw);
-
-  @protected
-  RuleOp dco_decode_rule_op(dynamic raw);
-
-  @protected
-  RuleSuggestion dco_decode_rule_suggestion(dynamic raw);
 
   @protected
   SavedSearchInfo dco_decode_saved_search_info(dynamic raw);
@@ -1327,14 +1300,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   QuotaInfo sse_decode_box_autoadd_quota_info(SseDeserializer deserializer);
 
   @protected
-  RuleInfo sse_decode_box_autoadd_rule_info(SseDeserializer deserializer);
-
-  @protected
-  RuleSuggestion sse_decode_box_autoadd_rule_suggestion(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   ScannedInvite sse_decode_box_autoadd_scanned_invite(
     SseDeserializer deserializer,
   );
@@ -1757,9 +1722,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<RuleInfo> sse_decode_list_rule_info(SseDeserializer deserializer);
-
-  @protected
   List<SavedSearchInfo> sse_decode_list_saved_search_info(
     SseDeserializer deserializer,
   );
@@ -2015,11 +1977,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  RuleSuggestion? sse_decode_opt_box_autoadd_rule_suggestion(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   ScannedInvite? sse_decode_opt_box_autoadd_scanned_invite(
     SseDeserializer deserializer,
   );
@@ -2117,21 +2074,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecipientSuggestion sse_decode_recipient_suggestion(
     SseDeserializer deserializer,
   );
-
-  @protected
-  RuleDo sse_decode_rule_do(SseDeserializer deserializer);
-
-  @protected
-  RuleField sse_decode_rule_field(SseDeserializer deserializer);
-
-  @protected
-  RuleInfo sse_decode_rule_info(SseDeserializer deserializer);
-
-  @protected
-  RuleOp sse_decode_rule_op(SseDeserializer deserializer);
-
-  @protected
-  RuleSuggestion sse_decode_rule_suggestion(SseDeserializer deserializer);
 
   @protected
   SavedSearchInfo sse_decode_saved_search_info(SseDeserializer deserializer);
@@ -2658,18 +2600,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_quota_info(
     QuotaInfo self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_rule_info(
-    RuleInfo self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_rule_suggestion(
-    RuleSuggestion self,
     SseSerializer serializer,
   );
 
@@ -3235,9 +3165,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_rule_info(List<RuleInfo> self, SseSerializer serializer);
-
-  @protected
   void sse_encode_list_saved_search_info(
     List<SavedSearchInfo> self,
     SseSerializer serializer,
@@ -3568,12 +3495,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_rule_suggestion(
-    RuleSuggestion? self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_opt_box_autoadd_scanned_invite(
     ScannedInvite? self,
     SseSerializer serializer,
@@ -3696,24 +3617,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_recipient_suggestion(
     RecipientSuggestion self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_rule_do(RuleDo self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_rule_field(RuleField self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_rule_info(RuleInfo self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_rule_op(RuleOp self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_rule_suggestion(
-    RuleSuggestion self,
     SseSerializer serializer,
   );
 
