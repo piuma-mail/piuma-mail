@@ -570,13 +570,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PairAsk> dco_decode_list_pair_ask(dynamic raw);
 
   @protected
-  List<PecMessage> dco_decode_list_pec_message(dynamic raw);
-
-  @protected
   Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
-
-  @protected
-  List<int> dco_decode_list_prim_u_32_loose(dynamic raw);
 
   @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
@@ -841,12 +835,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ParcelStage dco_decode_parcel_stage(dynamic raw);
-
-  @protected
-  PecMessage dco_decode_pec_message(dynamic raw);
-
-  @protected
-  PecStage dco_decode_pec_stage(dynamic raw);
 
   @protected
   PreparedImage dco_decode_prepared_image(dynamic raw);
@@ -1699,13 +1687,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PairAsk> sse_decode_list_pair_ask(SseDeserializer deserializer);
 
   @protected
-  List<PecMessage> sse_decode_list_pec_message(SseDeserializer deserializer);
-
-  @protected
   Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
-
-  @protected
-  List<int> sse_decode_list_prim_u_32_loose(SseDeserializer deserializer);
 
   @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
@@ -2048,12 +2030,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ParcelStage sse_decode_parcel_stage(SseDeserializer deserializer);
-
-  @protected
-  PecMessage sse_decode_pec_message(SseDeserializer deserializer);
-
-  @protected
-  PecStage sse_decode_pec_stage(SseDeserializer deserializer);
 
   @protected
   PreparedImage sse_decode_prepared_image(SseDeserializer deserializer);
@@ -3126,20 +3102,8 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_pair_ask(List<PairAsk> self, SseSerializer serializer);
 
   @protected
-  void sse_encode_list_pec_message(
-    List<PecMessage> self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_list_prim_i_64_strict(
     Int64List self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_prim_u_32_loose(
-    List<int> self,
     SseSerializer serializer,
   );
 
@@ -3586,12 +3550,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_parcel_stage(ParcelStage self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_pec_message(PecMessage self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_pec_stage(PecStage self, SseSerializer serializer);
 
   @protected
   void sse_encode_prepared_image(PreparedImage self, SseSerializer serializer);

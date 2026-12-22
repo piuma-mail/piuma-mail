@@ -1520,42 +1520,6 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
   ];
 
   @override
-  Future<List<PecMessage>> pecMessages({int? account}) async => [
-    for (final m in await engine.pecMessages(account: account))
-      PecMessage(
-        row: _row(m.row, MailFolder.inbox, false),
-        subject: m.subject,
-        recipients: m.recipients,
-        stage: switch (m.stage) {
-          engine.PecStage.accepted => PecStage.accepted,
-          engine.PecStage.delivered => PecStage.delivered,
-          engine.PecStage.failed => PecStage.failed,
-        },
-        delivered: m.delivered,
-        stageAt: DateTime.fromMillisecondsSinceEpoch(m.stageAt.toInt() * 1000),
-        reason: m.reason,
-        failedTo: m.failedTo,
-        proofs: m.proofs,
-        verified: m.verified,
-      ),
-  ];
-
-  @override
-  Future<List<String>> savePecReceipts(PecMessage message) async {
-    final folder = await _downloads();
-    final name = message.subject.isEmpty
-        ? 'Receipt.eml'
-        : '${message.subject.replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ').trim()} receipt.eml';
-    return engine.savePecReceipts(
-      accountId: message.row.accountId,
-      mailbox: message.row.mailbox,
-      uids: message.proofs,
-      name: name,
-      folder: folder.path,
-    );
-  }
-
-  @override
   Future<void> setVaultPaid(String key, bool paid) async {
     await engine.setVaultPaid(key: key, paid: paid);
     _changes.add(null);

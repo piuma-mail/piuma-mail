@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `add_checked_account`, `address`, `after_sent`, `answer_info`, `backoff`, `blocking`, `body_block`, `body_marks`, `bulk_reader`, `certificate_error`, `changes_dropped`, `checked_list`, `combine_rows`, `core_draft`, `core_images`, `core_marks`, `deliver_outbox`, `deliver`, `delivery_of`, `draft_signature_key`, `emit`, `engine`, `erase_draft`, `file_risk`, `filter`, `first_name`, `follow`, `full_body`, `hold`, `holds_any`, `holds`, `image_data`, `in_conversation`, `inbox_row`, `invite_info`, `is_open`, `keep_account`, `keep_following`, `keep_outcome`, `kept_outcome`, `kick_maintenance`, `new`, `new`, `new`, `notices_for`, `now_secs`, `of`, `outbox_sender`, `panics_when_held_here`, `person_info`, `pick_bulk`, `pins_of`, `put_away`, `queue_draft`, `queue_message`, `reader`, `remind_sent`, `save_waiting_drafts`, `secrets_changed`, `send_outbox_at`, `send_outbox`, `set_waiting`, `settle_waiting`, `signed_in`, `start_maintenance`, `stop_watching`, `store`, `supervise`, `switch`, `take_outgoing`, `take_restored`, `to_core`, `to_core`, `translator`, `undo_seen`, `wait_for_credentials`, `waiting_id`, `waiting_row`, `waits_on`, `watch_account`, `with_files`, `within`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AbortOnDrop`, `Engine`, `Followed`, `Queued`, `StoreGuard`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `deref_mut`, `deref`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `deref_mut`, `deref`, `drop`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `row`, `row`, `row`
 
 /// Opens (or creates) the local database. Call once at startup, and wait
@@ -926,28 +926,6 @@ Future<List<VaultCard>> vaultCards({PlatformInt64? account}) =>
 /// Marks a bill paid, or not, by its card's key.
 Future<void> setVaultPaid({required String key, required bool paid}) =>
     RustLib.instance.api.crateApiEngineSetVaultPaid(key: key, paid: paid);
-
-/// The messages sent from PEC mailboxes, newest receipt first. [account]
-/// keeps one account's, all when None.
-Future<List<PecMessage>> pecMessages({PlatformInt64? account}) =>
-    RustLib.instance.api.crateApiEnginePecMessages(account: account);
-
-/// Saves receipts whole (the provider's signed message, as `.eml`) in
-/// `folder`, each under a name no other file there has, starting from
-/// `name`. Returns the saved files' paths.
-Future<List<String>> savePecReceipts({
-  required PlatformInt64 accountId,
-  required String mailbox,
-  required List<int> uids,
-  required String name,
-  required String folder,
-}) => RustLib.instance.api.crateApiEngineSavePecReceipts(
-  accountId: accountId,
-  mailbox: mailbox,
-  uids: uids,
-  name: name,
-  folder: folder,
-);
 
 /// The files received, newest first. [account] keeps one account's, all
 /// when None.
@@ -2502,97 +2480,6 @@ class OutgoingServer {
 
 /// How far a parcel has come.
 enum ParcelStage { ordered, shipped, transit, delivered }
-
-/// A message sent from a PEC mailbox, with what its receipts say, for the
-/// Vault.
-class PecMessage {
-  /// The receipt to open: the failure, else the newest one.
-  final InboxRow row;
-  final String subject;
-
-  /// The certified recipients.
-  final List<String> recipients;
-  final PecStage stage;
-
-  /// How many recipients have it.
-  final int delivered;
-
-  /// When it was accepted, delivered to all, or failed; Unix seconds.
-  final PlatformInt64 stageAt;
-
-  /// Why it failed, in the provider's words; may be empty.
-  final String reason;
-  final String failedTo;
-
-  /// The receipts worth keeping as proof, to save with
-  /// [save_pec_receipts].
-  final Uint32List proofs;
-
-  /// The folder the proofs are in.
-  final String proofMailbox;
-
-  /// The receipts the stage rests on carry their provider's checked
-  /// signature. When false the stage is only what their headers claim,
-  /// and the Vault says so.
-  final bool verified;
-
-  const PecMessage({
-    required this.row,
-    required this.subject,
-    required this.recipients,
-    required this.stage,
-    required this.delivered,
-    required this.stageAt,
-    required this.reason,
-    required this.failedTo,
-    required this.proofs,
-    required this.proofMailbox,
-    required this.verified,
-  });
-
-  @override
-  int get hashCode =>
-      row.hashCode ^
-      subject.hashCode ^
-      recipients.hashCode ^
-      stage.hashCode ^
-      delivered.hashCode ^
-      stageAt.hashCode ^
-      reason.hashCode ^
-      failedTo.hashCode ^
-      proofs.hashCode ^
-      proofMailbox.hashCode ^
-      verified.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is PecMessage &&
-          runtimeType == other.runtimeType &&
-          row == other.row &&
-          subject == other.subject &&
-          recipients == other.recipients &&
-          stage == other.stage &&
-          delivered == other.delivered &&
-          stageAt == other.stageAt &&
-          reason == other.reason &&
-          failedTo == other.failedTo &&
-          proofs == other.proofs &&
-          proofMailbox == other.proofMailbox &&
-          verified == other.verified;
-}
-
-/// How far a message sent from a PEC mailbox has got.
-enum PecStage {
-  /// Accepted by the provider, waiting for every delivery.
-  accepted,
-
-  /// In every certified recipient's mailbox.
-  delivered,
-
-  /// Refused, or not delivered to someone.
-  failed,
-}
 
 /// The switches of Privacy & security. All on unless turned off.
 class PrivacySettings {

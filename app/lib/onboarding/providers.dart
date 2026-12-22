@@ -29,28 +29,6 @@ enum MailProvider {
     'Fastmail',
     jmapUrl: 'https://api.fastmail.com/jmap/session',
     page: 'https://app.fastmail.com/settings/security/tokens',
-  ),
-
-  // Certified mail (PEC): the mailbox password, nothing to make.
-  aruba(
-    'Aruba PEC',
-    imap: MailServer('imaps.pec.aruba.it', 993, ServerSecurity.tls),
-    smtp: MailServer('smtps.pec.aruba.it', 465, ServerSecurity.tls),
-  ),
-  legalmail(
-    'Legalmail',
-    imap: MailServer('mbox.cert.legalmail.it', 993, ServerSecurity.tls),
-    smtp: MailServer('sendm.cert.legalmail.it', 465, ServerSecurity.tls),
-  ),
-  poste(
-    'Poste PEC',
-    imap: MailServer('mail.postecert.it', 993, ServerSecurity.tls),
-    smtp: MailServer('mail.postecert.it', 465, ServerSecurity.tls),
-  ),
-  register(
-    'Register PEC',
-    imap: MailServer('mx.pec-email.com', 993, ServerSecurity.tls),
-    smtp: MailServer('mx.pec-email.com', 465, ServerSecurity.tls),
   );
 
   const MailProvider(
@@ -58,65 +36,48 @@ enum MailProvider {
     this.imap,
     this.smtp,
     this.jmapUrl,
-    this.page,
+    required this.page,
   });
   final String label;
   final MailServer? imap;
   final MailServer? smtp;
   final String? jmapUrl;
 
-  /// Where the app password or token is made; none for PEC.
-  final String? page;
-
-  static const pec = [aruba, legalmail, poste, register];
-
-  bool get isPec => pec.contains(this);
-
-  /// The PEC picker's short names.
-  String get shortLabel => switch (this) {
-    aruba => 'Aruba',
-    poste => 'Poste',
-    register => 'Register',
-    _ => label,
-  };
+  /// Where the app password or token is made.
+  final String page;
 
   /// An app password or a token never has spaces: Google shows its 16
   /// letters in groups of four.
-  String password(String typed) =>
-      isPec ? typed : typed.replaceAll(RegExp(r'\s'), '');
+  String password(String typed) => typed.replaceAll(RegExp(r'\s'), '');
 
   String title(AppLocalizations l) => switch (this) {
     fastmail => l.fastmailNeedsToken,
     gmail || icloud => l.needsAppPassword(label),
-    _ => l.signInToPec(label),
   };
 
   List<String> steps(AppLocalizations l) => switch (this) {
     gmail => [l.gmailStep1, l.gmailStep2, l.gmailStep3],
     icloud => [l.icloudStep1, l.icloudStep2, l.icloudStep3],
     fastmail => [l.fastmailStep1, l.fastmailStep2, l.fastmailStep3],
-    _ => [l.pecStep1, l.pecStep2],
   };
 
-  String? pageLabel(AppLocalizations l) => switch (this) {
+  String pageLabel(AppLocalizations l) => switch (this) {
     gmail => l.openAppPasswords,
     icloud => l.openAppleAccount,
     fastmail => l.openApiTokens,
-    _ => null,
   };
 
   String passwordLabel(AppLocalizations l) => switch (this) {
     fastmail => l.apiToken,
     gmail || icloud => l.appPassword,
-    _ => l.password,
   };
 
   /// What Google's app passwords look like, as the field's hint.
   String? get example => this == gmail ? 'abcd efgh ijkl mnop' : null;
 }
 
-/// A grid of choices under "Or start from" and for the PEC provider: one
-/// row of four on the desktop, two by two on the phone.
+/// The grid of choices under "Or start from": one row of four on the
+/// desktop, two by two on the phone.
 class ProviderGrid extends StatelessWidget {
   const ProviderGrid({
     super.key,
@@ -131,8 +92,7 @@ class ProviderGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Five fit in one row on the desktop ("Or start from").
-    final perRow = phone ? 2 : (labels.length == 5 ? 5 : 4);
+    final perRow = phone ? 2 : 4;
     final rows = <Widget>[];
     for (var i = 0; i < labels.length; i += perRow) {
       rows.add(
@@ -225,8 +185,6 @@ class ProviderSteps extends StatelessWidget {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     final steps = provider.steps(l);
-    final page = provider.page;
-    final pageLabel = provider.pageLabel(l);
     final style = TextStyle(fontSize: 15, height: 1.45, color: c.fg);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -248,13 +206,11 @@ class ProviderSteps extends StatelessWidget {
               ],
             ),
           ),
-        if (page != null && pageLabel != null) ...[
-          const SizedBox(height: 10),
-          _PageButton(
-            label: pageLabel,
-            onTap: () => openExternalLink(Uri.parse(page)),
-          ),
-        ],
+        const SizedBox(height: 10),
+        _PageButton(
+          label: provider.pageLabel(l),
+          onTap: () => openExternalLink(Uri.parse(provider.page)),
+        ),
       ],
     );
   }

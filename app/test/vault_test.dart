@@ -21,16 +21,13 @@ Future<DemoMailSource> _pump(
   WidgetTester tester, {
   bool dark = false,
   bool phone = false,
-  bool certified = false,
-  Set<int> unsigned = const {},
 }) async {
   tester.view.physicalSize = phone
       ? const Size(390, 844)
       : const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final source = DemoMailSource(now: _now, certified: certified)
-    ..unsignedReceipts = unsigned;
+  final source = DemoMailSource(now: _now);
   await tester.pumpWidget(
     PiumaApp(
       initialDark: dark,
@@ -54,15 +51,8 @@ Future<void> _settle(WidgetTester tester) async {
 Future<DemoMailSource> _openDesktop(
   WidgetTester tester, {
   bool dark = false,
-  bool certified = false,
-  Set<int> unsigned = const {},
 }) async {
-  final source = await _pump(
-    tester,
-    dark: dark,
-    certified: certified,
-    unsigned: unsigned,
-  );
+  final source = await _pump(tester, dark: dark);
   await tester.tap(find.text('Vault'));
   await _settle(tester);
   return source;
@@ -77,16 +67,8 @@ final _tile = find.descendant(
 Future<DemoMailSource> _openPhone(
   WidgetTester tester, {
   bool dark = false,
-  bool certified = false,
-  Set<int> unsigned = const {},
 }) async {
-  final source = await _pump(
-    tester,
-    dark: dark,
-    phone: true,
-    certified: certified,
-    unsigned: unsigned,
-  );
+  final source = await _pump(tester, dark: dark, phone: true);
   await _reachTile(tester);
   await tester.tap(_tile);
   await _settle(tester);
@@ -198,7 +180,6 @@ void main() {
     }
     expect(find.text('Spending'), findsNWidgets(2));
     expect(find.text('October · €213.68 · 3 receipts'), findsOneWidget);
-    expect(find.text('Certified mail'), findsNothing);
   });
 
   testWidgets('Spending is the month: one row per purchase, money in apart', (
@@ -491,72 +472,6 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Directions').first);
     await _settle(tester);
     expect(opened.single.toString(), contains('Via+del+Ponte+3'));
-  });
-
-  testWidgets('certified emails have their category, with their receipts', (
-    tester,
-  ) async {
-    final source = await _openPhone(tester, certified: true);
-    expect(find.text('4 things need you · a train today'), findsOneWidget);
-    await _openCategory(tester, 'Certified mail');
-    expect(_onPage('3 certified emails · 1 not delivered'), findsOneWidget);
-    expect(_onPage('Formal notice, flat 3B'), findsOneWidget);
-    expect(_onPage('casella piena · Mon, Oct 12, 18:05'), findsOneWidget);
-    expect(_onPage('To 2 recipients · 1 of 2 delivered'), findsOneWidget);
-    expect(_onPage('Accepted Today, 9:12'), findsOneWidget);
-    expect(_onPage('Delivered Tue, Oct 13, 10:42'), findsOneWidget);
-    // Failures first, then what is on its way, then what arrived.
-    final y = [
-      'Formal notice, flat 3B',
-      'Tax form, second copy',
-      'Lease renewal 2027',
-    ].map((t) => tester.getTopLeft(_onPage(t)).dy).toList();
-    expect(y, [...y]..sort());
-
-    await tester.tap(_onPage('Receipt').first);
-    await tester.pump();
-    expect(source.savedReceipts.single.subject, 'Tax form, second copy');
-    expect(find.text('Receipt saved in Downloads'), findsOneWidget);
-  });
-
-  testWidgets('a receipt its provider didn’t sign is never shown as proof', (
-    tester,
-  ) async {
-    await _openPhone(tester, certified: true, unsigned: {702});
-    await _openCategory(tester, 'Certified mail');
-    expect(_onPage('Lease renewal 2027'), findsOneWidget);
-    expect(_onPage('Unverified'), findsOneWidget);
-    expect(
-      _onPage(
-        'Says “Delivered”, but the provider’s signature couldn’t be '
-        'checked: this isn’t proof.',
-      ),
-      findsOneWidget,
-    );
-    expect(_onPage('Delivered Tue, Oct 13, 10:42'), findsNothing);
-    // The others, signed, are as before.
-    expect(_onPage('Accepted Today, 9:12'), findsOneWidget);
-  });
-
-  testWidgets('on the desktop board too, an unsigned receipt isn’t proof', (
-    tester,
-  ) async {
-    await _openDesktop(tester, certified: true, unsigned: {702});
-    final tile = find.text('Certified mail').first;
-    await tester.ensureVisible(tile);
-    await tester.pumpAndSettle();
-    await tester.tap(tile);
-    await _settle(tester);
-    expect(find.text('Lease renewal 2027'), findsOneWidget);
-    expect(find.text('Unverified'), findsOneWidget);
-    expect(
-      find.text(
-        'Says “Delivered”, but the provider’s signature couldn’t be '
-        'checked: this isn’t proof.',
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('Delivered Tue, Oct 13, 10:42'), findsNothing);
   });
 
   testWidgets('a category emptied while open says so', (tester) async {
@@ -946,14 +861,5 @@ void main() {
         );
       }, tags: ['golden']);
     }
-
-    testWidgets('phone certified golden $name', (tester) async {
-      await _openPhone(tester, dark: dark, certified: true);
-      await _openCategory(tester, 'Certified mail');
-      await expectLater(
-        find.byType(InboxScreen),
-        matchesGoldenFile('goldens/phone_vault_certified_$name.png'),
-      );
-    }, tags: ['golden']);
   }
 }

@@ -98,7 +98,7 @@ String _needTitle(
   final day = n.day;
   return switch (n.kind) {
     VaultNeedKind.failed when short => l.vaultPaymentFailed,
-    VaultNeedKind.failed => l.vaultNeedFailed(_who(c!)),
+    VaultNeedKind.failed => l.vaultNeedFailed(_who(c)),
     VaultNeedKind.due when day != null && _daysTo(day, now) < 0 =>
       l.vaultWasDue(when(day)),
     VaultNeedKind.due ||
@@ -109,8 +109,7 @@ String _needTitle(
     VaultNeedKind.pickup => l.vaultReadyPickup,
     VaultNeedKind.renews => l.vaultRenewsWhen(when(day!)),
     VaultNeedKind.ending => l.vaultEndsWhen(when(day!)),
-    VaultNeedKind.pecFailed => l.pecNotDelivered(1),
-    _ => c?.title ?? '',
+    _ => c.title,
   };
 }
 
@@ -152,7 +151,6 @@ String vaultCategoryName(AppLocalizations l, VaultCategory c) => switch (c) {
   VaultCategory.bookings => l.vaultCatBookings,
   VaultCategory.vouchers => l.vaultCatVouchers,
   VaultCategory.documents => l.vaultCatDocuments,
-  VaultCategory.certified => l.vaultCatCertified,
 };
 
 /// A category's icon.
@@ -167,7 +165,6 @@ PiumaIcon _categoryIcon(VaultCategory c) => switch (c) {
   VaultCategory.bookings => PiumaIcon.ticket,
   VaultCategory.vouchers => PiumaIcon.gift,
   VaultCategory.documents => PiumaIcon.document,
-  VaultCategory.certified => PiumaIcon.shield,
 };
 
 /// The tints of a square, and the ink on them.
@@ -257,14 +254,6 @@ String vaultCategoryLine(
       );
     case VaultCategory.documents:
       return _documentTitle(l, v.documents.first, locale);
-    case VaultCategory.certified:
-      return v.notDelivered > 0
-          ? l.pecNotDelivered(v.notDelivered)
-          : l.vaultCertDelivered(
-              v.certified
-                  .where((m) => m.stage == PecStage.delivered && m.verified)
-                  .length,
-            );
   }
 }
 
@@ -286,7 +275,7 @@ bool _within(DateTime? day, DateTime today, int days) {
 
 /// The cards last read, per source and account: shown at once when the
 /// Vault opens again, while they're read afresh.
-final _lastVault = Expando<Map<int?, (List<VaultCard>, List<PecMessage>)>>();
+final _lastVault = Expando<Map<int?, List<VaultCard>>>();
 
 /// Loads the cards and follows changes, and builds what the desktop
 /// board and the phone pages share.
@@ -298,7 +287,6 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
   DateTime Function() get now;
 
   List<VaultCard>? cards;
-  List<PecMessage> certified = const [];
   StreamSubscription<void>? _changes;
 
   /// Bills paid or unpaid here: they keep their place until the next
@@ -316,10 +304,7 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
   @override
   void initState() {
     super.initState();
-    if (_lastVault[source]?[account] case (final c, final p)) {
-      cards = c;
-      certified = p;
-    }
+    cards = _lastVault[source]?[account];
     _load();
     _changes = source.changes.listen((_) => _load());
   }
@@ -332,34 +317,16 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
 
   Future<void> _load() async {
     final all = await source.vaultCards(account: account);
-    final sent = await source.pecMessages(account: account);
-    (_lastVault[source] ??= {})[account] = (all, sent);
-    if (mounted) {
-      setState(() {
-        cards = all;
-        certified = sent;
-      });
-    }
+    (_lastVault[source] ??= {})[account] = all;
+    if (mounted) setState(() => cards = all);
   }
 
-  /// Saves a certified email's receipts in Downloads.
-  Future<void> saveReceipts(PecMessage m) async {
-    final l = AppLocalizations.of(context);
-    try {
-      final saved = await source.savePecReceipts(m);
-      onToast(l.pecSaved(saved.length));
-    } catch (_) {
-      onToast(l.pecNotSaved);
-    }
-  }
-
-  VaultView view() =>
-      VaultView(cards ?? const [], now(), placed: placed, certified: certified);
+  VaultView view() => VaultView(cards ?? const [], now(), placed: placed);
 
   /// As things are now, wherever the cards sit: what the header tells.
   String summary() => vaultSummary(
     AppLocalizations.of(context),
-    VaultView(cards ?? const [], now(), certified: certified),
+    VaultView(cards ?? const [], now()),
   );
 
   bool paid(VaultCard c) => _paid[c.key] ?? c.paid;
@@ -451,18 +418,9 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
 
   Widget _need(VaultNeed n) {
     final c = n.card;
-    if (n.kind == VaultNeedKind.pecFailed) {
-      final m = n.pec!;
-      return _PecCard(
-        message: m,
-        now: now(),
-        onTap: () => onOpen(m.row),
-        onReceipts: () => saveReceipts(m),
-      );
-    }
     if (n.kind == VaultNeedKind.due) {
       return _BillCard(
-        card: c!,
+        card: c,
         paid: paid(c),
         now: now(),
         onTap: () => onOpen(c.row),
@@ -470,7 +428,7 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
         onFile: () => openFile(c),
       );
     }
-    return _NeedCard(need: n, now: now(), onTap: () => onOpen(c!.row));
+    return _NeedCard(need: n, now: now(), onTap: () => onOpen(c.row));
   }
 
   /// What happens today, else next: a ticket for a ride, the flight's
@@ -555,11 +513,6 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
           if (coming > 0) l.vaultComingUp(coming),
         ];
         return parts.isEmpty ? l.vaultNoTrips : parts.join(' · ');
-      case VaultCategory.certified:
-        final failed = [
-          if (v.notDelivered > 0) l.pecNotDelivered(v.notDelivered),
-        ];
-        return [l.pecCount(v.certified.length), ...failed].join(' · ');
       case VaultCategory.bookings:
         return l.vaultBookingsCount(v.bookings.length);
       case VaultCategory.documents:
@@ -761,17 +714,6 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
               ),
           ]),
         ];
-      case VaultCategory.certified:
-        return [
-          for (final m in v.certified)
-            _PecCard(
-              message: m,
-              now: today,
-              onTap: () => onOpen(m.row),
-              onReceipts: () => saveReceipts(m),
-            ),
-          _Footnote(l.pecNote, center: false),
-        ];
     }
   }
 
@@ -815,16 +757,16 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
             (
               _needTitle(l, n, now(), locale, short: true),
               [
-                _who(n.card!),
-                if (n.card!.period.isNotEmpty && n.card!.amount != null)
+                _who(n.card),
+                if (n.card.period.isNotEmpty && n.card.amount != null)
                   l.vaultPerPeriod(
-                    _money(n.card!, locale),
-                    n.card!.period.isEmpty ? 'other' : n.card!.period,
+                    _money(n.card, locale),
+                    n.card.period.isEmpty ? 'other' : n.card.period,
                   )
-                else if (n.card!.amount != null)
-                  _money(n.card!, locale),
+                else if (n.card.amount != null)
+                  _money(n.card, locale),
               ].join(' · '),
-              () => onOpen(n.card!.row),
+              () => onOpen(n.card.row),
             ),
         ]),
       if (v.plans.isNotEmpty && !moneyIn)
@@ -1907,7 +1849,7 @@ class _NeedCard extends StatelessWidget {
     final locale = Localizations.localeOf(context).toLanguageTag();
     final tints = _tints(context);
     final ink = _ink(context);
-    final card = need.card!;
+    final card = need.card;
     final title = _needTitle(l, need, now, locale);
     final money = _money(card, locale);
     final perPeriod = money.isEmpty || card.period.isEmpty
@@ -3315,176 +3257,6 @@ class _DeliveredRow extends StatelessWidget {
               fontSize: 13,
               color: c.muted,
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// "Today, 9:12", else "Sat, Oct 17, 10:42".
-String _pecWhen(AppLocalizations l, DateTime at, DateTime now, String locale) {
-  final time = DateFormat('H:mm', locale).format(at);
-  final day = _daysTo(at, now) == 0
-      ? l.vaultToday
-      : DateFormat.MMMEd(locale).format(at);
-  return '$day, $time';
-}
-
-/// `PecReceipts`: a message sent from a PEC mailbox, Sent, Accepted and
-/// Delivered, with the receipts to save or, when it failed, the receipt
-/// that says why to open.
-class _PecCard extends StatelessWidget {
-  const _PecCard({
-    required this.message,
-    required this.now,
-    required this.onTap,
-    required this.onReceipts,
-  });
-
-  final PecMessage message;
-  final DateTime now;
-  final VoidCallback onTap;
-  final VoidCallback onReceipts;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = PiumaTheme.of(context);
-    final l = AppLocalizations.of(context);
-    final locale = Localizations.localeOf(context).toLanguageTag();
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final tints = dark ? PiumaTints.dark : PiumaTints.light;
-    final m = message;
-    final failed = m.stage == PecStage.failed;
-    final claimed = switch (m.stage) {
-      PecStage.failed => l.pecFailed,
-      PecStage.delivered => l.pecDelivered,
-      PecStage.accepted => l.pecAccepted,
-    };
-    // Without the provider's signature the stage is only what headers
-    // claim: it says so, and offers no receipt to keep as proof.
-    final (status, statusColor) = !m.verified
-        ? (l.pecUnverified, c.warn)
-        : switch (m.stage) {
-            PecStage.failed => (l.pecFailed, c.danger),
-            PecStage.delivered => (l.pecDelivered, c.ok),
-            PecStage.accepted => (l.pecAccepted, c.accentText),
-          };
-    final to = m.recipients.length > 1
-        ? l.pecToMany(m.recipients.length, m.delivered)
-        : l.pecTo(bidiArg(context, m.recipients.firstOrNull ?? m.failedTo));
-    final when = _pecWhen(l, m.stageAt, now, locale);
-    final foot = switch (m.stage) {
-      _ when !m.verified => l.pecUnverifiedNote(claimed),
-      PecStage.failed when m.reason.isNotEmpty => l.pecReasonAt(m.reason, when),
-      PecStage.failed => l.pecFailedAt(when),
-      PecStage.delivered => l.pecDeliveredAt(when),
-      PecStage.accepted => l.pecAcceptedAt(when),
-    };
-    final stages = [l.pecSent, l.pecAccepted, l.pecDelivered];
-    final at = m.stage == PecStage.accepted ? 1 : 2;
-    Color bar(int i) => switch (i) {
-      // Unverified: only "Sent" is known for sure.
-      _ when !m.verified => i == 0 ? c.accent : c.line,
-      2 when failed => c.danger,
-      _ when i <= at => c.accent,
-      _ => c.line,
-    };
-    Color? strong(int i) => switch (m.stage) {
-      _ when !m.verified => null,
-      PecStage.accepted when i == 1 => c.accentText,
-      PecStage.delivered when i == 2 => c.ok,
-      _ => null,
-    };
-    return _Frame(
-      onTap: onTap,
-      label: [m.subject, to, status, foot].join(', '),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              _Square(
-                icon: PiumaIcon.shield,
-                // In the token order: blue, soft, coral, teal, amber, stone.
-                bg: failed ? tints[2] : tints[0],
-                ink: failed ? _ink(context).coral : c.accentText,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _Titled(title: safeBidi(m.subject), line: to),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                status,
-                style: TextStyle(
-                  fontFamily: PiumaFonts.sans,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: statusColor,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: PiumaSpace.s12),
-          Row(
-            children: [
-              for (var i = 0; i < 3; i++) ...[
-                if (i > 0) const SizedBox(width: 4),
-                Expanded(
-                  child: Container(
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: bar(i),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              for (var i = 0; i < 3; i++)
-                Text(
-                  stages[i],
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 11,
-                    fontWeight: strong(i) == null
-                        ? FontWeight.w400
-                        : FontWeight.w600,
-                    color: strong(i) ?? c.muted,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: PiumaSpace.s12),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  foot,
-                  maxLines: m.verified ? 2 : 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
-                    color: c.muted,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              failed || !m.verified
-                  ? _SmallButton(label: l.pecOpen, onTap: onTap)
-                  : _SmallButton(
-                      label: l.pecReceipt(m.proofs.length),
-                      icon: PiumaIcon.download,
-                      onTap: onReceipts,
-                    ),
-            ],
           ),
         ],
       ),

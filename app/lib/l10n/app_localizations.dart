@@ -4318,120 +4318,6 @@ abstract class AppLocalizations {
   /// **'around {time}'**
   String vaultNoticeAround(String time);
 
-  /// No description provided for @pecCount.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 certified email} other{{count} certified emails}}'**
-  String pecCount(int count);
-
-  /// No description provided for @pecNotDelivered.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, other{{count} not delivered}}'**
-  String pecNotDelivered(int count);
-
-  /// No description provided for @pecSent.
-  ///
-  /// In en, this message translates to:
-  /// **'Sent'**
-  String get pecSent;
-
-  /// No description provided for @pecAccepted.
-  ///
-  /// In en, this message translates to:
-  /// **'Accepted'**
-  String get pecAccepted;
-
-  /// No description provided for @pecDelivered.
-  ///
-  /// In en, this message translates to:
-  /// **'Delivered'**
-  String get pecDelivered;
-
-  /// No description provided for @pecFailed.
-  ///
-  /// In en, this message translates to:
-  /// **'Not delivered'**
-  String get pecFailed;
-
-  /// No description provided for @pecTo.
-  ///
-  /// In en, this message translates to:
-  /// **'To {who}'**
-  String pecTo(String who);
-
-  /// No description provided for @pecToMany.
-  ///
-  /// In en, this message translates to:
-  /// **'To {count} recipients · {delivered} of {count} delivered'**
-  String pecToMany(int count, int delivered);
-
-  /// No description provided for @pecAcceptedAt.
-  ///
-  /// In en, this message translates to:
-  /// **'Accepted {when}'**
-  String pecAcceptedAt(String when);
-
-  /// No description provided for @pecDeliveredAt.
-  ///
-  /// In en, this message translates to:
-  /// **'Delivered {when}'**
-  String pecDeliveredAt(String when);
-
-  /// No description provided for @pecFailedAt.
-  ///
-  /// In en, this message translates to:
-  /// **'Not delivered · {when}'**
-  String pecFailedAt(String when);
-
-  /// No description provided for @pecReasonAt.
-  ///
-  /// In en, this message translates to:
-  /// **'{reason} · {when}'**
-  String pecReasonAt(String reason, String when);
-
-  /// No description provided for @pecOpen.
-  ///
-  /// In en, this message translates to:
-  /// **'Open'**
-  String get pecOpen;
-
-  /// No description provided for @pecReceipt.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Receipt} other{Receipts}}'**
-  String pecReceipt(int count);
-
-  /// No description provided for @pecSaved.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Receipt saved in Downloads} other{{count} receipts saved in Downloads}}'**
-  String pecSaved(int count);
-
-  /// No description provided for @pecNotSaved.
-  ///
-  /// In en, this message translates to:
-  /// **'Couldn’t save the receipt'**
-  String get pecNotSaved;
-
-  /// No description provided for @pecNote.
-  ///
-  /// In en, this message translates to:
-  /// **'Receipts stay out of the inbox and gather on the message they belong to. Receipt saves the signed proof as a file.'**
-  String get pecNote;
-
-  /// No description provided for @pecUnverified.
-  ///
-  /// In en, this message translates to:
-  /// **'Unverified'**
-  String get pecUnverified;
-
-  /// No description provided for @pecUnverifiedNote.
-  ///
-  /// In en, this message translates to:
-  /// **'Says “{status}”, but the provider’s signature couldn’t be checked: this isn’t proof.'**
-  String pecUnverifiedNote(String status);
-
   /// No description provided for @pickDateTime.
   ///
   /// In en, this message translates to:
@@ -5349,36 +5235,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'API token'**
   String get apiToken;
-
-  /// No description provided for @pecWhichProvider.
-  ///
-  /// In en, this message translates to:
-  /// **'Who runs your PEC?'**
-  String get pecWhichProvider;
-
-  /// No description provided for @pecWhichProviderHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Certified mail comes with the servers of its provider.'**
-  String get pecWhichProviderHint;
-
-  /// No description provided for @signInToPec.
-  ///
-  /// In en, this message translates to:
-  /// **'Sign in to {provider}'**
-  String signInToPec(String provider);
-
-  /// No description provided for @pecStep1.
-  ///
-  /// In en, this message translates to:
-  /// **'Use the full PEC address.'**
-  String get pecStep1;
-
-  /// No description provided for @pecStep2.
-  ///
-  /// In en, this message translates to:
-  /// **'Use the mailbox password, the one you use for webmail.'**
-  String get pecStep2;
 
   /// No description provided for @verifiedSenderSetting.
   ///
@@ -7216,12 +7072,6 @@ abstract class AppLocalizations {
   /// **'Documents'**
   String get vaultCatDocuments;
 
-  /// No description provided for @vaultCatCertified.
-  ///
-  /// In en, this message translates to:
-  /// **'Certified mail'**
-  String get vaultCatCertified;
-
   /// No description provided for @vaultOnWayCount.
   ///
   /// In en, this message translates to:
@@ -7311,12 +7161,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count} · {money}'**
   String vaultCountMoney(int count, String money);
-
-  /// No description provided for @vaultCertDelivered.
-  ///
-  /// In en, this message translates to:
-  /// **'{count} delivered'**
-  String vaultCertDelivered(int count);
 
   /// No description provided for @vaultTitleWhen.
   ///

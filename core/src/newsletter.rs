@@ -83,7 +83,6 @@ pub fn list_info(m: &Message) -> ListInfo {
             .unwrap_or_default(),
         one_click,
         bulk,
-        receipt: None,
     }
 }
 
@@ -248,7 +247,6 @@ mod tests {
                 unsubscribe: "https://shop.it/u?id=1".into(),
                 one_click: true,
                 bulk: false,
-                receipt: None,
             }
         );
         let m = info("List-Unsubscribe: <mailto:u@shop.it>\r\nList-Post: NO\r\n");

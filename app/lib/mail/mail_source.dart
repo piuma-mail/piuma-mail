@@ -173,61 +173,6 @@ enum VaultKind {
 /// How far a parcel has come.
 enum ParcelStage { ordered, shipped, transit, delivered }
 
-/// How far a message sent from a PEC mailbox has got.
-enum PecStage {
-  /// Accepted by the provider, waiting for every delivery.
-  accepted,
-
-  /// In every certified recipient's mailbox.
-  delivered,
-
-  /// Refused, or not delivered to someone.
-  failed,
-}
-
-/// A message sent from a certified-mail (PEC) mailbox, with what its
-/// receipts say, for the Vault.
-class PecMessage {
-  const PecMessage({
-    required this.row,
-    required this.subject,
-    required this.recipients,
-    required this.stage,
-    required this.delivered,
-    required this.stageAt,
-    this.reason = '',
-    this.failedTo = '',
-    this.proofs = const [],
-    this.verified = false,
-  });
-
-  /// The receipt a tap opens: the failure, else the newest one.
-  final MailRow row;
-  final String subject;
-
-  /// The certified recipients.
-  final List<String> recipients;
-  final PecStage stage;
-
-  /// How many recipients have it.
-  final int delivered;
-
-  /// When it was accepted, delivered to all, or failed.
-  final DateTime stageAt;
-
-  /// Why it failed, in the provider's words; may be empty.
-  final String reason;
-  final String failedTo;
-
-  /// The receipts worth keeping as proof, by uid in [row]'s folder.
-  final List<int> proofs;
-
-  /// The receipts [stage] rests on carry their provider's checked
-  /// signature. Otherwise the stage is only what their headers claim and
-  /// the Vault shows it as unverified, never as proof.
-  final bool verified;
-}
-
 /// A card in the Vault, read on the device from the email it opens. Only
 /// the fields of its kind are filled in.
 class VaultCard {
@@ -3265,14 +3210,6 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   /// The Vault's cards, newest email first; with [account], only that
   /// account's.
   Future<List<VaultCard>> vaultCards({int? account});
-
-  /// Messages sent from PEC mailboxes, newest receipt first; with
-  /// [account], only that account's.
-  Future<List<PecMessage>> pecMessages({int? account});
-
-  /// Saves the receipts of [message] whole, as the provider signed them,
-  /// in Downloads. Returns the saved files' paths.
-  Future<List<String>> savePecReceipts(PecMessage message);
 
   /// Marks a bill paid, or not, by its card's [VaultCard.key].
   Future<void> setVaultPaid(String key, bool paid);

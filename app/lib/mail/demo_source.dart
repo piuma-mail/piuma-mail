@@ -20,7 +20,6 @@ class DemoMailSource extends MailSource {
     this.newsletter = false,
     this.snoozedMail = false,
     this.busyFriday = false,
-    this.certified = false,
     this.swipeHint = false,
     this.notifications = false,
     this.waiting = false,
@@ -592,9 +591,6 @@ class DemoMailSource extends MailSource {
     swipeHint = false;
     return yes;
   }
-
-  /// Has the three certified emails of `PecReceipts` in the Vault.
-  final bool certified;
 
   /// Friday evening already has something at the dinner's time, to show
   /// a conflict on the invite.
@@ -2829,90 +2825,6 @@ class DemoMailSource extends MailSource {
       if (account == null || c.row.accountId == account)
         paidKeys.containsKey(c.key) ? c.withPaid(paidKeys[c.key]!) : c,
   ];
-
-  /// Receipts saved, for tests.
-  final List<PecMessage> savedReceipts = [];
-
-  /// Receipts whose provider signature didn't check, by uid; tests set it.
-  Set<int> unsignedReceipts = {};
-
-  @override
-  Future<List<PecMessage>> pecMessages({int? account}) async {
-    if (!certified) return const [];
-    final today = DateTime(now.year, now.month, now.day);
-    PecMessage pec(
-      int uid,
-      String subject,
-      List<String> to,
-      PecStage stage,
-      int delivered,
-      DateTime at, {
-      String reason = '',
-      List<int> proofs = const [],
-    }) => PecMessage(
-      row: MailRow(
-        accountId: _work.id,
-        mailbox: 'INBOX',
-        uid: uid,
-        fromName: 'Posta certificata',
-        fromEmail: 'posta-certificata@pec.example.it',
-        subject: subject,
-        preview: subject,
-        receivedAt: at,
-        seen: true,
-        listed: false,
-      ),
-      subject: subject,
-      recipients: to,
-      stage: stage,
-      delivered: delivered,
-      stageAt: at,
-      reason: reason,
-      failedTo: stage == PecStage.failed ? to.first : '',
-      proofs: proofs.isEmpty ? [uid] : proofs,
-      verified: !unsignedReceipts.contains(uid),
-    );
-    return [
-      if (account == null || account == _work.id) ...[
-        pec(
-          703,
-          'Formal notice, flat 3B',
-          ['amministrazione@pec.condominio.it'],
-          PecStage.failed,
-          0,
-          today
-              .subtract(const Duration(days: 3))
-              .add(const Duration(hours: 18, minutes: 5)),
-          reason: 'casella piena',
-        ),
-        pec(
-          702,
-          'Lease renewal 2027',
-          ['studio.rossi@pec.it'],
-          PecStage.delivered,
-          1,
-          today
-              .subtract(const Duration(days: 2))
-              .add(const Duration(hours: 10, minutes: 42)),
-        ),
-        pec(
-          701,
-          'Tax form, second copy',
-          ['caf@pec.it', 'studio.rossi@pec.it'],
-          PecStage.accepted,
-          1,
-          today.add(const Duration(hours: 9, minutes: 12)),
-          proofs: [700],
-        ),
-      ],
-    ];
-  }
-
-  @override
-  Future<List<String>> savePecReceipts(PecMessage message) async {
-    savedReceipts.add(message);
-    return [for (final uid in message.proofs) '/demo/receipt-$uid.eml'];
-  }
 
   @override
   Future<void> setVaultPaid(String key, bool paid) async {

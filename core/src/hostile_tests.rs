@@ -208,7 +208,6 @@ fn readers_of_html_and_text_never_panic() {
         let _ = crate::signature::split_quote(&s);
         let _ = crate::rich::plain(&s);
         let _ = crate::impostor::skeleton(&s);
-        let _ = crate::pec::subject(&s);
     }
 }
 

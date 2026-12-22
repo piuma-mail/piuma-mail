@@ -24,9 +24,9 @@ import 'scan_pair.dart';
 import '../widgets/bidi.dart';
 
 /// The address; the settings found, or typed in; or, from "Or start
-/// from", the PEC provider and a provider's app password; or a
-/// provider's own sign-in page (Microsoft, Google).
-enum _Step { email, found, manual, pec, provider, oauth }
+/// from", a provider's app password; or a provider's own sign-in page
+/// (Microsoft, Google).
+enum _Step { email, found, manual, provider, oauth }
 
 /// Adding an IMAP account, laid out like the desktop `OnboardingDesktop`
 /// mockup and following the steps of the phone `Onboarding` flow: the
@@ -234,7 +234,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     _Step.email => _emailReady,
     _Step.found => _password.text.isNotEmpty,
     _Step.provider => _emailReady && _password.text.trim().isNotEmpty,
-    _Step.pec => false,
     _Step.oauth => _emailReady && _oauthAvailable,
     _Step.manual when _jmap =>
       _password.text.isNotEmpty && _jmapServer.text.trim().isNotEmpty,
@@ -356,24 +355,16 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
 
   /// "Or start from": Outlook signs in on Microsoft's page, Gmail on
   /// Google's when this build can (else with an app password), iCloud and
-  /// Fastmail ask for their app password right away, PEC first for its
-  /// provider.
+  /// Fastmail ask for their app password right away.
   void _startFrom(int i) => switch (i) {
     0 when _oauthInfo('google')?.builtIn ?? false => _pickOAuth('google'),
     0 => _pick(MailProvider.gmail),
     1 => _pickOAuth('microsoft'),
     2 => _pick(MailProvider.icloud),
-    3 => _pick(MailProvider.fastmail),
-    _ => _go(_Step.pec),
+    _ => _pick(MailProvider.fastmail),
   };
 
-  static const _startFromLabels = [
-    'Gmail',
-    'Outlook',
-    'iCloud',
-    'Fastmail',
-    'PEC',
-  ];
+  static const _startFromLabels = ['Gmail', 'Outlook', 'iCloud', 'Fastmail'];
 
   void _pickOAuth(String provider) {
     _oauth = provider;
@@ -386,12 +377,11 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     _go(_Step.provider);
   }
 
-  /// One step back: a PEC provider's password goes back to the providers.
-  /// Whatever password is in the field was typed for the address shown with
-  /// it, so it is kept for that address only.
+  /// Back to the address. Whatever password is in the field was typed for
+  /// the address shown with it, so it is kept for that address only.
   void _back() {
     _passwordFor = _email.text.trim();
-    _go(_step == _Step.provider && _provider!.isPec ? _Step.pec : _Step.email);
+    _go(_Step.email);
   }
 
   /// The manual form keeps what was typed in it for this address; for
@@ -426,7 +416,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
 
   void _submit() => switch (_step) {
     _Step.email => _lookUp(),
-    _Step.pec => null,
     _Step.oauth => _connectOAuth(),
     _ => _connect(),
   };
@@ -588,9 +577,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
 
   /// Connects with a provider's own servers and its app password.
   Future<void> _connectProvider(MailProvider p) async {
-    final name = _name.text.trim().isEmpty
-        ? (p.isPec ? 'PEC' : p.label)
-        : _name.text.trim();
+    final name = _name.text.trim().isEmpty ? p.label : _name.text.trim();
     final email = _email.text.trim();
     final password = p.password(_password.text);
     try {
@@ -638,7 +625,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       _Step.email => null,
       _Step.found => 'Found settings',
       _Step.manual => 'Manual setup',
-      _Step.pec => 'PEC',
       _Step.provider => _provider?.label,
       _Step.oauth => 'Sign in with ${_oauthName(_oauth ?? '')}',
     };
@@ -798,7 +784,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       _Step.email => (1, l.whatsYourEmail),
       _Step.found => (2, l.weFoundSettings),
       _Step.manual => (2, l.setUpManually),
-      _Step.pec => (2, l.pecWhichProvider),
       _Step.provider => (2, _provider!.title(l)),
       _Step.oauth => (2, l.oauthSignInWith(_oauthName(_oauth!))),
     };
@@ -835,14 +820,11 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
             _Step.email => _emailStep(context),
             _Step.found => _foundStep(context),
             _Step.manual => _manualStep(context),
-            _Step.pec => _pecStep(context),
             _Step.provider => _providerStep(context),
             _Step.oauth => _oauthStep(context),
           },
-          if (_step != _Step.pec) ...[
-            const SizedBox(height: 24),
-            _actions(context),
-          ],
+          const SizedBox(height: 24),
+          _actions(context),
           if (_error != null) ...[
             const SizedBox(height: 14),
             Column(
@@ -921,24 +903,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     ];
   }
 
-  /// Which provider runs the PEC mailbox.
-  List<Widget> _pecStep(BuildContext context, {bool phone = false}) {
-    final c = PiumaTheme.of(context);
-    final l = AppLocalizations.of(context);
-    return [
-      Text(
-        l.pecWhichProviderHint,
-        style: TextStyle(fontSize: 15, color: c.muted),
-      ),
-      const SizedBox(height: 24),
-      ProviderGrid(
-        labels: [for (final p in MailProvider.pec) p.shortLabel],
-        phone: phone,
-        onPick: (i) => _pick(MailProvider.pec[i]),
-      ),
-    ];
-  }
-
   /// A provider's steps for its app password, the address and the
   /// password.
   List<Widget> _providerStep(BuildContext context) {
@@ -961,7 +925,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         context,
         autofocus: _emailReady,
         label: p.passwordLabel(l),
-        mono: !p.isPec,
+        mono: true,
         hint: p.example,
       ),
     ];
@@ -1323,7 +1287,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     _Step.email => (l.continueAction, l.lookingUp),
     _Step.found => (l.connect, l.connecting),
     _Step.manual => (l.verifyAndConnect, l.connecting),
-    _Step.pec || _Step.provider => (l.connect, l.connecting),
+    _Step.provider => (l.connect, l.connecting),
     _Step.oauth => (l.oauthSignInWith(_oauthName(_oauth!)), l.oauthWaiting),
   };
 
@@ -1587,7 +1551,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       _Step.email => (1, l.whatsYourEmail),
       _Step.found => (2, l.weFoundSettings),
       _Step.manual => (2, l.setUpManually),
-      _Step.pec => (2, l.pecWhichProvider),
       _Step.provider => (2, _provider!.title(l)),
       _Step.oauth => (2, l.oauthSignInWith(_oauthName(_oauth!))),
     };
@@ -1697,7 +1660,6 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                   _Step.email => _phoneEmail(context, action),
                   _Step.found => _phoneFound(context),
                   _Step.manual => _phoneManual(context),
-                  _Step.pec => _pecStep(context, phone: true),
                   _Step.provider => _providerStep(context),
                   _Step.oauth => _oauthStep(context),
                 },
@@ -1732,7 +1694,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
               ),
             ),
           )
-        else if (_step != _Step.pec)
+        else
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
             child: action,

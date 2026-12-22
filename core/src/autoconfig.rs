@@ -183,24 +183,6 @@ fn preset(domain: &str) -> Option<(Server, Server)> {
             server("imaps.aruba.it", 993, Tls),
             server("smtps.aruba.it", 465, Tls),
         ),
-        // Certified mail (PEC): Aruba, InfoCert Legalmail, Poste Italiane
-        // and Namirial.
-        "pec.it" => (
-            server("imaps.pec.aruba.it", 993, Tls),
-            server("smtps.pec.aruba.it", 465, Tls),
-        ),
-        "legalmail.it" => (
-            server("mbox.cert.legalmail.it", 993, Tls),
-            server("sendm.cert.legalmail.it", 465, Tls),
-        ),
-        "postecert.it" => (
-            server("mail.postecert.it", 993, Tls),
-            server("mail.postecert.it", 465, Tls),
-        ),
-        "sicurezzapostale.it" => (
-            server("imaps.sicurezzapostale.it", 993, Tls),
-            server("smtps.sicurezzapostale.it", 465, Tls),
-        ),
         _ => return None,
     })
 }
@@ -220,10 +202,6 @@ const PRESET_DOMAINS: &[&str] = &[
     "alice.it",
     "fastwebnet.it",
     "aruba.it",
-    "pec.it",
-    "legalmail.it",
-    "postecert.it",
-    "sicurezzapostale.it",
 ];
 
 /// Whether `host` is a server of a provider the engine knows (an OAuth
@@ -251,11 +229,9 @@ pub fn well_known_host(host: &str) -> bool {
 pub fn by_mx(host: &str) -> Option<(Server, Server)> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let under = |suffix: &str| host == suffix || host.ends_with(&format!(".{suffix}"));
-    let provider = if under("pec.aruba.it") {
-        "pec.it"
-    } else if under("cert.legalmail.it") {
-        "legalmail.it"
-    } else if under("aruba.it") {
+    // Aruba's certified mail (PEC) has servers of its own, not the ones of
+    // its ordinary mail.
+    let provider = if under("aruba.it") && !under("pec.aruba.it") {
         "aruba.it"
     } else if let Some(p) = crate::oauth::for_mx(&host) {
         return Some((p.imap(), p.smtp()));
@@ -279,6 +255,8 @@ fn trusted_settings(s: &Settings, domain: &str) -> bool {
         host == domain
             || host.ends_with(&format!(".{domain}"))
             || by_mx(&host).is_some()
+            // Aruba's servers for certified mail, which `by_mx` leaves out.
+            || host.ends_with(".pec.aruba.it")
             || crate::oauth::providers()
                 .iter()
                 .any(|p| p.imap().host == host || p.smtp().host == host)
@@ -455,7 +433,7 @@ mod tests {
             "smtp.gmail.com",
             "imap.mail.me.com",
             "imapmail.libero.it",
-            "smtps.pec.aruba.it",
+            "smtps.aruba.it",
         ] {
             assert!(well_known_host(host), "{host}");
         }
@@ -507,14 +485,6 @@ mod tests {
             known("matteo@aruba.it").unwrap().imap.host,
             "imaps.aruba.it"
         );
-        assert_eq!(
-            known("matteo@pec.it").unwrap().smtp,
-            server("smtps.pec.aruba.it", 465, Security::Tls)
-        );
-        assert_eq!(
-            known("studio@legalmail.it").unwrap().imap.host,
-            "mbox.cert.legalmail.it"
-        );
         assert_eq!(known("matteo@studio.it"), None);
         assert_eq!(known("not an address"), None);
     }
@@ -555,6 +525,10 @@ mod tests {
         )
         .unwrap();
         assert!(trusted_settings(&aruba, "bottegalume.example"));
+        let mut certified = aruba.clone();
+        certified.imap.host = "imaps.pec.aruba.it".into();
+        certified.smtp.host = "smtps.pec.aruba.it".into();
+        assert!(trusted_settings(&certified, "bottegalume.example"));
         let own = parse(XML, "matteo@studio.it", Source::Published).unwrap();
         assert!(trusted_settings(&own, "studio.it"));
         for host in ["studio.it", "IMAP.STUDIO.IT.", "imap.eu.studio.it"] {
@@ -593,11 +567,8 @@ mod tests {
             by_mx("in1-smtp.messagingengine.com").unwrap().0.host,
             "imap.fastmail.com"
         );
-        // A custom PEC domain at Aruba gets the PEC servers.
-        assert_eq!(
-            by_mx("mx.pec.aruba.it").unwrap().0.host,
-            "imaps.pec.aruba.it"
-        );
+        // A PEC domain at Aruba doesn't get the servers of ordinary mail.
+        assert_eq!(by_mx("mx.pec.aruba.it"), None);
         assert_eq!(by_mx("mx.notaruba.it"), None);
         assert_eq!(by_mx("mail.studio.it"), None);
     }

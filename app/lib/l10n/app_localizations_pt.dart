@@ -2786,110 +2786,6 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
-  String pecCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count e-mails certificados',
-      one: '1 e-mail certificado',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String pecNotDelivered(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count não entregues',
-      one: '$count não entregue',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get pecSent => 'Enviado';
-
-  @override
-  String get pecAccepted => 'Aceito';
-
-  @override
-  String get pecDelivered => 'Entregue';
-
-  @override
-  String get pecFailed => 'Não entregue';
-
-  @override
-  String pecTo(String who) {
-    return 'Para $who';
-  }
-
-  @override
-  String pecToMany(int count, int delivered) {
-    return 'Para $count destinatários · $delivered de $count entregues';
-  }
-
-  @override
-  String pecAcceptedAt(String when) {
-    return 'Aceito $when';
-  }
-
-  @override
-  String pecDeliveredAt(String when) {
-    return 'Entregue $when';
-  }
-
-  @override
-  String pecFailedAt(String when) {
-    return 'Não entregue · $when';
-  }
-
-  @override
-  String pecReasonAt(String reason, String when) {
-    return '$reason · $when';
-  }
-
-  @override
-  String get pecOpen => 'Abrir';
-
-  @override
-  String pecReceipt(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Recibos',
-      one: 'Recibo',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String pecSaved(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count recibos salvos em Downloads',
-      one: 'Recibo salvo em Downloads',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get pecNotSaved => 'Não foi possível salvar o recibo';
-
-  @override
-  String get pecNote =>
-      'Os recibos ficam fora da caixa de entrada e se juntam na mensagem a que pertencem. Recibo salva a prova assinada como arquivo.';
-
-  @override
-  String get pecUnverified => 'Não verificado';
-
-  @override
-  String pecUnverifiedNote(String status) {
-    return 'Indica “$status”, mas não foi possível verificar a assinatura do provedor: não vale como prova.';
-  }
-
-  @override
   String get pickDateTime => 'Escolher data e hora';
 
   @override
@@ -3461,24 +3357,6 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get apiToken => 'Token de API';
-
-  @override
-  String get pecWhichProvider => 'Quem gerencia sua PEC?';
-
-  @override
-  String get pecWhichProviderHint =>
-      'O e-mail certificado vem com os servidores do seu provedor.';
-
-  @override
-  String signInToPec(String provider) {
-    return 'Entrar em $provider';
-  }
-
-  @override
-  String get pecStep1 => 'Use o endereço PEC completo.';
-
-  @override
-  String get pecStep2 => 'Use a senha da caixa, a mesma do webmail.';
 
   @override
   String get verifiedSenderSetting => 'Mostrar remetente verificado';
@@ -4819,9 +4697,6 @@ class AppLocalizationsPt extends AppLocalizations {
   String get vaultCatDocuments => 'Documentos';
 
   @override
-  String get vaultCatCertified => 'E-mail certificado';
-
-  @override
   String vaultOnWayCount(int count) {
     return '$count a caminho';
   }
@@ -4922,11 +4797,6 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String vaultCountMoney(int count, String money) {
     return '$count · $money';
-  }
-
-  @override
-  String vaultCertDelivered(int count) {
-    return '$count entregues';
   }
 
   @override

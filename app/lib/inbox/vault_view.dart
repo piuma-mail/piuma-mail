@@ -21,9 +21,6 @@ const _toShipKept = Duration(days: 14);
 /// Sales stay in their category this long after their last email.
 const _saleKept = Duration(days: 60);
 
-/// A certified email stays this long after its last receipt.
-const _certifiedKept = Duration(days: 30);
-
 /// How far ahead a renewal, a plan's end or a deadline needs you.
 const _soon = 7;
 
@@ -62,7 +59,6 @@ enum VaultCategory {
   bookings,
   vouchers,
   documents,
-  certified,
 }
 
 /// What needs you, most pressing first.
@@ -87,18 +83,14 @@ enum VaultNeedKind {
 
   /// A plan that ends within a week.
   ending,
-
-  /// Certified mail that was not delivered.
-  pecFailed,
 }
 
 /// One thing that needs you.
 class VaultNeed {
-  const VaultNeed(this.kind, {this.card, this.pec, this.day});
+  const VaultNeed(this.kind, {required this.card, this.day});
 
   final VaultNeedKind kind;
-  final VaultCard? card;
-  final PecMessage? pec;
+  final VaultCard card;
 
   /// The day it is about: due, ship by, pick up by, renews, ends.
   final DateTime? day;
@@ -282,13 +274,9 @@ bool _isLeg(VaultCard c) =>
 /// The Vault's cards sorted for the screen: what needs you first, what
 /// happens today, what is on its way, then each category.
 class VaultView {
-  VaultView(
-    List<VaultCard> cards,
-    DateTime now, {
-    Map<String, bool>? placed,
-    List<PecMessage> certified = const [],
-  }) : now = now,
-       today = _day(now) {
+  VaultView(List<VaultCard> cards, DateTime now, {Map<String, bool>? placed})
+    : now = now,
+      today = _day(now) {
     bool paid(VaultCard c) => placed?[c.key] ?? c.paid;
     int ago(DateTime d) => vaultDaysTo(today, d);
     int ahead(DateTime d) => vaultDaysTo(d, today);
@@ -434,21 +422,6 @@ class VaultView {
     sales.sort((a, b) => b.row.receivedAt.compareTo(a.row.receivedAt));
     delivered.sort((a, b) => b.row.receivedAt.compareTo(a.row.receivedAt));
 
-    // What went wrong first, then what is on its way, then what arrived.
-    this.certified.addAll(
-      certified.where((m) => now.difference(m.stageAt) <= _certifiedKept),
-    );
-    int rank(PecMessage m) => switch (m.stage) {
-      PecStage.failed => 0,
-      PecStage.accepted => 1,
-      PecStage.delivered => 2,
-    };
-    this.certified.sort(
-      (a, b) => rank(a) != rank(b)
-          ? rank(a).compareTo(rank(b))
-          : b.stageAt.compareTo(a.stageAt),
-    );
-
     // Needs you, most pressing first.
     for (final c in failed) {
       needs.add(VaultNeed(VaultNeedKind.failed, card: c));
@@ -479,9 +452,6 @@ class VaultView {
           p.card.status == 'renews') {
         needs.add(VaultNeed(VaultNeedKind.renews, card: p.card, day: renews));
       }
-    }
-    for (final m in this.certified.where((m) => m.stage == PecStage.failed)) {
-      needs.add(VaultNeed(VaultNeedKind.pecFailed, pec: m));
     }
   }
 
@@ -532,9 +502,6 @@ class VaultView {
   final vouchers = <VaultCard>[];
   final documents = <VaultCard>[];
 
-  /// Messages sent from PEC mailboxes, with their receipts.
-  final certified = <PecMessage>[];
-
   /// What needs you, most pressing first.
   final needs = <VaultNeed>[];
 
@@ -546,9 +513,6 @@ class VaultView {
           now.difference(s.row.receivedAt) <= _toShipKept)
         s,
   ];
-
-  int get notDelivered =>
-      certified.where((m) => m.stage == PecStage.failed).length;
 
   /// What the inbox tile and the sidebar count: what needs you.
   int get waiting => needs.length;
@@ -635,7 +599,6 @@ class VaultView {
     VaultCategory.bookings => bookings.length,
     VaultCategory.vouchers => vouchers.length,
     VaultCategory.documents => documents.length,
-    VaultCategory.certified => certified.length,
   };
 
   /// Whether something in a category needs you: its tile's dot.
@@ -662,7 +625,6 @@ class VaultView {
       (v) => v.until != null && vaultDaysTo(v.until!, today) <= _voucherSoon,
     ),
     VaultCategory.documents => false,
-    VaultCategory.certified => notDelivered > 0,
   };
 
   /// The categories with something in them, in tile order.

@@ -249,8 +249,8 @@ pub struct MessageSummary {
     pub list: ListInfo,
 }
 
-/// What the headers say about mail sent by a machine: a newsletter's list
-/// headers, or a certified-mail receipt's.
+/// What the headers say about mail sent by a machine, such as a newsletter's
+/// list headers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListInfo {
     /// A newsletter: bulk mail one can leave, not a discussion list.
@@ -263,9 +263,6 @@ pub struct ListInfo {
     /// Bulk or automatic mail, by its headers: Precedence bulk, list or
     /// junk, or an Auto-Submitted other than "no".
     pub bulk: bool,
-    /// A receipt from a certified-mail (PEC) provider, kept out of the
-    /// inbox and shown in the Vault.
-    pub receipt: Option<crate::pec::Receipt>,
 }
 
 /// What answering a message needs from its headers.

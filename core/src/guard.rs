@@ -93,7 +93,6 @@ fn static_file(file: &str) -> &'static str {
         "files.rs",
         "sender_auth.rs",
         "newsletter.rs",
-        "pec.rs",
         "rich.rs",
         "impostor.rs",
         "remote.rs",
