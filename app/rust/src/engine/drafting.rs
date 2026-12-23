@@ -1,15 +1,19 @@
 //! Drafts: saved on the server, kept here while it can't be reached.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use piuma_core::drafts::{self, DraftCopy, ServerDrafts, UploadClaim};
 use piuma_core::remote::{Remote, RemoteError};
 use piuma_core::store::WaitingDraft;
-use piuma_core::{imap, smtp, Account, AccountId, Folder, Login};
+use piuma_core::{imap, smtp, Account, AccountId, Login, StoreError};
 
 use super::account_setup::signed_in;
 use super::composing::{body_marks, core_draft, draft_signature_key, image_data};
 use super::connections::{engine, hold, store};
 use super::now_secs;
+use super::one_at_a_time::Turn;
+use super::sending::outbox_sender;
 use super::watchers::emit;
 use crate::api::engine::{
     EngineError, ErrorKind, MessageRef, OutgoingFile, OutgoingMessage, SyncEvent, SyncEventKind,
@@ -19,86 +23,95 @@ pub(crate) async fn save_draft(message: OutgoingMessage) -> Result<MessageRef, E
     let engine = engine()?;
     let id = AccountId(message.account_id);
     let (account, password) = signed_in(id)?;
-    let waiting = message.draft.as_ref().and_then(waiting_id);
-    let earlier = match waiting {
-        Some(w) => store()?.waiting_draft(w)?.and_then(|d| {
-            d.earlier.map(|(a, mailbox, uid)| MessageRef {
-                account_id: a.0,
-                mailbox,
-                uid,
-            })
-        }),
-        None => message.draft.clone(),
-    };
+    let before = message.draft.clone();
+    let waiting = before.as_ref().and_then(waiting_id);
     let picked = message.signature_picked.then(|| {
         message
             .signature_id
             .map_or_else(|| "none".to_owned(), |s| s.to_string())
     });
-    let raw = smtp::build_unsent(&core_draft(&account, message)?)?;
-    let message_id = raw
+    let mail = smtp::build_unsent(&core_draft(&account, message)?)?;
+    let message_id = mail
         .headers()
         .get_raw("Message-ID")
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let raw = raw.formatted();
+    let draft = WaitingDraft {
+        id: 0,
+        account: id,
+        raw: mail.formatted(),
+        message_id,
+        earlier: None,
+        signature: picked.clone(),
+        version: 0,
+    };
+    let me = upload_name();
+    // A draft that already waits here is written here first, and claimed:
+    // whatever happens to the upload, what is on this device is the newest,
+    // and an upload of the one before no longer counts.
+    let (held, earlier) = {
+        let store = store()?;
+        match (waiting, &before) {
+            (Some(w), _) => match store.take_waiting_draft(w, &draft, &me, now_secs())? {
+                Some(d) => {
+                    let earlier = d.earlier.clone();
+                    (Some(d), earlier)
+                }
+                None => (None, store.uploaded_draft(w)?),
+            },
+            (None, Some(c)) => {
+                let copy = store.draft_copy(AccountId(c.account_id), &c.mailbox, c.uid)?;
+                (None, Some(copy))
+            }
+            (None, None) => (None, None),
+        }
+    };
     let shared = engine.store.clone();
-    let earlier_here = earlier.as_ref().filter(|e| e.account_id == id.0).cloned();
-    let (to_append, wanted) = (raw.clone(), message_id.clone());
+    let (sent, in_place_of, ours) = (draft.clone(), earlier.clone(), held.clone());
     let saved = engine
         .runtime
         .spawn(async move {
+            let _claim = ours.as_ref().map(|d| UploadClaim::new(&shared, d.id, &me));
             let mut conn = Remote::open(&account, &password).await?;
             conn.learn_roles(&shared, id)?;
-            let folder = conn.append_draft(&to_append).await?;
-            if let Some(e) = &earlier_here {
-                conn.erase(&shared, id, &e.mailbox, &[e.uid]).await?;
-            }
-            hold(&shared)?.set_folder_role(id, Folder::Drafts, &folder)?;
-            conn.sync_mailbox(&shared, id, &folder).await?;
+            let saved = drafts::save(
+                &shared,
+                id,
+                &mut ServerDrafts {
+                    conn: &mut conn,
+                    store: &shared,
+                    account: id,
+                },
+                &sent.raw,
+                &sent.message_id,
+                in_place_of.as_ref(),
+                ours.as_ref().map(|d| (d, me.as_str())),
+            )
+            .await?;
             conn.close().await;
-            let uid = hold(&shared)?.uid_of(id, &folder, &wanted)?;
-            Ok::<_, RemoteError>((folder, uid))
+            Ok::<_, RemoteError>(saved)
         })
         .await
         .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
     let saved = match saved {
         Err(e) if e.is_offline() => {
-            let kept = store()?.keep_waiting_draft(
-                &WaitingDraft {
-                    id: 0,
-                    account: id,
-                    raw,
-                    message_id,
-                    earlier: earlier.map(|e| (AccountId(e.account_id), e.mailbox, e.uid)),
-                    signature: picked,
-                },
-                waiting,
-                now_secs(),
-            )?;
-            return Ok(MessageRef {
-                account_id: id.0,
-                mailbox: String::new(),
-                uid: kept as u32,
-            });
+            let kept = keep_offline(draft, held.map(|d| d.id), earlier)?;
+            return Ok(waiting_ref(id, kept));
         }
         other => other?,
     };
-    if let Some(w) = waiting {
-        store()?.drop_waiting_draft(w)?;
+    if let Some(e) = earlier.filter(|_| saved.replaced) {
+        store()?.remove_setting(&draft_signature_key(&copy_ref(&e)))?;
+        if e.account != id {
+            engine.runtime.spawn(erase_copies(vec![e])).await.ok();
+        }
     }
-    if let Some(e) = &earlier {
-        store()?.remove_setting(&draft_signature_key(e))?;
-    }
-    if let Some(e) = earlier.filter(|e| e.account_id != id.0) {
-        erase_draft(e).await.ok();
-    }
-    match saved {
-        (mailbox, Some(uid)) => {
+    match (saved.uid, held) {
+        (Some(uid), _) => {
             let copy = MessageRef {
                 account_id: id.0,
-                mailbox,
+                mailbox: saved.mailbox,
                 uid,
             };
             if let Some(picked) = picked {
@@ -106,34 +119,107 @@ pub(crate) async fn save_draft(message: OutgoingMessage) -> Result<MessageRef, E
             }
             Ok(copy)
         }
-        _ => Err(EngineError::new(
+        // Found by the number it waited with, once the server shows it.
+        (None, Some(d)) => Ok(waiting_ref(id, d.id)),
+        (None, None) => Err(EngineError::new(
             ErrorKind::Other,
             "the saved draft is not on the server",
         )),
     }
 }
 
+/// Keeps a draft whose server can't be reached, and gives the number it
+/// waits with. `held` is the one it was written over already.
+fn keep_offline(
+    draft: WaitingDraft,
+    held: Option<i64>,
+    earlier: Option<DraftCopy>,
+) -> Result<i64, EngineError> {
+    let store = store()?;
+    let mut earlier = earlier;
+    if let Some(w) = held {
+        // The line may have dropped right after the server took it.
+        if store.waiting_draft(w)?.is_some() || store.waiting_draft_went_up(w)? {
+            return Ok(w);
+        }
+        // Deleted meanwhile, with its earlier copy; what is being written
+        // is still kept.
+        earlier = None;
+    }
+    Ok(store.keep_waiting_draft(&WaitingDraft { earlier, ..draft }, None, now_secs())?)
+}
+
+/// A name for one upload of drafts that no other has, in this process or
+/// another.
+fn upload_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-{}",
+        outbox_sender(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 /// The waiting draft a copy names: it has no mailbox, and its uid is the
-/// waiting row.
+/// number it waits with.
 pub(super) fn waiting_id(draft: &MessageRef) -> Option<i64> {
     draft.mailbox.is_empty().then_some(draft.uid as i64)
 }
 
+fn waiting_ref(account: AccountId, id: i64) -> MessageRef {
+    MessageRef {
+        account_id: account.0,
+        mailbox: String::new(),
+        uid: id as u32,
+    }
+}
+
+pub(super) fn copy_ref(copy: &DraftCopy) -> MessageRef {
+    MessageRef {
+        account_id: copy.account.0,
+        mailbox: copy.mailbox.clone(),
+        uid: copy.uid,
+    }
+}
+
 /// Forgets a draft waiting on this device, when the copy names one, and
-/// gives the server copy it was to replace. Other copies come back as they are.
+/// gives the server copy it leaves behind (the one it was to replace, or
+/// itself if it went up meanwhile). Other copies come back as they are.
 pub(super) fn settle_waiting(draft: Option<MessageRef>) -> Result<Option<MessageRef>, EngineError> {
     let Some(draft) = draft else { return Ok(None) };
     let Some(w) = waiting_id(&draft) else {
         return Ok(Some(draft));
     };
     let store = store()?;
-    let earlier = store.waiting_draft(w)?.and_then(|d| d.earlier);
-    store.drop_waiting_draft(w)?;
-    Ok(earlier.map(|(a, mailbox, uid)| MessageRef {
-        account_id: a.0,
-        mailbox,
-        uid,
-    }))
+    let left = store.all_or_nothing::<_, StoreError>(|s| s.settle_waiting_draft(w))?;
+    match left {
+        Some(copy) if store.draft_copy_holds(&copy)? => Ok(Some(copy_ref(&copy))),
+        _ => Ok(None),
+    }
+}
+
+/// Erases copies of drafts, each on its own account's server. One whose
+/// account can't be opened stays, an extra draft; it is never looked for
+/// in another account. Runs on the engine's runtime.
+pub(super) async fn erase_copies(copies: Vec<DraftCopy>) {
+    let Ok(engine) = engine() else { return };
+    let shared = &engine.store;
+    for (id, copies) in drafts::by_account(copies) {
+        let Ok((account, password)) = signed_in(id) else {
+            continue;
+        };
+        let Ok(mut conn) = Remote::open(&account, &password).await else {
+            continue;
+        };
+        let mut folder = ServerDrafts {
+            conn: &mut conn,
+            store: shared,
+            account: id,
+        };
+        drafts::erase_copies(shared, id, &copies, &mut folder).await;
+        conn.close().await;
+        emit(SyncEvent::new(SyncEventKind::Synced, id.0));
+    }
 }
 
 /// Accounts whose waiting drafts are going up, so nothing goes twice.
@@ -145,71 +231,46 @@ static SAVING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 pub(crate) fn save_waiting_drafts(account: Account, password: Login) {
     let Ok(engine) = engine() else { return };
     let id = account.id;
-    let waiting = hold(&engine.store)
+    let none = hold(&engine.store)
         .and_then(|s| s.waiting_drafts(id))
-        .unwrap_or_default();
-    {
-        let mut saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-        if waiting.is_empty() || saving.contains(&id.0) {
-            return;
-        }
-        saving.push(id.0);
+        .map_or(true, |w| w.is_empty());
+    if none {
+        return;
     }
+    let Some(turn) = Turn::take(&SAVING, id.0) else {
+        return;
+    };
     let shared = engine.store.clone();
     engine.runtime.spawn(async move {
-        let mut elsewhere = Vec::new();
-        let saved = async {
-            let mut conn = Remote::open(&account, &password).await?;
-            conn.learn_roles(&shared, id)?;
-            let mut folder = None;
-            for d in &waiting {
-                let into = conn.append_draft(&d.raw).await?;
-                match &d.earlier {
-                    Some((a, mailbox, uid)) if *a == id => {
-                        conn.erase(&shared, id, mailbox, &[*uid]).await.ok();
-                    }
-                    Some((a, mailbox, uid)) => elsewhere.push(MessageRef {
-                        account_id: a.0,
-                        mailbox: mailbox.clone(),
-                        uid: *uid,
-                    }),
-                    None => {}
-                }
-                hold(&shared)?.drop_waiting_draft(d.id)?;
-                folder = Some(into);
-            }
-            if let Some(folder) = &folder {
-                hold(&shared)?.set_folder_role(id, Folder::Drafts, folder)?;
-                conn.sync_mailbox(&shared, id, folder).await?;
-                let store = hold(&shared)?;
-                for d in &waiting {
-                    let (Some(picked), Ok(Some(uid))) =
-                        (&d.signature, store.uid_of(id, folder, &d.message_id))
-                    else {
-                        continue;
-                    };
-                    let copy = MessageRef {
-                        account_id: id.0,
-                        mailbox: folder.clone(),
-                        uid,
-                    };
-                    store.set_setting(&draft_signature_key(&copy), picked).ok();
+        let _turn = turn;
+        let Ok(mut conn) = Remote::open(&account, &password).await else {
+            return;
+        };
+        if conn.learn_roles(&shared, id).is_err() {
+            return;
+        }
+        let mut folder = ServerDrafts {
+            conn: &mut conn,
+            store: &shared,
+            account: id,
+        };
+        let up = drafts::upload_waiting(&shared, id, &mut folder, &upload_name()).await;
+        conn.close().await;
+        if let Ok(store) = hold(&shared) {
+            for (copy, picked) in &up.saved {
+                if let Some(picked) = picked {
+                    let key = draft_signature_key(&copy_ref(copy));
+                    store.set_setting(&key, picked).ok();
                 }
             }
-            conn.close().await;
-            Ok::<_, RemoteError>(())
         }
-        .await;
-        SAVING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|a| *a != id.0);
-        for e in elsewhere {
-            erase_draft(e).await.ok();
+        if let Some(e) = &up.stopped {
+            log::warn!("drafts waiting on this device: {e}");
         }
-        if saved.is_ok() {
+        if up.stopped.is_none() || !up.saved.is_empty() {
             emit(SyncEvent::new(SyncEventKind::Synced, id.0));
         }
+        erase_copies(up.elsewhere).await;
     });
 }
 
@@ -242,14 +303,25 @@ async fn erase_draft(draft: MessageRef) -> Result<(), EngineError> {
 
 pub(crate) async fn open_draft(draft: MessageRef) -> Result<OutgoingMessage, EngineError> {
     let engine = engine()?;
+    let mut draft = draft;
+    let here = match waiting_id(&draft) {
+        Some(w) => {
+            let store = store()?;
+            let here = store.waiting_draft(w)?;
+            if here.is_none() {
+                // It went up since the list was read.
+                if let Some(copy) = store.uploaded_draft(w)? {
+                    draft = copy_ref(&copy);
+                }
+            }
+            here
+        }
+        None => None,
+    };
     let id = AccountId(draft.account_id);
     let (account, password) = signed_in(id)?;
     let (mailbox, uid) = (draft.mailbox.clone(), draft.uid);
     let shared = engine.store.clone();
-    let here = match waiting_id(&draft) {
-        Some(w) => store()?.waiting_draft(w)?,
-        None => None,
-    };
     let (raw, picked) = match here {
         Some(d) => (d.raw, d.signature),
         None => {

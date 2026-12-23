@@ -20,6 +20,7 @@ pub mod contact_groups;
 pub mod contacts;
 pub mod dates;
 pub mod dav;
+pub mod drafts;
 pub mod eml;
 pub mod envelope;
 pub mod features;

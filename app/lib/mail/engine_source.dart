@@ -39,6 +39,7 @@ import 'mail_source.dart';
 import 'recipient_suggestions.dart';
 import 'resubscribe.dart';
 import 'on_device_model.dart';
+import 'outbox_retry.dart';
 import 'phone_files.dart';
 
 part 'engine_source/accounts.dart';
@@ -139,7 +140,7 @@ class EngineMailSource extends MailSource
 
   @override
   void dispose() {
-    _outboxTimer?.cancel();
+    _outboxRetry.dispose();
     _roundTimer?.cancel();
     _pairTimer?.cancel();
     _askTimer?.cancel();

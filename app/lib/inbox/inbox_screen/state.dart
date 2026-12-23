@@ -155,8 +155,18 @@ class _InboxScreenState extends State<InboxScreen> {
   Draft? _composing;
   String? _composeError;
 
-  /// Bumped so a reopened pane starts from its new draft.
+  /// Bumped so a reopened pane starts from its new draft, and so what a
+  /// pane closed since still has to say doesn't close the one open now.
   int _composeRound = 0;
+
+  /// The open pane's, one per round: it carries what is being written, with
+  /// the selection, the files and the save to come, wherever the layouts
+  /// put compose as the window is resized or the tablet turned.
+  GlobalKey _composeKey = GlobalKey();
+
+  /// Bumped by each message asked for that takes a while to open (a draft,
+  /// a reply): only the last one asked for opens.
+  int _composeAsked = 0;
 
   /// The search panel is open over the inbox.
   bool _searching = false;
@@ -395,9 +405,10 @@ class _InboxScreenState extends State<InboxScreen> {
 
   VoidCallback? _stopArrivals;
 
-  /// Messages asked for while another was being written: each opens
-  /// when the one before is closed, so nothing written is replaced.
-  final _arrived = <ComposeArrival>[];
+  /// Messages asked for while another was being written, from outside or
+  /// here (a send that failed, a draft slow to open): each opens when the
+  /// one before is closed, so nothing written is replaced.
+  final _arrived = <VoidCallback>[];
 
   bool _shellSet = false;
 

@@ -231,6 +231,9 @@ class _ComposePaneState extends State<ComposePane> {
   final _slashButton = GlobalKey();
   final _bodyFocus = FocusNode();
   final _subjectFocus = FocusNode();
+
+  /// Keeps the keyboard in the subject when the layout changes.
+  final _subjectField = GlobalKey();
   final _scroll = ScrollController();
 
   /// The desktop's formatting pill, over the selected words.
@@ -323,14 +326,29 @@ class _ComposePaneState extends State<ComposePane> {
 
   /// The templates list is open.
   bool _picking = false;
-  late String _lastBody = _body.text;
+  late String _lastBody;
 
   /// Where the saved copy is, once there is one.
   late DraftCopy? _copy = widget.initial.copy;
 
+  /// Goes up with every change; [_savedRevision] is the last one a save
+  /// kept. A save says which one it took, so what is written while it
+  /// runs still counts as not saved.
+  int _revision = 0, _savedRevision = 0;
+
   /// Something changed since the last save.
-  bool _dirty = false;
+  bool get _dirty => _revision != _savedRevision;
   Timer? _saveTimer;
+
+  /// Send, Send later, Discard or Close is under way: another waits for
+  /// it, so nothing is sent or thrown away twice.
+  bool _ending = false;
+
+  /// It waits for the last save: no other starts after that one.
+  bool _settling = false;
+
+  /// This message was handed over; the pane only has to go.
+  bool _ended = false;
 
   /// Saves run one after the other.
   Future<void> _saves = Future.value();
@@ -354,7 +372,7 @@ class _ComposePaneState extends State<ComposePane> {
     });
   }
 
-  late String _lastText = _textNow;
+  late String _lastText;
 
   String get _textNow =>
       '${_subject.text}\u0000${_body.text}\u0000${_body.marks}';
@@ -368,26 +386,32 @@ class _ComposePaneState extends State<ComposePane> {
   }
 
   void _edited() {
-    if (widget.onSave == null) return;
-    _dirty = true;
+    _revision++;
+    _planSave();
+  }
+
+  /// Saves what is written once it pauses.
+  void _planSave() {
     _saveTimer?.cancel();
+    if (widget.onSave == null || _settling || _ended) return;
     _saveTimer = Timer(autosaveDelay, () {
       if (mounted) _save(_draft(commit: false));
     });
   }
 
-  /// Saves [d] after the saves before it. Returns where the copy is, or
-  /// null when it could not be saved.
+  /// Saves [d], what is written now, after the saves before it. Returns
+  /// where the copy is, or null when it could not be saved.
   Future<DraftCopy?> _save(Draft d) {
+    final revision = _revision;
+    final save = widget.onSave!;
     final result = _saves.then((_) async {
       if (d.isEmpty) return _copy;
-      _dirty = false;
       try {
-        _copy = await widget.onSave!(d.withCopy(_copy));
+        _copy = await save(d.withCopy(_copy));
+        _savedRevision = revision;
         _saveDone(true);
         return _copy;
       } catch (_) {
-        _dirty = true;
         _saveDone(false);
         return null;
       }
@@ -397,11 +421,11 @@ class _ComposePaneState extends State<ComposePane> {
   }
 
   void _close() {
+    if (_ending || _ended) return;
+    _ended = true;
     _saveTimer?.cancel();
-    final before = _to.length + _cc.length + _bcc.length;
+    // An address still being typed becomes a recipient: a change.
     final d = _draft();
-    // An address still being typed counts as a change.
-    if (_to.length + _cc.length + _bcc.length != before) _dirty = true;
     final Future<DraftCopy?>? saved = widget.onSave == null
         ? null
         : _dirty
@@ -412,16 +436,44 @@ class _ComposePaneState extends State<ComposePane> {
     widget.onClose(d.withCopy(_copy), saved);
   }
 
-  Future<void> _discard() async {
+  /// Runs what ends compose, unless something else is ending it already.
+  /// [action] says whether it did; when not, writing goes on.
+  Future<void> _end(Future<bool> Function() action) async {
+    if (_ending || _ended) return;
+    _ending = true;
+    try {
+      if (await action()) _ended = true;
+    } finally {
+      _ending = false;
+      _settling = false;
+      if (mounted && !_ended && _dirty) _planSave();
+    }
+  }
+
+  /// A save on its way finishes first, so its copy goes with the message;
+  /// none starts after it.
+  Future<void> _settle() async {
+    _settling = true;
     _saveTimer?.cancel();
     await _saves;
-    final d = _draft(commit: false);
-    widget.onDiscard?.call(d.withCopy(_copy));
   }
+
+  Future<void> _discard() => _end(() async {
+    await _settle();
+    if (!mounted) return false;
+    // Handed over before the pane goes, so going doesn't save it again.
+    _ended = true;
+    widget.onDiscard?.call(_draft(commit: false).withCopy(_copy));
+    return true;
+  });
 
   @override
   void initState() {
     super.initState();
+    // Before anything is typed: read later, they would take the first
+    // change for what was there.
+    _lastText = _textNow;
+    _lastBody = _body.text;
     _subject.addListener(_textEdited);
     _body.addListener(_textEdited);
     _body.addListener(_slashTyped);
@@ -433,6 +485,29 @@ class _ComposePaneState extends State<ComposePane> {
     if (!widget.phone) _pill.show();
     _body.addListener(_languageTyped);
     _loadExtras();
+  }
+
+  /// The window was resized, or the tablet turned, across the phone and
+  /// desktop layouts: the message stays as it is, selection included; only
+  /// what one layout shows and the other doesn't goes.
+  @override
+  void didUpdateWidget(ComposePane old) {
+    super.didUpdateWidget(old);
+    if (old.phone == widget.phone) return;
+    _listingIn = null;
+    _listed = const [];
+    _pickListed = null;
+    _formattingShown = _formatting;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.phone) {
+        _pillAt.value = null;
+        _pill.hide();
+      } else {
+        _pill.show();
+        _placePill();
+      }
+    });
   }
 
   bool _focusPlanned = false;
@@ -726,6 +801,11 @@ class _ComposePaneState extends State<ComposePane> {
   @override
   void dispose() {
     _saveTimer?.cancel();
+    // Taken away without being closed (the screen went, a message found
+    // was opened over it): what wasn't saved yet is, in Drafts.
+    if (!_ended && _dirty && widget.onSave != null) {
+      _save(_draft(commit: false)).ignore();
+    }
     _extras.languageTimer?.cancel();
     _noteTimer?.cancel();
     _subject.dispose();
@@ -797,14 +877,25 @@ class _ComposePaneState extends State<ComposePane> {
     fontSize: widget.phone ? 13 : 12.5,
   );
 
-  Future<void> _send() async {
+  Future<void> _send() => _end(() async {
     final d = _draft();
-    if (!_ready(d) || !await _checksPass(d)) return;
-    // A save on its way finishes first, so its copy goes when this is sent.
-    _saveTimer?.cancel();
-    await _saves;
+    if (!_ready(d) || !await _checksPass(d) || !mounted) return false;
+    final last = await _lastDraft();
+    if (last == null) return false;
     PiumaHaptics.sent();
-    widget.onSend(d.withCopy(_copy));
+    _ended = true;
+    widget.onSend(last);
+    return true;
+  });
+
+  /// What goes once the saves are done, with the copy they left: also what
+  /// was written while they ran. Null when that can't go, or the pane is
+  /// no longer there.
+  Future<Draft?> _lastDraft() async {
+    await _settle();
+    if (!mounted) return null;
+    final d = _draft();
+    return _ready(d) ? d.withCopy(_copy) : null;
   }
 
   /// Send's menu, from its caret or a long press on it (issue #14): the
@@ -839,25 +930,29 @@ class _ComposePaneState extends State<ComposePane> {
 
   /// Send later at [at], or at the time picked in the times of
   /// `FeatureSchedule`, after the same checks and save as Send.
-  Future<void> _sendLater({DateTime? at}) async {
+  Future<void> _sendLater({DateTime? at}) => _end(() async {
     final schedule = widget.onSchedule;
     final d = _draft();
-    if (schedule == null || !_ready(d) || !await _checksPass(d)) return;
-    if (!mounted) return;
+    if (schedule == null || !_ready(d) || !await _checksPass(d)) return false;
+    if (!mounted) return false;
     final names = d.recipients
         .map((a) => a.replaceAll(RegExp(r'\s*<.*>'), '').trim())
         .join(', ');
-    at ??= await showSendLater(
-      context,
-      now: (widget.now ?? DateTime.now)(),
-      to: names,
-      phone: widget.phone,
-    );
-    if (at == null || !mounted) return;
-    _saveTimer?.cancel();
-    await _saves;
-    schedule(_draft().withCopy(_copy), at);
-  }
+    final when =
+        at ??
+        await showSendLater(
+          context,
+          now: (widget.now ?? DateTime.now)(),
+          to: names,
+          phone: widget.phone,
+        );
+    if (when == null || !mounted) return false;
+    final last = await _lastDraft();
+    if (last == null) return false;
+    _ended = true;
+    schedule(last, when);
+    return true;
+  });
 
   /// Whether [d] can go: someone to send to, good addresses, files not too
   /// big. Otherwise it says why, above the bar.
@@ -1114,6 +1209,7 @@ class _ComposePaneState extends State<ComposePane> {
         label: l.subject,
         onTap: _subjectFocus.requestFocus,
         child: _BareField(
+          key: _subjectField,
           controller: _subject,
           focusNode: _subjectFocus,
           label: l.subject,
@@ -1662,6 +1758,21 @@ class _RecipientsFieldState extends State<_RecipientsField> {
     });
   }
 
+  /// The field was just put elsewhere, in another layout.
+  bool _moved = false;
+
+  /// Suggestions show in the pane on the phone and in a popover on the
+  /// desktop, measured from the field: those of the layout left behind go.
+  @override
+  void activate() {
+    super.activate();
+    _moved = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _moved = false;
+      if (mounted) _hide();
+    });
+  }
+
   @override
   void dispose() {
     _lookUpTimer?.cancel();
@@ -1868,7 +1979,10 @@ class _RecipientsFieldState extends State<_RecipientsField> {
 
   /// At most 420, and never past the window's edge less its margin.
   double _listWidth(BuildContext context) {
-    final box = _target.currentContext?.findRenderObject() as RenderBox?;
+    // Not laid out yet in its new place, so nowhere to measure from.
+    final box = _moved
+        ? null
+        : _target.currentContext?.findRenderObject() as RenderBox?;
     final left = box == null ? 0.0 : box.localToGlobal(Offset.zero).dx - 12;
     final room = MediaQuery.sizeOf(context).width - left - PiumaSpace.s16;
     return room.clamp(200.0, 420.0);

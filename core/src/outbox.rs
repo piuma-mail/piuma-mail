@@ -23,6 +23,7 @@
 use std::future::Future;
 use std::sync::Mutex;
 
+use crate::drafts::DraftCopy;
 use crate::model::{Account, AccountId};
 use crate::smtp::{Draft, Filing, Ready, SendError};
 use crate::store::{Store, StoreError};
@@ -82,8 +83,9 @@ pub struct Outgoing {
     pub account: AccountId,
     pub draft: Draft,
     pub ready: Ready,
-    /// Its copy in Drafts (mailbox, uid), deleted once it is sent.
-    pub saved: Option<(String, u32)>,
+    /// Its copy in Drafts, deleted once it is sent: not always in
+    /// [Self::account], whose sender may have been picked after saving.
+    pub saved: Option<DraftCopy>,
     /// When it is to go, in Unix seconds, for mail sent later; as soon as
     /// the server can be reached when None.
     pub send_at: Option<i64>,
@@ -99,7 +101,7 @@ pub struct Outgoing {
 pub struct Sent {
     pub id: i64,
     pub message_id: String,
-    pub saved: Option<(String, u32)>,
+    pub saved: Option<DraftCopy>,
     /// Whether its copy is in Sent, filed here or by the server; when
     /// not, the outbox keeps it and files it later.
     pub filed: Filing,

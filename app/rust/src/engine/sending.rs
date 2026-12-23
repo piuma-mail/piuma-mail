@@ -3,6 +3,7 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use piuma_core::drafts::{self, DraftCopy, ServerDrafts};
 use piuma_core::outbox::Outgoing;
 use piuma_core::remote::Remote;
 use piuma_core::smtp::{Draft, SendError};
@@ -11,8 +12,9 @@ use piuma_core::{outbox, remote, smtp, Account, AccountId, Login};
 use super::account_setup::signed_in;
 use super::composing::{body_marks, core_draft, image_data};
 use super::connections::{engine, store};
-use super::drafting::{save_waiting_drafts, settle_waiting};
+use super::drafting::{copy_ref, erase_copies, save_waiting_drafts, waiting_id};
 use super::now_secs;
+use super::one_at_a_time::Turn;
 use super::watchers::emit;
 use crate::api::engine::{
     Delivery, DeliveryKind, EngineError, ErrorKind, MessageRef, OutboxItem, OutboxState,
@@ -21,7 +23,15 @@ use crate::api::engine::{
 
 pub(crate) async fn send_message(message: OutgoingMessage) -> Result<SentMessage, EngineError> {
     let queued = queue_message(message, None, false)?;
-    let delivery = deliver_outgoing(queued.id).await?;
+    // In the outbox now, whatever comes of this try: an error here would
+    // have the app send it again.
+    let Ok(delivery) = deliver_outgoing(queued.id).await else {
+        return Ok(SentMessage {
+            message_id: queued.message_id,
+            filed: false,
+            queued: true,
+        });
+    };
     match delivery.kind {
         DeliveryKind::Sent => Ok(SentMessage {
             message_id: queued.message_id,
@@ -83,7 +93,8 @@ pub(super) struct Queued {
 }
 
 /// Every way of sending starts here: the message is built and written to
-/// the outbox, and only then goes, from there.
+/// the outbox, and only then goes, from there. An error means nothing was
+/// queued and the draft is where it was.
 fn queue_message(
     message: OutgoingMessage,
     send_at: Option<i64>,
@@ -96,23 +107,30 @@ fn queue_message(
     let saved = message.draft.clone();
     let remind_at = message.remind_at;
     let draft = core_draft(&account, message)?;
-    let queued = queue_draft(id, draft, saved, send_at, undo)?;
-    remind_sent(id, &queued.message_id, remind_at)?;
-    Ok(queued)
+    queue_draft(id, draft, saved, send_at, undo, remind_at)
 }
 
+/// Puts a message in the outbox. `saved` is its copy in Drafts, in
+/// whichever account that is, or the draft waiting on this device it was
+/// written in, which the outbox takes the place of; `remind_at` is the
+/// reminder picked in compose, kept by the Message-ID the mail goes with.
+/// All of it or, on an error, nothing.
 pub(super) fn queue_draft(
     account: AccountId,
     draft: Draft,
     saved: Option<MessageRef>,
     send_at: Option<i64>,
     undo: bool,
+    remind_at: Option<i64>,
 ) -> Result<Queued, EngineError> {
     let ready = smtp::ready(&draft)?;
     let message_id = ready.message_id.clone();
-    // The copy waiting on this device goes; the server copy is erased
-    // once the message is sent.
-    let saved = settle_waiting(saved)?.map(|d| (d.mailbox, d.uid));
+    let waiting = saved.as_ref().and_then(waiting_id);
+    let store = store()?;
+    let saved = match saved.filter(|_| waiting.is_none()) {
+        Some(s) => Some(store.draft_copy(AccountId(s.account_id), &s.mailbox, s.uid)?),
+        None => None,
+    };
     let out = Outgoing {
         account,
         draft,
@@ -122,21 +140,12 @@ pub(super) fn queue_draft(
         undo,
         redirect: false,
     };
-    let id = store()?.queue_outgoing(&out, now_secs())?;
+    let id = store.queue_message(&out, waiting, remind_at, now_secs())?;
     Ok(Queued {
         id,
         account,
         message_id,
     })
-}
-
-/// Keeps the reminder picked in compose, by the Message-ID the mail goes
-/// with.
-fn remind_sent(account: AccountId, message_id: &str, at: Option<i64>) -> Result<(), EngineError> {
-    if let Some(at) = at.filter(|_| !message_id.is_empty()) {
-        store()?.set_reply_reminder(account, message_id, Some(at))?;
-    }
-    Ok(())
 }
 
 impl Delivery {
@@ -346,6 +355,10 @@ pub(crate) fn reopen_outgoing(id: i64) -> Result<OutgoingMessage, EngineError> {
         return Err(EngineError::new(ErrorKind::Other, "a redirect"));
     }
     let out = take_outgoing(id)?;
+    let copy = match out.saved {
+        Some(copy) if store()?.draft_copy_holds(&copy).unwrap_or(false) => Some(copy_ref(&copy)),
+        _ => None,
+    };
     let d = out.draft;
     Ok(OutgoingMessage {
         account_id: out.account.0,
@@ -373,11 +386,7 @@ pub(crate) fn reopen_outgoing(id: i64) -> Result<OutgoingMessage, EngineError> {
         plain_text: d.plain_text,
         read_receipt: d.read_receipt,
         high_priority: d.high_priority,
-        draft: out.saved.map(|(mailbox, uid)| MessageRef {
-            account_id: out.account.0,
-            mailbox,
-            uid,
-        }),
+        draft: copy,
     })
 }
 
@@ -428,21 +437,13 @@ pub(super) fn send_outbox(account: Account, password: Login) {
 /// outbox is sent, from the app and from the background service.
 pub(crate) async fn deliver_outbox(account: &Account, password: &Login) {
     let Ok(engine) = engine() else { return };
-    let id = account.id;
-    {
-        let mut sending = SENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if sending.contains(&id.0) {
-            return;
-        }
-        sending.push(id.0);
-    }
+    let Some(turn) = Turn::take(&SENDING, account.id.0) else {
+        return;
+    };
     let shared = engine.store.clone();
     let mut courier = remote::AccountCourier::new(account, password);
     let sent = outbox::send(&shared, account, &mut courier, outbox_sender()).await;
-    SENDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|a| *a != id.0);
+    drop(turn);
     let sent = sent.unwrap_or_default();
     for s in &sent {
         keep_outcome(
@@ -460,20 +461,27 @@ pub(crate) async fn deliver_outbox(account: &Account, password: &Login) {
 }
 
 /// After the server took messages: their copies in Drafts go, Sent is
-/// looked at again, and the app hears of it. In the background; a failure
-/// changes nothing about the send (left behind, a draft is only an extra
-/// draft, and the next look at Sent picks the copy up).
+/// looked at again, and the app hears of it. A copy is erased in the
+/// account it was saved in, which the sender picked later may not be. In
+/// the background; a failure changes nothing about the send (left behind,
+/// a draft is only an extra draft, and the next look at Sent picks the
+/// copy up).
 fn after_sent(account: Account, password: Login, sent: Vec<outbox::Sent>) {
     let Ok(engine) = engine() else { return };
     let shared = engine.store.clone();
     let id = account.id;
+    let (here, elsewhere): (Vec<DraftCopy>, Vec<DraftCopy>) = sent
+        .iter()
+        .filter_map(|s| s.saved.clone())
+        .partition(|c| c.account == id);
     engine.runtime.spawn(async move {
         if let Ok(mut conn) = Remote::open(&account, &password).await {
-            for s in &sent {
-                if let Some((mailbox, uid)) = &s.saved {
-                    conn.erase(&shared, id, mailbox, &[*uid]).await.ok();
-                }
-            }
+            let mut folder = ServerDrafts {
+                conn: &mut conn,
+                store: &shared,
+                account: id,
+            };
+            drafts::erase_copies(&shared, id, &here, &mut folder).await;
             conn.sync_folders(&shared, id).await.ok();
             conn.close().await;
         }
@@ -481,5 +489,6 @@ fn after_sent(account: Account, password: Login, sent: Vec<outbox::Sent>) {
             added: sent.len() as u32,
             ..SyncEvent::new(SyncEventKind::OutboxSent, id.0)
         });
+        erase_copies(elsewhere).await;
     });
 }

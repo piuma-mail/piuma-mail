@@ -37,8 +37,7 @@ extension _InboxArrivals on _InboxScreenState {
           // Kept like the arrivals before the inbox: never unbounded. One
           // past the limit is dropped, so nothing says it waits.
           if (_arrived.length >= _maxArrived) return;
-          _arrived.add(a);
-          _toast(AppLocalizations.of(context).arrivalWaits);
+          _composeLater(() => _arrive(a));
           return;
         }
         _write(a).ignore();
@@ -57,7 +56,7 @@ extension _InboxArrivals on _InboxScreenState {
     final (draft, left) = await draftFor(a, account);
     if (!mounted) return;
     if (_composing != null) {
-      if (_arrived.length < _maxArrived) _arrived.add(a);
+      if (_arrived.length < _maxArrived) _arrived.add(() => _arrive(a));
       return;
     }
     _openCompose(draft);

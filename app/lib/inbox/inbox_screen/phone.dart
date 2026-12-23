@@ -277,34 +277,9 @@ extension _InboxPhone on _InboxScreenState {
     final reading = _selected;
     final picking = _picked.isNotEmpty;
     final Widget page;
-    Widget? compose;
-    if (composing != null) {
-      compose = ComposePane(
-        key: ValueKey(_composeRound),
-        accounts: widget.source.accounts,
-        initial: composing,
-        error: _composeError,
-        signatures: _signatures,
-        aliases: _aliases,
-        groups: _groups,
-        onManageSignatures: (id) =>
-            _openSettings(section: SettingsSection.writing, signature: id),
-        onSend: _send,
-        onSchedule: _schedule,
-        now: widget.now,
-        onClose: _closeCompose,
-        onDiscard: _discardCompose,
-        onSave: widget.source.saveDraft,
-        templates: widget.source.templates,
-        suggest: widget.source.suggestRecipients,
-        extras: widget.source,
-        onSaveTemplate: widget.source.saveTemplate,
-        onTemplateUsed: widget.source.templateUsed,
-        onManageTemplates: () =>
-            _openSettings(section: SettingsSection.templates),
-        phone: true,
-      );
-    }
+    final compose = composing == null
+        ? null
+        : _composePane(composing, phone: true);
     if (_folder == MailFolder.attachments) {
       page = PhoneAttachments(
         source: widget.source,

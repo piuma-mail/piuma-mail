@@ -54,10 +54,12 @@ extension _InboxLayout on _InboxScreenState {
   }
 
   Widget _screen(BuildContext context) {
-    // A message asked for from outside while another was being written.
+    // A message asked for while another was being written.
     if (_composing == null && _arrived.isNotEmpty) {
       final next = _arrived.removeAt(0);
-      WidgetsBinding.instance.addPostFrameCallback((_) => _arrive(next));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) next();
+      });
     }
     return CallbackShortcuts(
       bindings: {

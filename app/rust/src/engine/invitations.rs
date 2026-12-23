@@ -127,7 +127,7 @@ pub(crate) async fn answer_invite(
         ..Draft::default()
     };
     let email = account.email.clone();
-    let queued = queue_draft(id, draft, None, None, false)?;
+    let queued = queue_draft(id, draft, None, None, false, None)?;
     let delivery = deliver_outgoing(queued.id).await?;
     let sent = match delivery.kind {
         DeliveryKind::Refused => {
