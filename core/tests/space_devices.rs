@@ -3002,3 +3002,120 @@ async fn upgrading_to_local_settings_does_not_tombstone_them_for_older_devices()
         );
     }
 }
+
+/// Blocking 1 probe: two devices with different CardDAV address-book sign-ins
+/// for the same account keep distinct secret rows and converge without
+/// overwriting each other.
+#[tokio::test]
+async fn probe_unmatched_books_converge() {
+    let (a, c) = (dev("Mac"), dev("OtherBook"));
+    let w_a = a.add(WORK);
+    a.add(HOME);
+    c.add(HOME);
+    let w_c = c.add(WORK);
+    for (d, id, home, user) in [
+        (&a, w_a, "https://dav.work.it/matteo/", "matteo-dav"),
+        (&c, w_c, "https://dav.other.it/matteo/", "other-user"),
+    ] {
+        d.store
+            .lock()
+            .unwrap()
+            .add_address_book(
+                Some(id),
+                "carddav",
+                home,
+                &format!("{home}default/"),
+                "B",
+                user,
+            )
+            .unwrap();
+    }
+    a.set_contacts_password(w_a, "work-dav-pw");
+    c.set_contacts_password(w_c, "other-book-pw");
+    let (mut t, _) = space(&[&a, &c]).await;
+    let mut pushes = vec![];
+    for _ in 0..8 {
+        tick().await;
+        a.note();
+        let pa = a.round(&mut t).await.pushed;
+        tick().await;
+        c.note();
+        let pc = c.round(&mut t).await.pushed;
+        pushes.push((pa, pc));
+    }
+    assert_eq!(a.contacts_password(w_a).as_deref(), Some("work-dav-pw"));
+    assert_eq!(c.contacts_password(w_c).as_deref(), Some("other-book-pw"));
+    assert!(
+        pushes[2..].iter().all(|p| !p.0 && !p.1),
+        "never converges: {pushes:?}"
+    );
+}
+
+struct Clocked(Memory, i64);
+
+impl Transport for Clocked {
+    async fn notes(&mut self) -> space_sync::Result<Vec<(String, Note)>> {
+        self.0.notes().await
+    }
+
+    fn server_now(&self) -> Option<i64> {
+        Some(space::now() + self.1)
+    }
+
+    async fn put(&mut self, n: &Note) -> space_sync::Result<()> {
+        self.0.put(n).await
+    }
+
+    async fn remove(&mut self, ids: &[String]) -> space_sync::Result<()> {
+        self.0.remove(ids).await
+    }
+}
+
+async fn fast_clock(note_first: bool) -> Vec<bool> {
+    let a = dev("FastMac");
+    a.add(HOME);
+    let (t, _) = space(&[&a]).await;
+    // The server's clock is an hour behind this device's: the device runs fast.
+    let mut t = Clocked(t, -3600);
+    tick().await;
+    a.set("appearance.theme", "dark");
+    let mut pushes = vec![];
+    for _ in 0..6 {
+        tick().await;
+        if note_first {
+            a.note();
+        }
+        let Round::Done(r) = space_sync::round(&mut t, &a.store, a.secrets(), &a.me, Some(HOME))
+            .await
+            .unwrap()
+        else {
+            panic!("expected Round::Done");
+        };
+        pushes.push(r.pushed);
+    }
+    pushes
+}
+
+/// Blocking 2 probe: a JMAP device whose clock runs fast ahead of server time
+/// clamps its own locally-stamped rows/clock and does not rewrite every round.
+#[tokio::test]
+async fn probe_fast_clock_with_server_time_does_not_rewrite_forever() {
+    let p = fast_clock(true).await;
+    assert!(p[2..].iter().all(|x| !x), "rewrites every round: {p:?}");
+}
+
+#[tokio::test]
+async fn probe_fast_clock_no_server_time() {
+    let a = dev("FastMac");
+    a.add(HOME);
+    let (mut t, _) = space(&[&a]).await;
+    tick().await;
+    a.set("appearance.theme", "dark");
+    let mut p = vec![];
+    for _ in 0..6 {
+        tick().await;
+        a.note();
+        p.push(a.round(&mut t).await.pushed);
+    }
+    assert!(p[2..].iter().all(|x| !x));
+}

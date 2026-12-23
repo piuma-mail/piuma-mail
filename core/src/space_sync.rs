@@ -741,7 +741,8 @@ pub enum Round {
 
 /// How often a device that changes nothing still marks itself as seen,
 /// for "active 2 hours ago".
-const TOUCH_EVERY: i64 = 60 * 60;
+/// How often a quiet device marks itself seen, in seconds.
+pub const TOUCH_EVERY: i64 = 60 * 60;
 
 /// Secrets in `doc` only as digests take the value `remote` has for the
 /// same write.
@@ -826,13 +827,37 @@ async fn settle(
     let server_now_ms = t.server_now().map(|s| s.saturating_mul(1000));
     let effective_now_ms = server_now_ms.unwrap_or(now_ms);
     let digest = digest_for(me);
-    // A device whose clock runs ahead wins no write for that: its stamps
-    // come back to this clock's (or server time when known), and this
-    // device's next ones go past them.
-    let clamped = space_merge::clamp(
-        &mut remote.content.tables,
-        effective_now_ms + space_merge::MAX_SKEW,
-    );
+    let limit = effective_now_ms + space_merge::MAX_SKEW;
+    // A device whose clock runs ahead wins no write for that: clamp BOTH
+    // the remote space and this device's locally-stamped rows/clock (which
+    // `dirty()` stamps with local time before server time is known) back to
+    // `limit`, so a fast-clock device never loops rewriting its own stamps.
+    let clamped_remote = space_merge::clamp(&mut remote.content.tables, limit);
+    let clamped_local = space_merge::clamp(&mut local.doc, limit);
+    if clamped_local {
+        // If clamping lowered a fresh local edit onto the same millisecond
+        // as an already-pushed remote row with different content, advance its
+        // logical counter past remote's so the edit still wins without looping.
+        for (table, rows) in &mut local.doc {
+            let Some(remote_rows) = remote.content.tables.get(table) else {
+                continue;
+            };
+            for (gid, row) in rows.iter_mut() {
+                if row.s.t == limit {
+                    if let Some(r) = remote_rows.get(gid) {
+                        if r.s.t == limit && (row.del != r.del || row.v != r.v) && row.s.c <= r.s.c
+                        {
+                            row.s.c = r.s.c.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if local.clock.t > limit {
+        local.clock.t = limit;
+    }
+    let clamped = clamped_remote || clamped_local;
     let now = t.server_now().unwrap_or_else(space::now);
     let skew_secs = space_merge::MAX_SKEW / 1000;
     // `updated_at` is the last write time, not the current clock: an old
@@ -1041,7 +1066,12 @@ pub fn confirm_secrets(store: &Mutex<Store>, confirmed: &[(String, String)]) -> 
 pub fn clear_pending_secret(store: &Mutex<Store>, gid: &str) -> Result<()> {
     let s = lock(store);
     let mut local = s.space_local()?;
-    if local.pending_secrets.remove(gid).is_some() {
+    let before = local.pending_secrets.len();
+    let prefix = format!("{gid}:");
+    local
+        .pending_secrets
+        .retain(|k, _| k != gid && !k.starts_with(&prefix));
+    if local.pending_secrets.len() != before {
         s.set_space_local(&local)?;
     }
     Ok(())
@@ -1612,9 +1642,7 @@ pub fn passwords_in(space: &Space) -> Vec<String> {
         .flatten()
         .filter(|(_, r)| !r.del && r.v.get("for").and_then(|v| v.as_str()) != Some("calendar"))
         .filter_map(|(gid, _)| {
-            let agid = gid
-                .strip_prefix(space_merge::CONTACTS_SECRET_PREFIX)
-                .unwrap_or(gid.as_str());
+            let agid = space_merge::secret_owner(gid);
             let a = t.get("account")?.get(agid).filter(|r| !r.del)?;
             Some(a.v.get("email")?.as_str()?.to_owned())
         })

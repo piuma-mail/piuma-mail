@@ -43,9 +43,11 @@ const LAST_ERROR_AT: &str = "space.last_error_at";
 const LAST_ATTEMPT: &str = "space.last_attempt";
 const IDENTITY_LOST: &str = "space.identity_lost";
 
-/// Fast-path refresh window: safely inside `space_sync::TOUCH_EVERY` (1h)
-/// so a quiet device still marks itself seen on schedule.
-const FINGERPRINT_TOUCH_WINDOW: i64 = 50 * 60;
+/// Fast-path refresh window: matches `space_sync::TOUCH_EVERY` (60 min)
+/// so the first round at or after the 1-hour mark runs a full round that
+/// actually updates `last_seen` on the space (rather than waking early,
+/// skipping the `last_seen` push, and resetting the window).
+const FINGERPRINT_TOUCH_WINDOW: i64 = space_sync::TOUCH_EVERY;
 
 /// One device linked to the space.
 #[derive(Debug, Clone)]
@@ -1043,8 +1045,22 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
         let pw = passwords()?;
         // Scan local state before checking whether the fast path can skip,
         // so unscanned local edits are never missed even if `sync_dirty`
-        // hasn't fired yet.
-        let is_dirty = space_sync::dirty(store, &pw, &me)?;
+        // hasn't fired yet. Damaged sync state maps to `unverified` just
+        // like `space_sync::round`.
+        let is_dirty = match space_sync::dirty(store, &pw, &me) {
+            Ok(d) => d,
+            Err(SyncError::Store(StoreError::SpaceState(_))) => {
+                clear_fingerprint();
+                round.unverified = true;
+                return Ok(round);
+            }
+            Err(e) => {
+                let err: EngineError = e.into();
+                clear_fingerprint();
+                record_error(err.kind);
+                return Err(err);
+            }
+        };
 
         // Fast-path: if this device has no unpushed changes, no pending
         // secrets, no pending removals, no clock skew, no pending pairing

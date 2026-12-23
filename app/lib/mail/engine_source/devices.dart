@@ -100,10 +100,12 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   List<int> syncHomes() => [for (final id in sync.syncHomes()) id.toInt()];
 
   @override
-  Future<String> turnOnSync(int accountId, {bool overwrite = false}) =>
-      _syncing(
-        () => sync.syncTurnOn(accountId: accountId, overwrite: overwrite),
-      );
+  Future<String> turnOnSync(int accountId, {bool overwrite = false}) async {
+    await _flushPendingIdentitySecret();
+    return _syncing(
+      () => sync.syncTurnOn(accountId: accountId, overwrite: overwrite),
+    );
+  }
 
   @override
   Future<void> moveSync(int accountId) =>
@@ -215,19 +217,25 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   String pairCode() => sync.syncPairCode();
 
   @override
-  Future<void> joinSpace(int accountId, String code) async => _joined(
-    await _syncing(() => sync.syncJoin(accountId: accountId, code: code)),
-  );
+  Future<void> joinSpace(int accountId, String code) async {
+    await _flushPendingIdentitySecret();
+    return _joined(
+      await _syncing(() => sync.syncJoin(accountId: accountId, code: code)),
+    );
+  }
 
   @override
   void cancelJoin() => sync.syncJoinCancel();
 
   @override
-  Future<void> recoverSpace(int accountId, String phrase) async => _joined(
-    await _syncing(
-      () => sync.syncRecover(accountId: accountId, phrase: phrase),
-    ),
-  );
+  Future<void> recoverSpace(int accountId, String phrase) async {
+    await _flushPendingIdentitySecret();
+    return _joined(
+      await _syncing(
+        () => sync.syncRecover(accountId: accountId, phrase: phrase),
+      ),
+    );
+  }
 
   @override
   bool phraseValid(String phrase) => sync.syncPhraseValid(phrase: phrase);
@@ -302,9 +310,12 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   }
 
   @override
-  Future<void> joinWithInvite(int accountId, ScannedPair code) async => _joined(
-    await _syncing(
-      () => sync.syncJoinInvite(accountId: accountId, link: code.link),
-    ),
-  );
+  Future<void> joinWithInvite(int accountId, ScannedPair code) async {
+    await _flushPendingIdentitySecret();
+    return _joined(
+      await _syncing(
+        () => sync.syncJoinInvite(accountId: accountId, link: code.link),
+      ),
+    );
+  }
 }

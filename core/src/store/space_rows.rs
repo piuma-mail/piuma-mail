@@ -314,12 +314,10 @@ impl Store {
                 let Some((book_home, book_user)) = book else {
                     continue;
                 };
+                let cid = space_merge::contacts_secret_id(&g, &book_home, &book_user);
                 extra_home = Some(book_home);
                 extra_user = Some(book_user);
-                (
-                    format!("{}{g}", space_merge::CONTACTS_SECRET_PREFIX),
-                    "contacts",
-                )
+                (cid, "contacts")
             } else {
                 match accounts.get(&name.to_lowercase()) {
                     Some(g) => (g.clone(), "account"),
@@ -373,31 +371,26 @@ impl Store {
         let (rows, _) = self.space_rows(secrets, !local.started)?;
         // Accounts whose removal waits (for the person, or to be carried
         // out), with their password and rows: neither stamped nor removed.
+        let held_accounts: BTreeSet<String> = local
+            .held
+            .keys()
+            .chain(local.removing.iter())
+            .cloned()
+            .collect();
         let held: BTreeSet<String> = local
             .held
             .iter()
             .flat_map(|(a, rows)| {
-                [
-                    Local::key("account", a),
-                    Local::key(SECRETS, a),
-                    Local::key(
-                        SECRETS,
-                        &format!("{}{a}", space_merge::CONTACTS_SECRET_PREFIX),
-                    ),
-                ]
-                .into_iter()
-                .chain(rows.iter().cloned())
+                [Local::key("account", a), Local::key(SECRETS, a)]
+                    .into_iter()
+                    .chain(rows.iter().cloned())
             })
-            .chain(local.removing.iter().flat_map(|a| {
-                [
-                    Local::key("account", a),
-                    Local::key(SECRETS, a),
-                    Local::key(
-                        SECRETS,
-                        &format!("{}{a}", space_merge::CONTACTS_SECRET_PREFIX),
-                    ),
-                ]
-            }))
+            .chain(
+                local
+                    .removing
+                    .iter()
+                    .flat_map(|a| [Local::key("account", a), Local::key(SECRETS, a)]),
+            )
             .collect();
         // Columns an update added: their values come from the space, not
         // from the defaults here.
@@ -423,7 +416,11 @@ impl Store {
             for (gid, row) in table_rows {
                 let key = Local::key(table, gid);
                 present.insert(key.clone());
-                if held.contains(&key) {
+                if held.contains(&key)
+                    || (table == SECRETS
+                        && space_merge::contacts_secret_account(gid)
+                            .is_some_and(|a| held_accounts.contains(a)))
+                {
                     continue;
                 }
                 let doc = local.doc.entry(table.clone()).or_default();
@@ -639,7 +636,7 @@ impl Store {
                 local.pending_secrets.remove(gid);
                 local
                     .pending_secrets
-                    .remove(&format!("{}{gid}", space_merge::CONTACTS_SECRET_PREFIX));
+                    .retain(|k, _| space_merge::contacts_secret_account(k) != Some(gid));
             }
             let live = local
                 .doc
@@ -663,9 +660,7 @@ impl Store {
             .into_iter()
             .flatten()
             .filter(|(gid, r)| {
-                let target = gid
-                    .strip_prefix(space_merge::CONTACTS_SECRET_PREFIX)
-                    .unwrap_or(gid.as_str());
+                let target = space_merge::secret_owner(gid);
                 !r.del
                     && local
                         .doc
@@ -1003,8 +998,7 @@ impl Store {
                             value: value.to_owned(),
                         }
                     }),
-                    Some("contacts") => gid
-                        .strip_prefix(space_merge::CONTACTS_SECRET_PREFIX)
+                    Some("contacts") => space_merge::contacts_secret_account(gid)
                         .and_then(|agid| index.get(&Local::key("account", agid)))
                         .and_then(|&id| {
                             // Only apply a separate address-book password when

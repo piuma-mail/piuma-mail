@@ -40,6 +40,32 @@ pub const SECRETS: &str = "secret";
 /// so it never collides with the account's own mail password.
 pub const CONTACTS_SECRET_PREFIX: &str = "contacts:";
 
+/// Secret row id for a separate address-book sign-in, scoped to both the
+/// account's global id and the CardDAV `(home, username)` pair so two
+/// devices with different address-book sign-ins for the same account keep
+/// distinct rows and never overwrite each other.
+pub fn contacts_secret_id(account_gid: &str, home: &str, username: &str) -> String {
+    let book_hash = hash_id(&[
+        "contacts",
+        &home.trim().to_lowercase(),
+        &username.trim().to_lowercase(),
+    ]);
+    format!("{CONTACTS_SECRET_PREFIX}{account_gid}:{book_hash}")
+}
+
+/// The account global id referenced by a `contacts:<account_gid>[:<hash>]`
+/// secret row id, or `None` for non-contacts secret ids.
+pub fn contacts_secret_account(gid: &str) -> Option<&str> {
+    let rest = gid.strip_prefix(CONTACTS_SECRET_PREFIX)?;
+    Some(rest.split(':').next().unwrap_or(rest))
+}
+
+/// The owning entity global id of a secret row id (`account` gid for
+/// account/contacts secrets, `calendar_source` gid for calendar secrets).
+pub fn secret_owner(gid: &str) -> &str {
+    contacts_secret_account(gid).unwrap_or(gid)
+}
+
 /// How far ahead of this device's clock a stamp may be, in milliseconds:
 /// later ones are brought back to it, so a device whose clock runs ahead
 /// can't win every write from then on.
@@ -215,7 +241,7 @@ pub fn compact(tables: &mut Tables, horizon: i64) {
         rows.retain(|_, r| !(r.del && r.s.t < horizon));
     }
     let live = |gid: &str| {
-        let target = gid.strip_prefix(CONTACTS_SECRET_PREFIX).unwrap_or(gid);
+        let target = secret_owner(gid);
         tables
             .iter()
             .filter(|(name, _)| name.as_str() != SECRETS)
