@@ -1706,16 +1706,17 @@ async fn keeps_the_sync_space_in_a_hidden_folder() {
     mac_store
         .lock()
         .unwrap()
-        .set_setting("notify.mode", "all")
+        .set_setting("appearance.theme", "dark")
         .unwrap();
     let pw = || vec![(USER.to_owned(), PASSWORD.to_owned())];
     let mac = me("Matteo's MacBook", "laptop");
     let mut mac_jmap = Remote::Jmap(Client::open(&cfg).await.unwrap());
-    let recovery = space_sync::create(
+    let (recovery, _) = space_sync::create(
         &mut SpaceFolder::new(&mut mac_jmap, USER),
         &mac_store,
         pw(),
         &mac,
+        false,
     )
     .await
     .unwrap();
@@ -1772,10 +1773,10 @@ async fn keeps_the_sync_space_in_a_hidden_folder() {
         phone_store
             .lock()
             .unwrap()
-            .setting("notify.mode")
+            .setting("appearance.theme")
             .unwrap()
             .as_deref(),
-        Some("all")
+        Some("dark")
     );
     assert!(space_sync::requests(&mut mac_f).await.unwrap().is_empty());
 
@@ -1784,7 +1785,7 @@ async fn keeps_the_sync_space_in_a_hidden_folder() {
     mac_store
         .lock()
         .unwrap()
-        .set_setting("notify.mode", "people")
+        .set_setting("appearance.theme", "light")
         .unwrap();
     let Round::Done(r) = space_sync::round(&mut mac_f, &mac_store, pw(), &mac, Some(USER))
         .await
@@ -1804,10 +1805,10 @@ async fn keeps_the_sync_space_in_a_hidden_folder() {
         phone_store
             .lock()
             .unwrap()
-            .setting("notify.mode")
+            .setting("appearance.theme")
             .unwrap()
             .as_deref(),
-        Some("people")
+        Some("light")
     );
     let s = state.lock().unwrap();
     let folder = &s.mailboxes.iter().find(|m| m.1 == space::FOLDER).unwrap().0;
@@ -1959,11 +1960,12 @@ async fn the_sync_space_moves_to_another_mailbox() {
     let pw = || vec![(USER.to_owned(), PASSWORD.to_owned())];
     let (mac, phone) = (me("Matteo's MacBook", "laptop"), me("Pixel 8", "phone"));
     let mut mac_old = Remote::Jmap(Client::open(&old_cfg).await.unwrap());
-    let recovery = space_sync::create(
+    let (recovery, _) = space_sync::create(
         &mut SpaceFolder::new(&mut mac_old, USER),
         &mac_store,
         pw(),
         &mac,
+        false,
     )
     .await
     .unwrap();
@@ -2077,7 +2079,7 @@ async fn a_phone_pairs_by_scanning_the_invite() {
     let mac = me("Matteo's MacBook", "laptop");
     let mut mac_jmap = Remote::Jmap(Client::open(&cfg).await.unwrap());
     let mut mac_f = SpaceFolder::new(&mut mac_jmap, USER);
-    space_sync::create(&mut mac_f, &mac_store, pw(), &mac)
+    space_sync::create(&mut mac_f, &mac_store, pw(), &mac, false)
         .await
         .unwrap();
 

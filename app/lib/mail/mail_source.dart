@@ -2088,6 +2088,12 @@ class SyncState {
     this.unlinked,
     this.exposed = const [],
     this.exposedDevice = '',
+    this.homeMissing = false,
+    this.identityLost = false,
+    this.clockSkew = false,
+    this.keychainUnavailable = false,
+    this.lastError,
+    this.lastErrorAt,
   });
 
   /// The address whose mailbox holds the space; null while sync is off.
@@ -2133,7 +2139,51 @@ class SyncState {
   /// The unlinked device, for the same notice.
   final String exposedDevice;
 
+  /// The mailbox that holds the space is not set up on this device.
+  final bool homeMissing;
+
+  /// This device's sync key is missing or changed while sync is configured.
+  final bool identityLost;
+
+  /// Significant clock skew was detected on the last sync round.
+  final bool clockSkew;
+
+  /// The system keychain was unavailable when sync tried to start.
+  final bool keychainUnavailable;
+
+  /// Error from the most recent sync attempt, if it failed.
+  final SyncProblem? lastError;
+
+  /// When the most recent failed sync attempt occurred.
+  final DateTime? lastErrorAt;
+
   bool get on => home != null;
+
+  bool get hasProblem =>
+      homeMissing ||
+      identityLost ||
+      unverified ||
+      conflict.isNotEmpty ||
+      unlinked != null ||
+      lastError != null ||
+      rollback ||
+      outdated ||
+      exposed.isNotEmpty ||
+      held.isNotEmpty ||
+      clockSkew ||
+      keychainUnavailable;
+}
+
+/// Result of turning sync off on this device.
+class TurnOffOutcome {
+  const TurnOffOutcome({this.notifiedRemote = true, this.wasLast = false});
+
+  /// False when sync was turned off locally while offline, signed out, or
+  /// with the home mailbox missing.
+  final bool notifiedRemote;
+
+  /// True when this was the last device and the remote space was deleted.
+  final bool wasLast;
 }
 
 /// An account another device removed, kept on this one until the person
@@ -2178,7 +2228,7 @@ class Unlinked {
 
 /// Where a scanned code signs in, shown before the password is typed.
 class InviteServer {
-  const InviteServer({required this.host, required this.fromCode});
+  const InviteServer({required this.host, required this.fromCode, this.oauth});
 
   /// The server the password goes to.
   final String host;
@@ -2186,6 +2236,10 @@ class InviteServer {
   /// It comes from the code, not from the address's known or published
   /// settings: the person checks it.
   final bool fromCode;
+
+  /// OAuth provider id (`microsoft`, `google`) when this mailbox signs in
+  /// with a provider's page instead of a password.
+  final String? oauth;
 }
 
 enum SyncDeviceKind { laptop, phone, tablet }
@@ -2259,6 +2313,18 @@ enum SyncProblem {
 
   /// Two devices removed each other, and nothing tells which is right.
   conflict,
+
+  /// The mailbox's password or token was refused.
+  wrongPassword,
+
+  /// The system keychain could not be reached.
+  keychain,
+
+  /// Linux without a Secret Service keyring running.
+  noKeyring,
+
+  /// This device is no longer linked.
+  notLinked,
   other,
 }
 
@@ -3410,12 +3476,19 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   List<int> syncHomes();
 
   /// Turns sync on with the space in [accountId]'s mailbox. Returns the
-  /// 24-word recovery phrase, shown once.
-  Future<String> turnOnSync(int accountId);
+  /// 24-word recovery phrase, shown once. Unless [overwrite] is true,
+  /// throws [SyncFailure] with [SyncProblem.taken] if a space already exists.
+  Future<String> turnOnSync(int accountId, {bool overwrite = false});
 
   /// Moves the space to [accountId]'s mailbox. The other devices follow
   /// on their own; nobody pairs again.
   Future<void> moveSync(int accountId);
+
+  /// Runs a sync round now (and retries keychain initialization if needed).
+  Future<void> syncNow() async {}
+
+  /// Generates a fresh device key before re-linking after [SyncState.identityLost].
+  Future<void> resetSyncIdentity() async {}
 
   /// The recovery phrase, to show it again.
   Future<String> recoveryPhrase();
@@ -3435,9 +3508,9 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   /// the other devices.
   Future<void> keepAccount(int accountId) async {}
 
-  /// "Turn off sync on this device": this device leaves the space; its
-  /// accounts and mail stay. The last device deletes the space.
-  Future<void> turnOffSync();
+  /// "Turn off sync on this device": tries to leave the remote space, then
+  /// always turns sync off locally.
+  Future<TurnOffOutcome> turnOffSync();
 
   /// New devices asking to be linked, newest first.
   ValueListenable<List<PairAsk>> get pairAsks;
@@ -3450,6 +3523,9 @@ abstract class MailSource with ComposeExtras, TransferExtras {
 
   /// While "Link a new device" is open: looks for requests often.
   void watchPairing(bool on) {}
+
+  /// While Settings › Devices & sync is open: polls for pairing requests.
+  void watchSyncPage(bool open) {}
 
   /// On a new device, after signing in: the space [accountId]'s mailbox
   /// holds, if any.
@@ -3646,6 +3722,11 @@ class UnsentMessage {
 /// gone yet ([MailSource.unsentMail]).
 class UnsentMailLeft implements Exception {
   const UnsentMailLeft();
+}
+
+/// The account holds the sync space: move sync or turn it off first.
+class SyncHomeLeft implements Exception {
+  const SyncHomeLeft();
 }
 
 /// Clearing cached mail worked, but there wasn't room on the disk to make

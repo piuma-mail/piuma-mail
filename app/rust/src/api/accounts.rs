@@ -215,6 +215,15 @@ pub fn delete_waiting_draft(id: i64) -> Result<(), EngineError> {
 pub fn remove_account(account_id: i64) -> Result<(), EngineError> {
     let id = AccountId(account_id);
     let removed = account(account_id)?;
+    if reader()?
+        .setting("space.home")?
+        .is_some_and(|h| h.eq_ignore_ascii_case(&removed.email))
+    {
+        return Err(EngineError::new(
+            ErrorKind::SyncHome,
+            "this account holds the sync space",
+        ));
+    }
     // First, in one write that checks for unsent mail: nothing is undone
     // (watching, calendars, passwords) when it is refused.
     store()?.start_removing_account(id)?;

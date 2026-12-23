@@ -69,6 +69,11 @@ pub enum SyncError {
     /// The space's generation can't count further.
     #[error("the space's generation is used up")]
     Generation,
+    /// This device's secret no longer matches its recorded identity in the
+    /// space (for example the keychain entry was wiped or replaced): sync
+    /// pauses without overwriting the space until the person links again.
+    #[error("this device's sync key changed or is missing")]
+    IdentityLost,
 }
 
 pub type Result<T> = std::result::Result<T, SyncError>;
@@ -93,6 +98,15 @@ impl std::fmt::Debug for Me {
 pub trait Transport: Send {
     /// Every note, oldest first, with the id to remove it by.
     fn notes(&mut self) -> impl Future<Output = Result<Vec<(String, Note)>>> + Send;
+    /// Only pairing notes (requests, answers, refusals), skipping space
+    /// blobs when the transport can inspect headers cheaply.
+    fn request_notes(&mut self) -> impl Future<Output = Result<Vec<(String, Note)>>> + Send {
+        self.notes()
+    }
+    /// Optional server wall-clock time in Unix seconds, when known.
+    fn server_now(&self) -> Option<i64> {
+        None
+    }
     fn put(&mut self, note: &Note) -> impl Future<Output = Result<()>> + Send;
     fn remove(&mut self, ids: &[String]) -> impl Future<Output = Result<()>> + Send;
 }
@@ -117,6 +131,10 @@ impl<'a> Folder<'a> {
 impl Transport for Folder<'_> {
     async fn notes(&mut self) -> Result<Vec<(String, Note)>> {
         Ok(self.remote.space_notes().await?)
+    }
+
+    async fn request_notes(&mut self) -> Result<Vec<(String, Note)>> {
+        Ok(self.remote.space_request_notes().await?)
     }
 
     async fn put(&mut self, note: &Note) -> Result<()> {
@@ -310,6 +328,23 @@ fn open_copies(
     let linked = me.is_some();
     if linked && !trust.verified() {
         return Err(SyncError::Unverified);
+    }
+    // If this device's keychain secret changed or no longer matches the
+    // identity recorded in its trusted log or last accepted copy, stop and
+    // ask to link again — never treat it as a rollback or overwrite the
+    // space with an old copy.
+    if let Some(me) = me {
+        let expected = Member::of(&device(me));
+        if let Some(recorded) = trust.state().members.get(&me.device.id) {
+            if recorded != &expected {
+                return Err(SyncError::IdentityLost);
+            }
+        }
+        if let Some(saved_copy) = own {
+            if opener.open(saved_copy).is_err() {
+                return Err(SyncError::IdentityLost);
+            }
+        }
     }
     let ids: Vec<String> = notes
         .iter()
@@ -575,8 +610,13 @@ fn log_refused(n: u32) {
 }
 
 /// Opens the space as this device, as its trust (and its own newest copy)
-/// allow.
-async fn open_checked(t: &mut impl Transport, me: &Me, local: &Local) -> Result<Opened> {
+/// allow, also returning the raw notes read so the caller can extract
+/// pairing requests without a second server round-trip.
+async fn open_checked_with_notes(
+    t: &mut impl Transport,
+    me: &Me,
+    local: &Local,
+) -> Result<(Opened, Vec<(String, Note)>)> {
     let notes = t.notes().await?;
     if !notes.iter().any(|(_, n)| matches!(n, Note::Space(_))) {
         return Err(SyncError::NoSpace);
@@ -593,7 +633,11 @@ async fn open_checked(t: &mut impl Transport, me: &Me, local: &Local) -> Result<
     if !opened.members.contains_key(&me.device.id) {
         return Err(SyncError::Rollback);
     }
-    Ok(opened)
+    Ok((opened, notes))
+}
+
+async fn open_checked(t: &mut impl Transport, me: &Me, local: &Local) -> Result<Opened> {
+    Ok(open_checked_with_notes(t, me, local).await?.0)
 }
 
 /// Opens the space as this device.
@@ -658,6 +702,10 @@ pub struct Report {
     pub refused: u32,
     /// The merge changed the recovery phrase.
     pub recovery_changed: bool,
+    /// Pending non-QR pairing requests found in the same fetch.
+    pub requests: Vec<PairRequest>,
+    /// Significant clock skew (>10 min) was detected on this round.
+    pub clock_skew: bool,
 }
 
 #[derive(Debug)]
@@ -681,6 +729,10 @@ pub enum Round {
     /// (these, by id): nothing is taken or written until the person links
     /// this device again from a device they still have.
     Conflict(Vec<String>),
+    /// This device's keychain secret no longer matches its recorded
+    /// identity: sync stopped without overwriting the space until the
+    /// person links this device again.
+    IdentityLost,
 }
 
 /// How often a device that changes nothing still marks itself as seen,
@@ -767,10 +819,22 @@ async fn settle(
         ..
     } = opened;
     let now_ms = space_merge::now_ms();
+    let server_now_ms = t.server_now().map(|s| s.saturating_mul(1000));
+    let effective_now_ms = server_now_ms.unwrap_or(now_ms);
     let digest = digest_for(me);
     // A device whose clock runs ahead wins no write for that: its stamps
-    // come back to this clock's, and this device's next ones go past them.
-    let clamped = space_merge::clamp(&mut remote.content.tables, now_ms + space_merge::MAX_SKEW);
+    // come back to this clock's (or server time when known), and this
+    // device's next ones go past them.
+    let clamped = space_merge::clamp(
+        &mut remote.content.tables,
+        effective_now_ms + space_merge::MAX_SKEW,
+    );
+    let now = t.server_now().unwrap_or_else(space::now);
+    let skew_secs = space_merge::MAX_SKEW / 1000;
+    let clock_skew = clamped
+        || server_now_ms.is_some_and(|s| (now_ms - s).abs() > space_merge::MAX_SKEW)
+        || (remote.content.updated_at > 0
+            && (remote.content.updated_at - space::now()).abs() > skew_secs);
     local.observe(&remote.content.tables);
     // Away since before the horizon: older rows the space no longer has
     // were removed, their tombstones gone.
@@ -781,15 +845,18 @@ async fn settle(
         secrets,
         &digest,
         &me.device.id,
-        now_ms,
+        effective_now_ms,
         Some(&remote.content.tables),
         stale,
     )?;
     hydrate(&mut local.doc, &remote.content.tables);
     let mut merged = local.doc.clone();
     let won = space_merge::merge(&mut merged, &remote.content.tables);
-    let horizon = space_merge::horizon(remote.content.devices.iter().map(|d| d.last_seen), now_ms)
-        .max(remote.content.horizon);
+    let horizon = space_merge::horizon(
+        remote.content.devices.iter().map(|d| d.last_seen),
+        effective_now_ms,
+    )
+    .max(remote.content.horizon);
     let mut kept = merged.clone();
     space_merge::compact(&mut kept, horizon);
     let outdated = remote.content.schema > SCHEMA;
@@ -809,10 +876,12 @@ async fn settle(
     }
     local.trust = trust;
     local.started = true;
-    local.last_merge = now_ms;
+    local.last_merge = effective_now_ms;
     local.refused = refused;
     local.outdated = outdated;
     local.conflict.clear();
+    local.identity_lost = false;
+    local.clock_skew = clock_skew;
     local.recovery_changed |= rotated;
     local.unlinked.clear();
     // The first device to change the key after a device turned sync off
@@ -833,8 +902,10 @@ async fn settle(
     // a crash after this never takes merged rows for changes made here.
     let applied = lock(store).space_apply(&mut local, &merged, &won, home, &digest)?;
     let rows = writable(&kept);
-    let differs = clamped || !space_merge::same(&rows, &remote.content.tables);
-    let now = space::now();
+    // Compare against the clamped remote tables without forcing a rewrite
+    // solely because `clamped` moved timestamps, so a passive device with a
+    // slow clock does not endlessly rewrite the space on every round.
+    let differs = !space_merge::same(&rows, &remote.content.tables);
     let stale_seen = remote
         .content
         .devices
@@ -870,6 +941,8 @@ async fn settle(
         outdated,
         refused,
         recovery_changed: local.recovery_changed,
+        requests: Vec::new(),
+        clock_skew,
     })
 }
 
@@ -893,11 +966,16 @@ pub async fn round(
     if !local.trust.verified() {
         return Ok(Round::Unverified);
     }
-    let opened = match open_checked(t, me, &local).await {
+    let (opened, notes) = match open_checked_with_notes(t, me, &local).await {
         Err(SyncError::Unlinked(by)) => {
             local.unlinked.clone_from(&by);
             save(store, &local, me)?;
             return Ok(Round::Unlinked(by));
+        }
+        Err(SyncError::IdentityLost) => {
+            local.identity_lost = true;
+            save(store, &local, me)?;
+            return Ok(Round::IdentityLost);
         }
         Err(SyncError::Space(SpaceError::Newer)) => return Ok(Round::Newer),
         Err(SyncError::NoSpace) => {
@@ -907,7 +985,8 @@ pub async fn round(
                 .ok_or(SyncError::NoSpace)
         }
         Err(SyncError::Rollback) => {
-            heal(t, &local).await?;
+            // Never overwrite the space with an old cached copy when the
+            // folder cannot be opened: record the refusal and stop.
             local.refused = local.refused.max(1);
             save(store, &local, me)?;
             return Err(SyncError::Rollback);
@@ -919,32 +998,46 @@ pub async fn round(
         }
         r => r?,
     };
-    Ok(Round::Done(Box::new(
-        settle(t, store, &secrets, me, home, opened, local).await?,
-    )))
+    let mut waiting_asks = waiting(notes, t.server_now());
+    waiting_asks.retain(|r| !r.qr());
+    let mut report = settle(t, store, &secrets, me, home, opened, local).await?;
+    report.requests = waiting_asks;
+    Ok(Round::Done(Box::new(report)))
 }
 
-/// Puts back the newest copy this device took, signed by whoever wrote
-/// it, in place of the refused ones.
-async fn heal(t: &mut impl Transport, local: &Local) -> Result<()> {
-    let Some(sealed) = unb64(&local.last_copy).and_then(|b| SealedSpace::from_bytes(&b).ok())
-    else {
+/// Confirms that secrets applied from the space were durably written to
+/// this device's keychain. Each `(gid, digest)` pair matches the pending
+/// digest stored by `space_apply`; mismatched digests are ignored so a
+/// stale confirmation never clears a newer pending secret.
+pub fn confirm_secrets(store: &Mutex<Store>, confirmed: &[(String, String)]) -> Result<()> {
+    if confirmed.is_empty() {
         return Ok(());
-    };
-    let refused: Vec<String> = t
-        .notes()
-        .await?
-        .into_iter()
-        .filter(|(_, n)| matches!(n, Note::Space(_)))
-        .map(|(id, _)| id)
-        .collect();
-    t.put(&Note::Space(sealed)).await?;
-    t.remove(&refused).await?;
-    log(
-        Level::Warn,
-        "space",
-        "put back the newest copy of the sync space",
-    );
+    }
+    let s = lock(store);
+    let mut local = s.space_local()?;
+    let mut changed = false;
+    for (gid, digest) in confirmed {
+        if local.pending_secrets.get(gid) == Some(digest) {
+            local.pending_secrets.remove(gid);
+            local.here.insert(Local::key(SECRETS, gid));
+            changed = true;
+        }
+    }
+    if changed {
+        s.set_space_local(&local)?;
+    }
+    Ok(())
+}
+
+/// Clears a pending secret for `gid` when the person explicitly sets a
+/// new local password for that account/calendar/address book, so the new
+/// password can sync out on the next scan.
+pub fn clear_pending_secret(store: &Mutex<Store>, gid: &str) -> Result<()> {
+    let s = lock(store);
+    let mut local = s.space_local()?;
+    if local.pending_secrets.remove(gid).is_some() {
+        s.set_space_local(&local)?;
+    }
     Ok(())
 }
 
@@ -1046,13 +1139,28 @@ pub fn keep_account(store: &Mutex<Store>, account: crate::AccountId) -> Result<(
 }
 
 /// Turns sync on: a new space with this device's store, its log beginning
-/// with this device. Returns the recovery key, to be shown once.
+/// with this device. Returns the recovery key (to be shown once) and the
+/// space itself.
+///
+/// Unless `overwrite` is true, refuses with [SyncError::Taken] if the
+/// mailbox already holds a space, so a second device never silently wipes
+/// an existing space.
 pub async fn create(
     t: &mut impl Transport,
     store: &Mutex<Store>,
     secrets: Vec<(String, String)>,
     me: &Me,
-) -> Result<Key> {
+    overwrite: bool,
+) -> Result<(Key, Space)> {
+    let existing = t.notes().await?;
+    if !overwrite && newest(&existing).is_some() {
+        return Err(SyncError::Taken);
+    }
+    let older: Vec<String> = existing
+        .into_iter()
+        .filter(|(_, n)| matches!(n, Note::Space(_)))
+        .map(|(id, _)| id)
+        .collect();
     let digest = digest_for(me);
     let mut local = {
         let s = lock(store);
@@ -1081,13 +1189,6 @@ pub async fn create(
     );
     let root = space.content.log[0].id();
     let trust = Trust::from_log(space.content.log.clone(), &root, 1);
-    let older: Vec<String> = t
-        .notes()
-        .await?
-        .into_iter()
-        .filter(|(_, n)| matches!(n, Note::Space(_)))
-        .map(|(id, _)| id)
-        .collect();
     let sealed = put(t, &mut space, me, &trust, &older).await?;
     local.started = true;
     local.unpushed = false;
@@ -1095,7 +1196,7 @@ pub async fn create(
     local.trust = trust;
     local.last_copy = b64(&sealed.to_bytes());
     save(store, &local, me)?;
-    Ok(recovery)
+    Ok((recovery, space))
 }
 
 /// Where the space went when it left this mailbox, if it did.
@@ -1162,10 +1263,11 @@ async fn post(t: &mut impl Transport, pairing: Pairing) -> Result<Pairing> {
 }
 
 /// On the new device: looks once for the answer to `pairing`. Some(key)
-/// when it came, None while it hasn't.
+/// when it came, None while it hasn't. Uses lightweight header-filtered
+/// pairing notes when supported.
 pub async fn answer(t: &mut impl Transport, pairing: &Pairing) -> Result<Option<PairAnswer>> {
     let id = &pairing.request.id;
-    for (_, note) in t.notes().await? {
+    for (_, note) in t.request_notes().await? {
         match note {
             Note::Answer(a) if &a.request == id => return Ok(Some(a)),
             Note::Refused(r) if &r == id => return Err(SyncError::Refused),
@@ -1178,26 +1280,35 @@ pub async fn answer(t: &mut impl Transport, pairing: &Pairing) -> Result<Option<
     Ok(None)
 }
 
-/// On the new device: waits for the answer, then takes the space in from
-/// the log the approving device handed over, with its entry adding this
-/// device. `secrets` are the passwords it has (the mailbox it signed in
-/// to).
+/// On the new device: polls until the approving device answers (or
+/// refuses, or the request expires). Safe to cancel before it returns;
+/// once an answer arrives, pass it to [finish_join] which runs to
+/// completion without mid-apply cancellation.
+pub async fn wait_answer(
+    t: &mut impl Transport,
+    pairing: &Pairing,
+    every: Duration,
+) -> Result<PairAnswer> {
+    loop {
+        if let Some(a) = answer(t, pairing).await? {
+            return Ok(a);
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// On the new device: applies an approved pairing answer to the local
+/// store and joins the space. Must not be cancelled mid-way once started.
 #[allow(clippy::too_many_arguments)]
-pub async fn join(
+pub async fn finish_join(
     t: &mut impl Transport,
     pairing: Pairing,
+    answer: PairAnswer,
     store: &Mutex<Store>,
     secrets: Vec<(String, String)>,
     me: &Me,
     home: Option<&str>,
-    every: Duration,
 ) -> Result<Report> {
-    let answer = loop {
-        if let Some(a) = answer(t, &pairing).await? {
-            break a;
-        }
-        tokio::time::sleep(every).await;
-    };
     let request = pairing.request.id.clone();
     let answered = pairing.finish(&answer)?;
     let key = answered.key()?;
@@ -1228,8 +1339,26 @@ pub async fn join(
         None,
     )?;
     let report = start(t, store, &secrets, me, home, opened, None).await?;
-    clean_pairing(t, &request).await?;
+    let _ = clean_pairing(t, &request).await;
     Ok(report)
+}
+
+/// On the new device: waits for the answer, then takes the space in from
+/// the log the approving device handed over, with its entry adding this
+/// device. `secrets` are the passwords it has (the mailbox it signed in
+/// to).
+#[allow(clippy::too_many_arguments)]
+pub async fn join(
+    t: &mut impl Transport,
+    pairing: Pairing,
+    store: &Mutex<Store>,
+    secrets: Vec<(String, String)>,
+    me: &Me,
+    home: Option<&str>,
+    every: Duration,
+) -> Result<Report> {
+    let answer = wait_answer(t, &pairing, every).await?;
+    finish_join(t, pairing, answer, store, secrets, me, home).await
 }
 
 /// On a new device with the recovery phrase in place of a code: the
@@ -1317,8 +1446,11 @@ async fn start(
 
 /// On a linked device: the pairing requests still waiting, newest first.
 /// Requests made with a QR invite are left out: nobody types their code.
+/// Uses lightweight header-filtered pairing notes when the transport
+/// supports it.
 pub async fn requests(t: &mut impl Transport) -> Result<Vec<PairRequest>> {
-    let mut waiting = waiting(t.notes().await?);
+    let server_now = t.server_now();
+    let mut waiting = waiting(t.request_notes().await?, server_now);
     waiting.retain(|r| !r.qr());
     Ok(waiting)
 }
@@ -1361,8 +1493,9 @@ pub async fn answer_invite(
     codes: &[String],
     me: &Me,
 ) -> Result<Vec<String>> {
-    let notes = t.notes().await?;
-    let asking: Vec<(PairRequest, &String)> = waiting(notes)
+    let server_now = t.server_now();
+    let notes = t.request_notes().await?;
+    let asking: Vec<(PairRequest, &String)> = waiting(notes, server_now)
         .into_iter()
         .filter_map(|r| {
             let tag = r.invite.as_deref()?;
@@ -1383,8 +1516,10 @@ pub async fn answer_invite(
     Ok(names)
 }
 
-/// The requests among `notes` still waiting, newest first.
-fn waiting(notes: Vec<(String, Note)>) -> Vec<PairRequest> {
+/// The requests among `notes` still waiting, newest first. Uses server
+/// timestamps when present so clock skew on the requesting device does
+/// not prematurely expire its request.
+fn waiting(notes: Vec<(String, Note)>, server_now: Option<i64>) -> Vec<PairRequest> {
     let done: Vec<String> = notes
         .iter()
         .filter_map(|(_, n)| match n {
@@ -1393,11 +1528,11 @@ fn waiting(notes: Vec<(String, Note)>) -> Vec<PairRequest> {
             _ => None,
         })
         .collect();
-    let now = space::now();
+    let now = server_now.unwrap_or_else(space::now);
     let mut waiting: Vec<PairRequest> = notes
         .into_iter()
         .filter_map(|(_, n)| match n {
-            Note::Request(r) if !done.contains(&r.id) && !r.expired(now) => Some(r),
+            Note::Request(r) if !done.contains(&r.id) && !r.expired_at(now) => Some(r),
             _ => None,
         })
         .collect();
@@ -1414,7 +1549,8 @@ pub async fn approve_waiting(
     code: &str,
     me: &Me,
 ) -> Result<()> {
-    let request = waiting(t.notes().await?)
+    let server_now = t.server_now();
+    let request = waiting(t.request_notes().await?, server_now)
         .into_iter()
         .find(|r| r.id == id)
         .ok_or(SyncError::Expired)?;
@@ -1460,7 +1596,8 @@ impl std::fmt::Debug for Unlinked {
     }
 }
 
-/// The addresses of the accounts whose passwords `space` carries.
+/// The addresses of the accounts whose passwords `space` carries
+/// (including separate address-book sign-ins tied to an account).
 pub fn passwords_in(space: &Space) -> Vec<String> {
     let t = &space.content.tables;
     let mut out: Vec<String> = t
@@ -1469,11 +1606,15 @@ pub fn passwords_in(space: &Space) -> Vec<String> {
         .flatten()
         .filter(|(_, r)| !r.del && r.v.get("for").and_then(|v| v.as_str()) != Some("calendar"))
         .filter_map(|(gid, _)| {
-            let a = t.get("account")?.get(gid).filter(|r| !r.del)?;
+            let agid = gid
+                .strip_prefix(space_merge::CONTACTS_SECRET_PREFIX)
+                .unwrap_or(gid.as_str());
+            let a = t.get("account")?.get(agid).filter(|r| !r.del)?;
             Some(a.v.get("email")?.as_str()?.to_owned())
         })
         .collect();
     out.sort();
+    out.dedup();
     out
 }
 
@@ -1665,7 +1806,9 @@ mod tests {
                 },
             })
             .unwrap();
-        lock(&store).set_setting("notify.mode", "all").unwrap();
+        lock(&store)
+            .set_setting("appearance.theme", "dark")
+            .unwrap();
         let key = Key::generate();
         let phrase = Key::generate();
         let old = serde_json::json!({
@@ -1673,8 +1816,8 @@ mod tests {
             "tables": {
                 "account": [{"id": 9, "name": "Personal", "email": "matteo@posta.it",
                               "color": "#E0782F", "kind": "imap", "sender_name": ""}],
-                "setting": [{"key": "notify.mode", "value": "all"},
-                            {"key": "notify.loud.9", "value": "off"}]
+                "setting": [{"key": "appearance.theme", "value": "dark"},
+                            {"key": "account.9.sign_in_alert", "value": "off"}]
             },
             "passwords": [["matteo@posta.it", "pw"]],
             "devices": [me.device], "recovery": phrase.to_hex()
@@ -1717,7 +1860,7 @@ mod tests {
         // The old space's setting for its account 9 is this device's own.
         assert_eq!(
             lock(&store)
-                .setting(&format!("notify.loud.{}", id.0))
+                .setting(&format!("account.{}.sign_in_alert", id.0))
                 .unwrap()
                 .as_deref(),
             Some("off")
@@ -1749,7 +1892,9 @@ mod tests {
         let me = me();
         let store = Mutex::new(Store::open_in_memory().unwrap());
         let mut t = Memory::new();
-        create(&mut t, &store, Vec::new(), &me).await.unwrap();
+        create(&mut t, &store, Vec::new(), &me, false)
+            .await
+            .unwrap();
         lock(&store).set_space_state_raw("{\"trust\": 7").unwrap();
         assert!(matches!(
             round(&mut t, &store, Vec::new(), &me, None).await,

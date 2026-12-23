@@ -8130,4 +8130,136 @@ class AppLocalizationsPt extends AppLocalizations {
   String contactAddressWithLabel(String email, String label) {
     return '$email · $label';
   }
+
+  @override
+  String get syncExistingTitle => 'Encontramos um espaço existente';
+
+  @override
+  String syncExistingBody(String email) {
+    return '$email já guarda um espaço de sincronização criptografado. Vincule este dispositivo para manter suas contas e configurações existentes, ou recomece com um novo espaço.';
+  }
+
+  @override
+  String get syncExistingLink => 'Vincular ao seu espaço existente';
+
+  @override
+  String get syncStartOver => 'Recomeçar';
+
+  @override
+  String get syncStartOverAsk => 'Recomeçar com um novo espaço?';
+
+  @override
+  String syncStartOverBody(String email) {
+    return 'Isso substitui permanentemente o espaço criptografado em $email pelas contas e configurações deste dispositivo. Todos os outros dispositivos que o usam deixarão de sincronizar.';
+  }
+
+  @override
+  String get syncLookupFailedTitle =>
+      'Não foi possível verificar se existe um espaço de sincronização';
+
+  @override
+  String syncLookupFailedBody(String email) {
+    return 'Sua conta está conectada, mas o Piuma não conseguiu verificar se $email já possui um espaço de sincronização. Tente novamente agora ou vincule mais tarde em Configurações › Dispositivos e sincronização.';
+  }
+
+  @override
+  String get syncTurnedOffLocal =>
+      'A sincronização está desativada neste dispositivo. Como o Piuma não conseguiu acessar seu espaço, os outros dispositivos continuarão listando este dispositivo até você desvinculá-lo em um deles.';
+
+  @override
+  String get accountRemoveSyncHome =>
+      'Esta caixa de correio guarda seu espaço de sincronização criptografado. Mova a sincronização para outra caixa ou desative-a antes de remover a conta.';
+
+  @override
+  String accountRemoveMoveSync(String email) {
+    return 'Mover sincronização para $email';
+  }
+
+  @override
+  String get accountRemoveTurnOffSync =>
+      'Desativar sincronização neste dispositivo';
+
+  @override
+  String get syncHomeMissingStatus => 'Caixa de sincronização ausente';
+
+  @override
+  String syncHomeMissingTitle(String email) {
+    return '$email não está configurado neste dispositivo';
+  }
+
+  @override
+  String syncHomeMissingBody(String email) {
+    return 'Seu espaço de sincronização fica em $email, que não está entre as contas deste dispositivo. Adicione essa conta para retomar a sincronização ou desative-a aqui.';
+  }
+
+  @override
+  String get syncHomeMissingAdd => 'Adicionar conta';
+
+  @override
+  String get syncIdentityLostTitle =>
+      'A chave de sincronização deste dispositivo está ausente';
+
+  @override
+  String get syncIdentityLostBody =>
+      'A chave que este dispositivo usava para abrir seu espaço de sincronização não está mais no chaveiro do sistema. Vincule este dispositivo novamente a partir de outro dispositivo ou com sua frase de recuperação, ou desative a sincronização aqui.';
+
+  @override
+  String syncLastSynced(String ago) {
+    return 'Última sincronização $ago';
+  }
+
+  @override
+  String syncFailWrongPassword(String email) {
+    return 'Entre novamente em $email para retomar a sincronização.';
+  }
+
+  @override
+  String get syncFailKeychain =>
+      'Não foi possível ler sua chave de sincronização no chaveiro do sistema.';
+
+  @override
+  String get syncFailNoKeyring =>
+      'Nenhum chaveiro do sistema está em execução neste dispositivo, então a sincronização não pode guardar sua chave.';
+
+  @override
+  String get syncErrorTitle => 'Não foi possível sincronizar agora';
+
+  @override
+  String get syncRetry => 'Tentar novamente';
+
+  @override
+  String get syncRowAttention => 'Requer atenção';
+
+  @override
+  String get syncRowOffline => 'Offline';
+
+  @override
+  String get syncRowPaused => 'Pausada';
+
+  @override
+  String get syncClockSkewTitle => 'Verifique o relógio deste dispositivo';
+
+  @override
+  String get syncClockSkewBody =>
+      'O relógio deste dispositivo está muito diferente dos seus outros dispositivos ou do servidor de e-mail. Defina data e hora automaticamente para que alterações e códigos de pareamento funcionem de forma confiável.';
+
+  @override
+  String get syncKeychainUnavailableStatus => 'Aguardando chaveiro do sistema';
+
+  @override
+  String get syncKeychainUnavailableTitle => 'Chaveiro do sistema indisponível';
+
+  @override
+  String get syncKeychainUnavailableBody =>
+      'O Piuma não conseguiu acessar o chaveiro do sistema para iniciar a sincronização. Desbloqueie o chaveiro ou tente novamente — o Piuma continuará tentando automaticamente.';
+
+  @override
+  String pairOAuthBody(String provider) {
+    return 'Esta caixa entra com $provider. Continue no navegador e seu outro dispositivo confirmará automaticamente.';
+  }
+
+  @override
+  String pairOAuthUnavailable(String provider) {
+    return 'Esta compilação não pode entrar no $provider por um código QR. Escolha Entrar em vez disso para configurar com seu próprio ID de cliente.';
+  }
 }

@@ -300,6 +300,31 @@ void main() {
       expect(find.text('Start when you sign in'), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
+    testWidgets(
+      'applying startAtLogin false at startup unregisters autostart cleanly',
+      (tester) async {
+        final calls = <MethodCall>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          Arrivals.channel,
+          (call) async {
+            calls.add(call);
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            Arrivals.channel,
+            null,
+          ),
+        );
+        await _inbox(tester);
+        expect(calls.where((c) => c.method == 'startAtLogin').last.arguments, {
+          'on': false,
+        });
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+
     for (final dark in [false, true]) {
       final name = dark ? 'dark' : 'light';
       testWidgets('golden $name', (tester) async {

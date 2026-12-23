@@ -970,7 +970,20 @@ fn keep_connected(
         Ok(())
     };
     match other {
-        Some(s) => with_password(&key, &s.password, keep),
+        Some(s) => {
+            with_password(&key, &s.password, keep)?;
+            if let Ok(eng) = engine() {
+                if let Ok(Some(acc)) = reader().and_then(|r| Ok(r.account(account)?)) {
+                    let gid = format!(
+                        "{}{}",
+                        piuma_core::space_merge::CONTACTS_SECRET_PREFIX,
+                        piuma_core::space_merge::account_id(&acc.email)
+                    );
+                    let _ = piuma_core::space_sync::clear_pending_secret(&eng.store, &gid);
+                }
+            }
+            Ok(())
+        }
         None => {
             keep()?;
             credentials::forget_key(&key);

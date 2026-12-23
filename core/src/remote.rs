@@ -347,6 +347,29 @@ impl Remote {
         })
     }
 
+    /// Only pairing notes (requests, answers, refusals) from the sync
+    /// folder, skipping the encrypted space blob.
+    pub async fn space_request_notes(&mut self) -> Result<Vec<(String, crate::space::Note)>> {
+        Ok(match self {
+            Remote::Imap(c) => c
+                .space_request_notes()
+                .await?
+                .into_iter()
+                .map(|(uid, n)| (uid.to_string(), n))
+                .collect(),
+            Remote::Jmap(c) => c.space_request_notes().await?,
+        })
+    }
+
+    /// Lightweight fingerprint of the sync folder's contents without
+    /// downloading any note bodies.
+    pub async fn space_fingerprint(&mut self) -> Result<Option<String>> {
+        Ok(match self {
+            Remote::Imap(c) => c.space_fingerprint().await?,
+            Remote::Jmap(c) => c.space_fingerprint().await?,
+        })
+    }
+
     /// Adds a note to the sync space's hidden folder, made when missing.
     pub async fn space_put(&mut self, raw: &[u8]) -> Result<()> {
         match self {

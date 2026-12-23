@@ -29,6 +29,9 @@ pub struct Invite {
     pub kind: AccountKind,
     /// The one-time code, digits only.
     pub code: String,
+    /// OAuth provider id (`microsoft`, `google`) when the space's mailbox
+    /// signs in with a provider's page rather than a password.
+    pub oauth: Option<String>,
 }
 
 /// A new code for an invite.
@@ -50,10 +53,17 @@ pub fn invite_code() -> String {
 impl Invite {
     /// The invite for `account`'s mailbox, with a new code.
     pub fn new(account: &Account) -> Self {
+        Self::with_oauth(account, None)
+    }
+
+    /// The invite for `account`'s mailbox, naming its OAuth provider when
+    /// it signs in with one.
+    pub fn with_oauth(account: &Account, oauth: Option<String>) -> Self {
         Invite {
             email: account.email.clone(),
             kind: account.kind.clone(),
             code: invite_code(),
+            oauth: oauth.filter(|p| !p.is_empty()),
         }
     }
 
@@ -85,6 +95,9 @@ impl Invite {
                     }
                 }
             }
+            if let Some(provider) = &self.oauth {
+                q.append_pair("p", provider);
+            }
             q.append_pair("c", &self.code);
         }
         url.to_string()
@@ -110,6 +123,7 @@ impl Invite {
             return None;
         }
         let username = get("u").unwrap_or_else(|| email.clone());
+        let oauth = get("p").filter(|p| crate::oauth::provider(p).is_some());
         let kind = match get("j") {
             // Only over HTTPS: the password goes there.
             Some(session_url) if session_url.starts_with("https://") => AccountKind::Jmap {
@@ -123,7 +137,12 @@ impl Invite {
                 username,
             },
         };
-        Some(Invite { email, kind, code })
+        Some(Invite {
+            email,
+            kind,
+            code,
+            oauth,
+        })
     }
 }
 
@@ -159,6 +178,9 @@ pub struct Resolved {
     /// They come from the code itself (the address has no known or
     /// published settings): the person checks the host before signing in.
     pub from_invite: bool,
+    /// OAuth provider id (`microsoft`, `google`) when this mailbox signs in
+    /// with a provider's page instead of a password.
+    pub oauth: Option<String>,
 }
 
 impl Resolved {
@@ -177,6 +199,7 @@ impl Resolved {
 /// Where to sign in for `invite`: the address's known or published
 /// settings when there are any, the code's otherwise.
 pub async fn resolve(invite: &Invite) -> Resolved {
+    let mut oauth = invite.oauth.clone();
     if let AccountKind::Imap { .. } = invite.kind {
         let found = match crate::autoconfig::known(&invite.email) {
             Some(s) => Some(s),
@@ -185,6 +208,9 @@ pub async fn resolve(invite: &Invite) -> Resolved {
         if let Some(s) =
             found.filter(|s| s.imap.security != Security::None && s.smtp.security != Security::None)
         {
+            if oauth.is_none() {
+                oauth = crate::oauth::for_server(&s.imap.host).map(|p| p.id.clone());
+            }
             return Resolved {
                 kind: AccountKind::Imap {
                     imap: s.imap,
@@ -192,12 +218,19 @@ pub async fn resolve(invite: &Invite) -> Resolved {
                     username: s.username,
                 },
                 from_invite: false,
+                oauth,
             };
+        }
+    }
+    if oauth.is_none() {
+        if let AccountKind::Imap { imap, .. } = &invite.kind {
+            oauth = crate::oauth::for_server(&imap.host).map(|p| p.id.clone());
         }
     }
     Resolved {
         kind: invite.kind.clone(),
         from_invite: true,
+        oauth,
     }
 }
 
@@ -313,10 +346,12 @@ mod tests {
             email: "matteo@gmail.com".into(),
             kind: imap(),
             code: invite_code(),
+            oauth: None,
         };
         let r = resolve(&invite).await;
         assert!(!r.from_invite);
         assert_eq!(r.host(), "imap.gmail.com");
+        assert_eq!(r.oauth.as_deref(), Some("google"));
     }
 
     #[test]

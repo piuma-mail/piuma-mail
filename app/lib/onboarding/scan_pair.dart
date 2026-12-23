@@ -67,9 +67,72 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
 
   @override
   void dispose() {
-    if (_busy) widget.source.cancelJoin();
+    if (_busy) {
+      if (_oauthProvider != null) widget.source.cancelOAuth();
+      widget.source.cancelJoin();
+    }
     _password.dispose();
     super.dispose();
+  }
+
+  /// OAuth provider when the scanned invite's mailbox signs in with a
+  /// provider's page instead of a password.
+  String? get _oauthProvider {
+    final p = _server?.oauth;
+    if (p == null || p.isEmpty) return null;
+    final info = _oauthInfo(p);
+    if (p == 'microsoft' || (info?.builtIn ?? false)) return p;
+    return null;
+  }
+
+  OAuthProviderInfo? _oauthInfo(String id) =>
+      widget.source.oauthProviders.where((p) => p.id == id).firstOrNull;
+
+  String _oauthName(String id) =>
+      _oauthInfo(id)?.name ??
+      switch (id) {
+        'microsoft' => 'Microsoft',
+        'google' => 'Google',
+        _ => id,
+      };
+
+  Future<void> _linkOAuth(String provider) async {
+    final code = _code;
+    if (code == null || _busy || _checking) return;
+    final l = AppLocalizations.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final account =
+          _account ??
+          await widget.source.addOAuthAccount(
+            provider: provider,
+            name: provider == 'google' ? 'Gmail' : 'Outlook',
+            email: code.email,
+            color: PiumaAccountColors.all.first,
+          );
+      _account = account;
+      await widget.source.joinWithInvite(account.id, code);
+      if (mounted) widget.onJoined(account);
+    } on AddAccountException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = accountErrorText(l, e.error));
+    } on SyncFailure catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _error = switch (e.problem) {
+          SyncProblem.expired => l.pairExpired,
+          SyncProblem.offline => l.syncFailOffline(
+            bidiArg(context, code.email),
+          ),
+          _ => l.syncFailOther,
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _go(_Scan step) => setState(() {
@@ -339,6 +402,9 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     final code = _code!;
+    final oauth = _oauthProvider;
+    final oauthBuiltIn = oauth != null && (_oauthInfo(oauth)?.builtIn ?? false);
+    final oauthName = oauth == null ? '' : _oauthName(oauth);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -346,7 +412,11 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
         _heading(l.pairLastStep, c),
         const SizedBox(height: 8),
         Text(
-          l.pairLastStepBody,
+          oauth == null
+              ? l.pairLastStepBody
+              : oauthBuiltIn
+              ? l.pairOAuthBody(oauthName)
+              : l.pairOAuthUnavailable(oauthName),
           style: PiumaType.body.copyWith(fontSize: 15, color: c.muted),
         ),
         const SizedBox(height: 22),
@@ -369,15 +439,17 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
           const SizedBox(height: 10),
           _ServerLine(server: _server),
         ],
-        const SizedBox(height: 14),
-        PiumaTextField(
-          label: l.password,
-          controller: _password,
-          obscure: true,
-          autofocus: true,
-          autofillHints: const [AutofillHints.password],
-          onSubmitted: (_) => _link(),
-        ),
+        if (oauth == null) ...[
+          const SizedBox(height: 14),
+          PiumaTextField(
+            label: l.password,
+            controller: _password,
+            obscure: true,
+            autofocus: true,
+            autofillHints: const [AutofillHints.password],
+            onSubmitted: (_) => _link(),
+          ),
+        ],
         const SizedBox(height: 14),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -406,13 +478,35 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
           ),
         ],
         const Spacer(),
-        PiumaButton(
-          label: _busy ? l.pairLinking : l.pairLink,
-          size: PiumaButtonSize.large,
-          onPressed: _password.text.isEmpty || _busy || _checking
-              ? null
-              : _link,
-        ),
+        if (oauth != null && oauthBuiltIn) ...[
+          PiumaButton(
+            label: _busy ? l.pairLinking : l.oauthSignInWith(oauthName),
+            size: PiumaButtonSize.large,
+            onPressed: _busy || _checking ? null : () => _linkOAuth(oauth),
+          ),
+          if (_busy) ...[
+            const SizedBox(height: 8),
+            PiumaButton(
+              label: l.cancel,
+              kind: PiumaButtonKind.tertiary,
+              size: PiumaButtonSize.large,
+              onPressed: widget.source.cancelOAuth,
+            ),
+          ],
+        ] else if (oauth != null)
+          PiumaButton(
+            label: l.pairSignInInstead,
+            size: PiumaButtonSize.large,
+            onPressed: widget.onSignIn,
+          )
+        else
+          PiumaButton(
+            label: _busy ? l.pairLinking : l.pairLink,
+            size: PiumaButtonSize.large,
+            onPressed: _password.text.isEmpty || _busy || _checking
+                ? null
+                : _link,
+          ),
       ],
     );
   }

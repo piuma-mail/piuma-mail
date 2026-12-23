@@ -103,12 +103,12 @@ async fn a_phone_pairs_with_a_code_and_is_unlinked() {
         })
         .unwrap();
         s.add_alias(p, "teo@posta.it").unwrap();
-        s.set_setting("notify.mode", "all").unwrap();
+        s.set_setting("appearance.theme", "dark").unwrap();
     }
     let mac = me("Matteo's MacBook", "laptop");
     let mut mac_imap = Remote::Imap(Connection::open(&cfg).await.unwrap());
     let mut mac_f = Folder::new(&mut mac_imap, home);
-    let recovery = space_sync::create(&mut mac_f, &mac_store, pw(), &mac)
+    let (recovery, _) = space_sync::create(&mut mac_f, &mac_store, pw(), &mac, false)
         .await
         .unwrap();
     assert_eq!(recovery.phrase().split(' ').count(), 24);
@@ -170,7 +170,10 @@ async fn a_phone_pairs_with_a_code_and_is_unlinked() {
         assert_eq!(accounts.len(), 2);
         let p = accounts.iter().find(|a| a.email == home).unwrap().id;
         assert_eq!(s.aliases(p).unwrap(), ["teo@posta.it"]);
-        assert_eq!(s.setting("notify.mode").unwrap().as_deref(), Some("all"));
+        assert_eq!(
+            s.setting("appearance.theme").unwrap().as_deref(),
+            Some("dark")
+        );
     }
     assert!(space_sync::requests(&mut mac_f).await.unwrap().is_empty());
     assert!(space_sync::open(&mut phone_f, &phone_store, &phone)
@@ -183,7 +186,7 @@ async fn a_phone_pairs_with_a_code_and_is_unlinked() {
     mac_store
         .lock()
         .unwrap()
-        .set_setting("notify.mode", "people")
+        .set_setting("appearance.theme", "light")
         .unwrap();
     assert!(round(&mut mac_f, &mac_store, pw(), &mac, home).await.pushed);
     let r = round(&mut phone_f, &phone_store, pw(), &phone, home).await;
@@ -192,10 +195,10 @@ async fn a_phone_pairs_with_a_code_and_is_unlinked() {
         phone_store
             .lock()
             .unwrap()
-            .setting("notify.mode")
+            .setting("appearance.theme")
             .unwrap()
             .as_deref(),
-        Some("people")
+        Some("light")
     );
     assert!(
         !round(&mut phone_f, &phone_store, pw(), &phone, home)

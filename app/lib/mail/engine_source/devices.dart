@@ -15,10 +15,28 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
       engine.ErrorKind.outdated => SyncProblem.outdated,
       engine.ErrorKind.conflict => SyncProblem.conflict,
       engine.ErrorKind.unreachable => SyncProblem.offline,
+      engine.ErrorKind.wrongPassword => SyncProblem.wrongPassword,
+      engine.ErrorKind.keychain => SyncProblem.keychain,
+      engine.ErrorKind.noKeyring => SyncProblem.noKeyring,
+      engine.ErrorKind.notLinked => SyncProblem.notLinked,
       _ => SyncProblem.other,
     },
     _ => SyncProblem.other,
   });
+
+  static SyncProblem? _errorTag(String? tag) => switch (tag) {
+    'offline' => SyncProblem.offline,
+    'wrong_password' => SyncProblem.wrongPassword,
+    'keychain' => SyncProblem.keychain,
+    'no_keyring' => SyncProblem.noKeyring,
+    'no_space' => SyncProblem.noSpace,
+    'rollback' => SyncProblem.rollback,
+    'outdated' => SyncProblem.outdated,
+    'conflict' => SyncProblem.conflict,
+    'not_linked' => SyncProblem.notLinked,
+    final s? when s.isNotEmpty => SyncProblem.other,
+    _ => null,
+  };
 
   Future<T> _syncing<T>(Future<T> Function() f) async {
     try {
@@ -40,6 +58,15 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
       unlinked: s.unlinked,
       exposed: s.exposed,
       exposedDevice: s.exposedDevice,
+      homeMissing: s.homeMissing,
+      identityLost: s.identityLost,
+      clockSkew: s.clockSkew,
+      keychainUnavailable: s.keychainUnavailable,
+      lastError: _errorTag(s.lastError),
+      lastErrorAt: switch (s.lastErrorAt) {
+        final t? => _at(t),
+        null => null,
+      },
       held: [
         for (final h in s.held)
           HeldRemoval(
@@ -73,12 +100,31 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   List<int> syncHomes() => [for (final id in sync.syncHomes()) id.toInt()];
 
   @override
-  Future<String> turnOnSync(int accountId) =>
-      _syncing(() => sync.syncTurnOn(accountId: accountId));
+  Future<String> turnOnSync(int accountId, {bool overwrite = false}) =>
+      _syncing(
+        () => sync.syncTurnOn(accountId: accountId, overwrite: overwrite),
+      );
 
   @override
   Future<void> moveSync(int accountId) =>
       _syncing(() => sync.syncMove(accountId: accountId));
+
+  @override
+  Future<void> syncNow() async {
+    if (!_spaceStarted) {
+      await _startSpace();
+      return;
+    }
+    await _round();
+  }
+
+  @override
+  Future<void> resetSyncIdentity() async {
+    final secret = await _syncing(sync.syncResetIdentity);
+    if (secret != null) {
+      await AndroidPasswords.saveKey(AndroidPasswords.spaceKey, secret);
+    }
+  }
 
   @override
   Future<String> recoveryPhrase() => _syncing(sync.syncPhrase);
@@ -115,7 +161,11 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   }
 
   @override
-  Future<void> turnOffSync() => _syncing(sync.syncTurnOff);
+  Future<TurnOffOutcome> turnOffSync() async {
+    final r = await _syncing(sync.syncTurnOff);
+    _changes.add(null);
+    return TurnOffOutcome(notifiedRemote: r.notifiedRemote, wasLast: r.wasLast);
+  }
 
   @override
   ValueListenable<List<PairAsk>> get pairAsks => _pairAsks;
@@ -184,9 +234,8 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   /// This device is in: keeps the passwords that came over and shows the
   /// accounts.
   Future<void> _joined(sync.Joined j) async {
-    for (final k in j.keep) {
-      await AndroidPasswords.saveKey(k.key, k.value);
-    }
+    await _confirmKept(j.keep);
+    if (_disposed) return;
     _reloadAccounts();
     startSync();
     _changes.add(null);
@@ -227,7 +276,7 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   Future<InviteServer?> inviteServer(ScannedPair code) async {
     try {
       final s = await sync.syncInviteServer(link: code.link);
-      return InviteServer(host: s.host, fromCode: s.fromInvite);
+      return InviteServer(host: s.host, fromCode: s.fromInvite, oauth: s.oauth);
     } catch (_) {
       return null;
     }

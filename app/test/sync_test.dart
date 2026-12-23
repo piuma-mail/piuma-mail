@@ -526,6 +526,8 @@ void main() {
 
   _trustTests(phone: false);
   _trustTests(phone: true);
+  _reliabilityTests();
+  _warningGoldenTests();
 }
 
 /// Devices & sync on a device that must be confirmed (it synced with an
@@ -793,4 +795,393 @@ class _Held extends DemoMailSource {
 
   @override
   Future<void> keepAccount(int accountId) async => kept.add(accountId);
+}
+
+class _ReliabilitySource extends DemoMailSource {
+  _ReliabilitySource({
+    required super.now,
+    super.synced,
+    super.spaceToFind,
+    this.customState,
+    this.offlineTurnOff = false,
+  });
+
+  SyncState? customState;
+  final bool offlineTurnOff;
+  int syncNowCalls = 0;
+  int resetIdentityCalls = 0;
+  final watchPageEvents = <bool>[];
+  bool? lastOverwrite;
+
+  @override
+  SyncState syncState() => customState ?? super.syncState();
+
+  @override
+  Future<String> turnOnSync(int accountId, {bool overwrite = false}) async {
+    lastOverwrite = overwrite;
+    final phrase = await super.turnOnSync(accountId, overwrite: overwrite);
+    customState = null;
+    return phrase;
+  }
+
+  @override
+  Future<TurnOffOutcome> turnOffSync() async {
+    await super.turnOffSync();
+    customState = null;
+    return TurnOffOutcome(notifiedRemote: !offlineTurnOff);
+  }
+
+  @override
+  Future<void> syncNow() async {
+    syncNowCalls++;
+    final cur = customState;
+    if (cur != null) {
+      customState = SyncState(
+        home: cur.home,
+        syncedAt: now,
+        devices: cur.devices,
+      );
+      _notify();
+    }
+  }
+
+  @override
+  Future<void> resetSyncIdentity() async {
+    resetIdentityCalls++;
+    final cur = customState;
+    if (cur != null) {
+      customState = SyncState(
+        home: cur.home,
+        syncedAt: cur.syncedAt,
+        devices: cur.devices,
+      );
+    }
+  }
+
+  @override
+  void watchSyncPage(bool open) => watchPageEvents.add(open);
+
+  void _notify() => exposedChanged().ignore();
+}
+
+void _reliabilityTests() {
+  for (final phone in [false, true]) {
+    final on = phone ? 'on the phone, ' : '';
+    testWidgets(
+      '${on}turning sync on detects an existing space and offers Link or Start over',
+      (tester) async {
+        final source = _ReliabilitySource(now: _now, spaceToFind: true);
+        await _settings(tester, phone: phone, demo: source);
+        await tester.tap(find.text('Turn on sync'));
+        await _settle(tester);
+
+        // S2: existing space detected — never silently overwritten.
+        expect(find.text('We found an existing space'), findsOneWidget);
+        expect(find.text('Link to your existing space'), findsOneWidget);
+        expect(find.text('Start over'), findsOneWidget);
+        expect(source.syncState().on, isFalse);
+
+        // Start over requires a destructive confirmation warning.
+        await tester.ensureVisible(find.text('Start over'));
+        await tester.tap(find.text('Start over'));
+        await _settle(tester);
+        expect(find.text('Start over with a new space?'), findsOneWidget);
+        await tester.tap(find.text('Start over').last);
+        await _settle(tester);
+        expect(source.lastOverwrite, isTrue);
+        expect(find.text('Your recovery phrase'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets(
+    'turning sync off while offline succeeds locally with a clear note',
+    (tester) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        offlineTurnOff: true,
+      );
+      await _settings(tester, demo: source);
+      await tester.tap(find.text('Turn off sync on this device'));
+      await _settle(tester);
+      await tester.tap(find.text('Turn off sync'));
+      await _settle(tester);
+      expect(source.syncState().on, isFalse);
+      expect(
+        find.textContaining('other devices will still list this device'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'removing the sync home account prompts to move sync or turn it off first',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final source = DemoMailSource(now: _now, synced: true);
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => SettingsScreen(
+            source: source,
+            onBack: () {},
+            onAddAccount: () {},
+            section: SettingsSection.accounts,
+            account: source.accounts.first.id,
+            now: () => _now,
+          ),
+        ),
+      );
+      await _settle(tester);
+      final remove = find.text('Remove account');
+      await tester.scrollUntilVisible(
+        remove,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(remove);
+      await _settle(tester);
+      expect(
+        find.textContaining('This mailbox holds your encrypted sync space'),
+        findsOneWidget,
+      );
+      expect(find.text('Move sync to matteo@studio.it'), findsOneWidget);
+      expect(find.text('Turn off sync on this device'), findsOneWidget);
+
+      // Move sync to another mailbox unblocks removal cleanly.
+      await tester.tap(find.text('Move sync to matteo@studio.it'));
+      await _settle(tester);
+      expect(source.syncState().home, 'matteo@studio.it');
+      expect(
+        find.textContaining('This mailbox holds your encrypted sync space'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'home account missing shows recovery actions and offline error replaces All synced',
+    (tester) async {
+      var addTapped = false;
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'other@elsewhere.it',
+          syncedAt: _now.subtract(const Duration(hours: 2)),
+          homeMissing: true,
+          devices: [
+            SyncDevice(
+              id: 'mac',
+              name: 'MacBook',
+              kind: SyncDeviceKind.laptop,
+              lastSeen: _now,
+              thisDevice: true,
+            ),
+          ],
+        ),
+      );
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => SettingsScreen(
+            source: source,
+            onBack: () {},
+            onAddAccount: () => addTapped = true,
+            section: SettingsSection.sync,
+            now: () => _now,
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(find.text('Sync mailbox missing'), findsOneWidget);
+      expect(find.text('All synced'), findsNothing);
+      expect(
+        find.text('other@elsewhere.it isn’t set up on this device'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Add account'));
+      expect(addTapped, isTrue);
+      // S7: watchSyncPage called on open and false on dispose.
+      expect(source.watchPageEvents, contains(true));
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(source.watchPageEvents.last, isFalse);
+    },
+  );
+
+  testWidgets(
+    'offline error, clock skew, lost identity, and keychain unavailable show truthful status',
+    (tester) async {
+      // S8: offline error replaces All synced on SyncPage AND phone Settings row.
+      final offlineSource = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'matteo@posta.it',
+          syncedAt: _now.subtract(const Duration(hours: 2)),
+          lastError: SyncProblem.offline,
+          lastErrorAt: _now,
+          clockSkew: true,
+          devices: [
+            SyncDevice(
+              id: 'mac',
+              name: 'MacBook',
+              kind: SyncDeviceKind.laptop,
+              lastSeen: _now,
+              thisDevice: true,
+            ),
+          ],
+        ),
+      );
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => SettingsScreen(
+            source: offlineSource,
+            onBack: () {},
+            onAddAccount: () {},
+            now: () => _now,
+          ),
+        ),
+      );
+      await _settle(tester);
+      final row = find.bySemanticsLabel(RegExp(r'^Devices & sync, Offline$'));
+      await tester.ensureVisible(row);
+      await _settle(tester);
+      expect(row, findsOneWidget);
+      await tester.tap(row);
+      await _settle(tester);
+      expect(find.text('All synced'), findsNothing);
+      expect(find.text('Couldn’t sync right now'), findsOneWidget);
+      expect(find.text('Check this device’s clock'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await _settle(tester);
+      expect(offlineSource.syncNowCalls, 1);
+
+      // S13: keychain unavailable surfaces warning + retry.
+      final kcSource = _ReliabilitySource(
+        now: _now,
+        customState: const SyncState(keychainUnavailable: true),
+      );
+      await _settings(tester, demo: kcSource);
+      expect(find.text('Waiting for system keychain'), findsOneWidget);
+      expect(find.text('System keychain isn’t available'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await _settle(tester);
+      expect(kcSource.syncNowCalls, 1);
+    },
+  );
+}
+
+void _warningGoldenTests() {
+  final devices = [
+    SyncDevice(
+      id: 'mac',
+      name: 'Matteo’s MacBook',
+      kind: SyncDeviceKind.laptop,
+      lastSeen: _now,
+      thisDevice: true,
+    ),
+    SyncDevice(
+      id: 'pixel',
+      name: 'Pixel 8',
+      kind: SyncDeviceKind.phone,
+      lastSeen: _now.subtract(const Duration(minutes: 2)),
+    ),
+  ];
+
+  for (final dark in [false, true]) {
+    final theme = dark ? 'dark' : 'light';
+
+    testWidgets('sync warning golden conflict $theme', (tester) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'matteo@posta.it',
+          syncedAt: _now.subtract(const Duration(minutes: 5)),
+          devices: devices,
+          conflict: const ['Pixel 8', 'iPad Air'],
+        ),
+      );
+      await _settings(tester, dark: dark, demo: source);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/sync_warn_conflict_$theme.png'),
+      );
+    });
+
+    testWidgets('sync warning golden existing space $theme', (tester) async {
+      final source = _ReliabilitySource(now: _now, spaceToFind: true);
+      await _settings(tester, dark: dark, demo: source);
+      await tester.tap(find.text('Turn on sync'));
+      await _settle(tester);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/sync_warn_existing_$theme.png'),
+      );
+    });
+
+    testWidgets('sync warning golden home missing $theme', (tester) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'moved@studio.it',
+          syncedAt: _now.subtract(const Duration(hours: 3)),
+          devices: devices,
+          homeMissing: true,
+        ),
+      );
+      await _settings(tester, dark: dark, demo: source);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/sync_warn_home_missing_$theme.png'),
+      );
+    });
+
+    testWidgets('sync warning golden offline error $theme', (tester) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'matteo@posta.it',
+          syncedAt: _now.subtract(const Duration(hours: 2)),
+          devices: devices,
+          lastError: SyncProblem.offline,
+          lastErrorAt: _now,
+        ),
+      );
+      await _settings(tester, dark: dark, demo: source);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/sync_warn_offline_$theme.png'),
+      );
+    });
+
+    testWidgets('sync warning golden exposed passwords $theme', (tester) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'matteo@posta.it',
+          syncedAt: _now.subtract(const Duration(minutes: 4)),
+          devices: devices,
+          exposed: const ['matteo@posta.it', 'matteo@studio.it'],
+          exposedDevice: 'Old phone',
+        ),
+      );
+      await _settings(tester, dark: dark, demo: source);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/sync_warn_exposed_$theme.png'),
+      );
+    });
+  }
 }

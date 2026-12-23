@@ -182,6 +182,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// Truthful summary for the Devices & sync row in Settings.
+  static String _syncSummary(AppLocalizations l, SyncState s) {
+    if (!s.on) {
+      return s.keychainUnavailable ? l.syncRowAttention : l.syncRowOff;
+    }
+    if (s.homeMissing ||
+        s.identityLost ||
+        s.unverified ||
+        s.conflict.isNotEmpty ||
+        s.unlinked != null) {
+      return l.syncRowPaused;
+    }
+    if (s.lastError == SyncProblem.offline) return l.syncRowOffline;
+    if (s.hasProblem) return l.syncRowAttention;
+    return l.syncRowOn;
+  }
+
   /// The sidebar item lit for [_section]: Groups open from Accounts, and
   /// the templates are part of Writing.
   SettingsSection get _navSection => switch (_section) {
@@ -290,7 +307,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ? l.densityCompact
             : l.densityComfortable,
         groups: _groupCount,
-        sync: widget.source.syncState().on ? l.syncRowOn : l.syncRowOff,
+        sync: _syncSummary(l, widget.source.syncState()),
+        syncWarning: widget.source.syncState().hasProblem,
         notify: switch (mode) {
           NotifyMode.people => l.notifyPeople,
           NotifyMode.all => l.notifyAll,
@@ -339,6 +357,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   source: widget.source,
                   phone: true,
                   now: widget.now,
+                  onAddAccount: widget.onAddAccount,
                 ),
                 SettingsSection.groups => GroupsPage(
                   source: widget.source,
@@ -525,6 +544,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         icon: icon,
                         label: label,
                         current: s == _navSection,
+                        warning:
+                            s == SettingsSection.sync &&
+                            widget.source.syncState().hasProblem,
                         onTap: () => setState(() {
                           _section = s;
                           _account = null;
@@ -617,6 +639,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             SettingsSection.sync => SyncPage(
                               source: widget.source,
                               now: widget.now,
+                              onAddAccount: widget.onAddAccount,
                             ),
                             SettingsSection.groups => Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -741,6 +764,7 @@ class _PhoneList extends StatelessWidget {
     this.density,
     this.groups,
     this.sync,
+    this.syncWarning = false,
     this.notify,
     this.calendars,
     this.appearance,
@@ -757,6 +781,7 @@ class _PhoneList extends StatelessWidget {
   final String? density;
   final int? groups;
   final String? sync;
+  final bool syncWarning;
   final String? notify;
   final String? calendars;
   final String? appearance;
@@ -786,32 +811,35 @@ class _PhoneList extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: _Card(children: children),
     );
-    Widget row(String label, String? value, VoidCallback onTap) =>
-        PiumaPressable(
-          onTap: onTap,
-          semanticLabel: value == null ? label : '$label, $value',
-          child: ExcludeSemantics(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 52),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    Expanded(child: Text(label, style: text())),
-                    if (value != null)
-                      Text(value, style: text(size: 14, color: c.muted)),
-                    const SizedBox(width: 8),
-                    PiumaIconView(
-                      PiumaIcon.chevronRight,
-                      size: 16,
-                      color: c.muted,
-                    ),
-                  ],
-                ),
-              ),
+    Widget row(
+      String label,
+      String? value,
+      VoidCallback onTap, {
+      bool warning = false,
+    }) => PiumaPressable(
+      onTap: onTap,
+      semanticLabel: value == null ? label : '$label, $value',
+      child: ExcludeSemantics(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(child: Text(label, style: text())),
+                if (value != null)
+                  Text(
+                    value,
+                    style: text(size: 14, color: warning ? c.warn : c.muted),
+                  ),
+                const SizedBox(width: 8),
+                PiumaIconView(PiumaIcon.chevronRight, size: 16, color: c.muted),
+              ],
             ),
           ),
-        );
+        ),
+      ),
+    );
     return ListView(
       padding: const EdgeInsets.only(bottom: 32),
       children: [
@@ -991,7 +1019,12 @@ class _PhoneList extends StatelessWidget {
           row(l.privacyTitle, null, () => onOpen(SettingsSection.privacy)),
           row(l.storageTitle, null, () => onOpen(SettingsSection.storage)),
           row(l.transferTitle, null, () => onOpen(SettingsSection.transfer)),
-          row(l.syncTitle, sync, () => onOpen(SettingsSection.sync)),
+          row(
+            l.syncTitle,
+            sync,
+            () => onOpen(SettingsSection.sync),
+            warning: syncWarning,
+          ),
         ]),
         heading(l.settingsAbout),
         card([
@@ -1139,12 +1172,14 @@ class _NavItem extends StatelessWidget {
     required this.label,
     required this.current,
     required this.onTap,
+    this.warning = false,
   });
 
   final PiumaIcon icon;
   final String label;
   final bool current;
   final VoidCallback onTap;
+  final bool warning;
 
   @override
   Widget build(BuildContext context) {
@@ -1171,7 +1206,7 @@ class _NavItem extends StatelessWidget {
             children: [
               PiumaIconView(icon, size: 16, color: color),
               const SizedBox(width: 10),
-              Flexible(
+              Expanded(
                 child: Text(
                   label,
                   maxLines: 1,
@@ -1184,6 +1219,17 @@ class _NavItem extends StatelessWidget {
                   ),
                 ),
               ),
+              if (warning) ...[
+                const SizedBox(width: 6),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: c.warn,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

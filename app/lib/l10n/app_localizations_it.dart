@@ -8148,4 +8148,138 @@ class AppLocalizationsIt extends AppLocalizations {
   String contactAddressWithLabel(String email, String label) {
     return '$email · $label';
   }
+
+  @override
+  String get syncExistingTitle => 'Abbiamo trovato uno spazio esistente';
+
+  @override
+  String syncExistingBody(String email) {
+    return '$email contiene già uno spazio di sincronizzazione cifrato. Collega questo dispositivo per mantenere i tuoi account e le impostazioni, oppure ricomincia da capo con un nuovo spazio.';
+  }
+
+  @override
+  String get syncExistingLink => 'Collega allo spazio esistente';
+
+  @override
+  String get syncStartOver => 'Ricomincia da capo';
+
+  @override
+  String get syncStartOverAsk => 'Ricominciare con un nuovo spazio?';
+
+  @override
+  String syncStartOverBody(String email) {
+    return 'Questo sostituisce in modo permanente lo spazio cifrato in $email con gli account e le impostazioni di questo dispositivo. Gli altri dispositivi che lo usano smetteranno di sincronizzarsi.';
+  }
+
+  @override
+  String get syncLookupFailedTitle =>
+      'Impossibile controllare se esiste uno spazio di sincronizzazione';
+
+  @override
+  String syncLookupFailedBody(String email) {
+    return 'Il tuo account è collegato, ma Piuma non è riuscito a verificare se $email contiene già uno spazio di sincronizzazione. Riprova ora o collega più tardi in Impostazioni › Dispositivi e sincronizzazione.';
+  }
+
+  @override
+  String get syncTurnedOffLocal =>
+      'La sincronizzazione è ora disattivata su questo dispositivo. Poiché Piuma non è riuscito a raggiungere lo spazio, gli altri dispositivi continueranno a mostrare questo dispositivo finché non lo scolleghi da uno di essi.';
+
+  @override
+  String get accountRemoveSyncHome =>
+      'Questa casella ospita il tuo spazio di sincronizzazione cifrato. Sposta la sincronizzazione su un’altra casella o disattivala prima di rimuovere l’account.';
+
+  @override
+  String accountRemoveMoveSync(String email) {
+    return 'Sposta la sincronizzazione su $email';
+  }
+
+  @override
+  String get accountRemoveTurnOffSync =>
+      'Disattiva sincronizzazione su questo dispositivo';
+
+  @override
+  String get syncHomeMissingStatus => 'Casella di sincronizzazione mancante';
+
+  @override
+  String syncHomeMissingTitle(String email) {
+    return '$email non è configurato su questo dispositivo';
+  }
+
+  @override
+  String syncHomeMissingBody(String email) {
+    return 'Il tuo spazio di sincronizzazione si trova in $email, che non è tra gli account di questo dispositivo. Aggiungi quell’account per riprendere la sincronizzazione, oppure disattivala qui.';
+  }
+
+  @override
+  String get syncHomeMissingAdd => 'Aggiungi account';
+
+  @override
+  String get syncIdentityLostTitle =>
+      'Manca la chiave di sincronizzazione di questo dispositivo';
+
+  @override
+  String get syncIdentityLostBody =>
+      'La chiave usata da questo dispositivo per aprire lo spazio di sincronizzazione non è più nel portachiavi di sistema. Ricollega questo dispositivo da un altro dispositivo o con la frase di recupero, oppure disattiva la sincronizzazione qui.';
+
+  @override
+  String syncLastSynced(String ago) {
+    return 'Ultima sincronizzazione $ago';
+  }
+
+  @override
+  String syncFailWrongPassword(String email) {
+    return 'Accedi di nuovo a $email per riprendere la sincronizzazione.';
+  }
+
+  @override
+  String get syncFailKeychain =>
+      'Impossibile leggere la chiave di sincronizzazione dal portachiavi di sistema.';
+
+  @override
+  String get syncFailNoKeyring =>
+      'Nessun portachiavi di sistema in esecuzione su questo dispositivo, quindi la sincronizzazione non può salvare la sua chiave.';
+
+  @override
+  String get syncErrorTitle => 'Impossibile sincronizzare ora';
+
+  @override
+  String get syncRetry => 'Riprova';
+
+  @override
+  String get syncRowAttention => 'Richiede attenzione';
+
+  @override
+  String get syncRowOffline => 'Offline';
+
+  @override
+  String get syncRowPaused => 'In pausa';
+
+  @override
+  String get syncClockSkewTitle => 'Controlla l’orologio di questo dispositivo';
+
+  @override
+  String get syncClockSkewBody =>
+      'L’orologio di questo dispositivo è molto diverso da quello degli altri dispositivi o del server di posta. Imposta data e ora in automatico perché modifiche e codici di associazione funzionino in modo affidabile.';
+
+  @override
+  String get syncKeychainUnavailableStatus =>
+      'In attesa del portachiavi di sistema';
+
+  @override
+  String get syncKeychainUnavailableTitle =>
+      'Portachiavi di sistema non disponibile';
+
+  @override
+  String get syncKeychainUnavailableBody =>
+      'Piuma non è riuscito a raggiungere il portachiavi di sistema per avviare la sincronizzazione. Sblocca il portachiavi o riprova: Piuma continuerà a riprovare in automatico.';
+
+  @override
+  String pairOAuthBody(String provider) {
+    return 'Questa casella accede con $provider. Continua nel browser e l’altro dispositivo confermerà automaticamente.';
+  }
+
+  @override
+  String pairOAuthUnavailable(String provider) {
+    return 'Questa build non può accedere a $provider da un codice QR. Scegli Accedi invece per configurarlo con il tuo client ID.';
+  }
 }

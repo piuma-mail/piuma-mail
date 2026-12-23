@@ -20,8 +20,9 @@ extension _InboxArrivals on _InboxScreenState {
     ).ignore();
     if (!_shellSet) {
       _shellSet = true;
-      // What sign-in starts follows the setting, wherever the app moved.
-      if (d.startAtLogin) Shell.startAtLogin(true).ignore();
+      // What sign-in starts follows the setting (both enabling and
+      // unregistering when turned off), wherever the app moved.
+      Shell.startAtLogin(d.startAtLogin).ignore();
     }
   }
 
