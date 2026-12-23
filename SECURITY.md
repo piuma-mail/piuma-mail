@@ -50,7 +50,7 @@ How the project defends itself, and what it does when something goes wrong:
 
 ## Scope
 
-- The app and its Rust engine ([`app/`](app/), [`core/`](core/), [`wear/`](wear/)).
+- The app and its Rust engine ([`app/`](app/), [`core/`](core/)).
 - The report relay ([`relay/`](relay/)).
 - The release workflow and the published betas.
 

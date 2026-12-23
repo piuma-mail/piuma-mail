@@ -183,10 +183,9 @@ BootTime? linuxBootTime(String bootId, String uptime) {
 }
 
 /// What the platform does while the lock is on: Android keeps Piuma out
-/// of the recent apps' thumbnails and screenshots (FLAG_SECURE), cancels
-/// the mail notices already shown when it is turned on and tells the
-/// watch (`MainActivity.kt`); iOS
-/// covers its app switcher snapshot itself (`SceneDelegate.swift`),
+/// of the recent apps' thumbnails and screenshots (FLAG_SECURE) and
+/// cancels the mail notices already shown when it is turned on
+/// (`MainActivity.kt`); iOS covers its app switcher snapshot itself (`SceneDelegate.swift`),
 /// reading the same file.
 abstract final class LockPlatform {
   static const _channel = MethodChannel('mail.piuma/lock');

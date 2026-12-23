@@ -30,7 +30,7 @@ updates:
     open-pull-requests-limit: 5
 
   - package-ecosystem: pub
-    directories: [/app, /wear]
+    directory: /app
     schedule:
       interval: weekly
     cooldown:

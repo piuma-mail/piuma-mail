@@ -316,7 +316,7 @@ class AppLock extends ChangeNotifier {
   VoidCallback? onUnlocked;
 
   /// Told when the lock is turned on or off or changed, for what the
-  /// platform does about it (Android's FLAG_SECURE, the watch).
+  /// platform does about it (Android's FLAG_SECURE).
   VoidCallback? onSettings;
 
   bool get enabled => _settings != null;

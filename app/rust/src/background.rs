@@ -319,11 +319,11 @@ pub enum NoticeAction {
     Snooze(i64),
     /// A short reply typed on the notice, sent from the message's account.
     Reply(String),
-    /// The same, to everyone the message went to (from the watch).
+    /// The same, to everyone the message went to (from a watch showing the notice).
     ReplyAll(String),
 }
 
-pub(crate) fn message_of(payload: &str) -> Option<engine::MessageRef> {
+fn message_of(payload: &str) -> Option<engine::MessageRef> {
     let mut parts = payload.splitn(3, '\n');
     let account_id = parts.next()?.parse().ok()?;
     let mailbox = parts.next()?.to_owned();
@@ -477,8 +477,25 @@ fn remember(passwords: &[(i64, String)]) {
 /// read), as a JSON string with its direction controls made harmless
 /// (`piuma_core::bidi::neutralize`): the system shows it as it is, so an
 /// override in a sender's name can't reorder the notice.
-pub(crate) fn untrusted(text: &str) -> String {
+fn untrusted(text: &str) -> String {
     quote(&piuma_core::bidi::neutralize(text))
+}
+
+/// How many more people Reply all reaches than Reply, from the headers
+/// kept with the message: 0 when they aren't known yet.
+fn others(account_id: i64, mailbox: &str, uid: u32) -> u32 {
+    let Ok(store) = engine::reader() else {
+        return 0;
+    };
+    let account = AccountId(account_id);
+    let Ok(Some(envelope)) = store.envelope(account, mailbox, uid) else {
+        return 0;
+    };
+    // Counted as the app does; 0 for a blind copy (answering everyone
+    // would tell them) and for a Reply all to be seen in compose first.
+    crate::api::reply::describe(&store, account, mailbox, uid, &envelope)
+        .map(|e| crate::api::reply::others(&e))
+        .unwrap_or(0)
 }
 
 /// Notices as the service reads them: a JSON array, each with the
@@ -514,7 +531,7 @@ pub fn to_json(notices: &[MailNotice]) -> String {
             // How many more people Reply all reaches, for its button on a
             // watch; left out when none (or the headers aren't known yet).
             let others = if n.count == 1 && n.away.is_none() && n.reminder.is_none() {
-                crate::watch::others(n.account_id, &n.mailbox, n.uid)
+                others(n.account_id, &n.mailbox, n.uid)
             } else {
                 0
             };
@@ -576,7 +593,7 @@ fn notice_id(n: &MailNotice) -> i32 {
 }
 
 /// A JSON string.
-pub(crate) fn quote(s: &str) -> String {
+fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

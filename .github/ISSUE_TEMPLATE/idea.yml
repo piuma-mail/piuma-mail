@@ -24,4 +24,4 @@ body:
     id: platform
     attributes:
       label: Platform
-      placeholder: Desktop, phone, tablet, watch, or all
+      placeholder: Desktop, phone, tablet, or all

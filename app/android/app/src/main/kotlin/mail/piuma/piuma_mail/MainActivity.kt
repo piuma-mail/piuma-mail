@@ -184,8 +184,6 @@ class MainActivity : FlutterFragmentActivity() {
                         // (off the main thread); new ones say only "New
                         // messages" from now on, locked or not.
                         if (on) Background.clearMail(context)
-                        // The watch shows the mail again, or stops.
-                        WatchLink.publish(context)
                         result.success(null)
                     }
                     // The boot count and the time since boot, sleep

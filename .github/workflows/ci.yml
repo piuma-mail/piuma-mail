@@ -215,26 +215,6 @@ jobs:
           path: app/test/failures/
           retention-days: 3
 
-  wear:
-    name: Wear OS app
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: wear
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
-        with:
-          channel: stable
-          flutter-version: 3.47.7
-      - run: flutter pub get
-      - run: dart format --output=none --set-exit-if-changed lib test
-      - run: flutter analyze
-      - run: flutter test
-
   # The builds to run: every one on main, on schedule and by hand; on a
   # pull request those of the platforms it touches.
   changes:
@@ -254,15 +234,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          # target, platform, runner, name, folder, flags
+          # target, platform, runner, name, flags
           builds='[
             {"target": "linux", "platform": "linux", "os": "ubuntu-latest"},
             {"target": "windows", "platform": "windows", "os": "windows-latest"},
             {"target": "windows", "platform": "windows", "os": "windows-11-arm", "name": "windows-arm64"},
             {"target": "macos", "platform": "macos", "os": "macos-latest"},
             {"target": "ios", "platform": "ios", "os": "macos-latest", "flags": "--no-codesign"},
-            {"target": "apk", "platform": "android", "os": "ubuntu-latest"},
-            {"target": "apk", "platform": "wear", "os": "ubuntu-latest", "name": "wear-apk", "dir": "wear"}
+            {"target": "apk", "platform": "android", "os": "ubuntu-latest"}
           ]'
           if [ "$EVENT" = pull_request ]; then
             files=$(git diff --name-only "$BASE...$HEAD")
@@ -274,7 +253,6 @@ jobs:
             for p in android windows macos linux ios; do
               if has "$common" || has "^app/$p/"; then touched="$touched $p"; fi
             done
-            if has "$common" || has '^wear/(android/|pubspec)'; then touched="$touched wear"; fi
             builds=$(echo "$builds" | jq -c --arg t "$touched" '[.[] | select(.platform as $p | ($t | split(" ") | index($p)))]')
           fi
           matrix=$(echo "$builds" | jq -c '{include: .}')
@@ -294,7 +272,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: ${{ matrix.dir || 'app' }}
+        working-directory: app
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -334,15 +312,8 @@ jobs:
       # phone that picks it crashes at launch (tools/check-apk-abis.sh).
       - if: matrix.target == 'apk'
         name: APK native libraries
-        env:
-          PLATFORM: ${{ matrix.platform }}
         shell: bash
-        run: |
-          if [ "$PLATFORM" = android ]; then
-            sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk libpiuma_bridge.so
-          else
-            sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk
-          fi
+        run: sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk libpiuma_bridge.so
 
   # One fixed name for branch protection: the builds' names depend on the
   # matrix, and a pull request may run none of them.
