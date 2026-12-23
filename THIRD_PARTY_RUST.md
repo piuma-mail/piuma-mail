@@ -158,7 +158,7 @@ compiled into the app's engine. Each keeps its own license; the full texts come 
 | [futures-sink](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 |
 | [futures-task](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 |
 | [futures-util](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 |
-| [fxtranslate](https://github.com/gregtatum/translations) | 0.5.0 | MPL-2.0 |
+| [fxtranslate](https://github.com/gregtatum/translations) | 0.5.1 | MPL-2.0 |
 | [g2gen](https://github.com/WanzenBug/g2p) | 1.2.2 | MIT/Apache-2.0 |
 | [g2p](https://github.com/WanzenBug/g2p) | 1.2.2 | MIT/Apache-2.0 |
 | [g2poly](https://github.com/WanzenBug/g2p) | 1.2.2 | MIT/Apache-2.0 |

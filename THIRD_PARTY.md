@@ -34,7 +34,7 @@ On-device translation uses a patched copy of fxtranslate in [`third_party/fxtran
 
 | Component | Author | License | File |
 |---|---|---|---|
-| fxtranslate 0.5.0 | fxtranslate contributors ([source](https://github.com/gregtatum/translations)) | Mozilla Public License 2.0 | `third_party/fxtranslate/LICENSE` |
+| fxtranslate 0.5.1 | fxtranslate contributors ([source](https://github.com/gregtatum/translations)) | Mozilla Public License 2.0 | `third_party/fxtranslate/LICENSE` |
 | gemmology (vendored in fxtranslate) | © 2023 Serge Guelton | MIT License | `third_party/fxtranslate/vendor/gemmology/LICENSE` |
 | xsimd (vendored in fxtranslate) | © 2016 Johan Mabille, Sylvain Corlay, Wolf Vollprecht, Martin Renou, QuantStack; © 2018 Serge Guelton | BSD 3-Clause License | `third_party/fxtranslate/vendor/xsimd/LICENSE` |
 
