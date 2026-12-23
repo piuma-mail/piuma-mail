@@ -91,26 +91,28 @@ class _ContactsCardState extends State<ContactsCard> {
   /// Looks for the address book with `ask`, the card saying so. When
   /// looking couldn't even start (the account's password unreadable,
   /// say), not a spinner for ever: the address can be typed instead.
-  Future<void> _look(
+  /// Answers as [_run].
+  Future<bool> _look(
     ContactsStatus s,
     Future<ContactsStatus> Function() ask, {
-    ContactsStatus? before,
+    bool back = false,
   }) async {
     var failed = false;
-    await _run(s.copyWith(state: ContactsState.looking), () async {
+    final last = await _run(s.copyWith(state: ContactsState.looking), () async {
       try {
         return await ask();
       } catch (_) {
         failed = true;
         rethrow;
       }
-    }, before: before);
+    }, back: back);
     final now = _status;
-    if (!mounted || now == null) return;
+    if (!mounted || !last || now == null) return last;
     if (now.state == ContactsState.unknown ||
         (failed && now.state == ContactsState.looking)) {
       _show(now.copyWith(state: ContactsState.notFound));
     }
+    return last;
   }
 
   Future<ContactsStatus?> _safe(Future<ContactsStatus> Function() ask) async {
@@ -137,27 +139,48 @@ class _ContactsCardState extends State<ContactsCard> {
     if (!mounted || s == null) return;
     // While a request of the card's own is on its way, the engine may not
     // have started yet: keep showing it busy.
-    if (_waiting > 0 && !s.busy) return;
+    if (_waiting.isNotEmpty && !s.busy) return;
     _show(s);
   }
 
-  /// Requests of the card's own still on their way.
-  int _waiting = 0;
+  /// Requests of the card's own are numbered. These are still on their way.
+  final _waiting = <int>{};
+  int _asked = 0;
+
+  /// The latest request that was carried out.
+  int _done = 0;
+
+  /// What the engine had before the requests on their way.
+  ContactsStatus? _before;
 
   /// Shows [showing] until `ask` answers. When it fails the card says what
-  /// the engine has, or [before] if that can't be read either.
-  Future<void> _run(
+  /// the engine has; if that can't be read either, with [back], what it had
+  /// before. An answer never takes the place of a later request's.
+  ///
+  /// Answers whether this was the last request, the one the card shows.
+  Future<bool> _run(
     ContactsStatus showing,
     Future<ContactsStatus> Function() ask, {
-    ContactsStatus? before,
+    bool back = false,
   }) async {
+    final turn = ++_asked;
+    if (_waiting.isEmpty) _before = _status;
     _show(showing);
-    _waiting++;
+    _waiting.add(turn);
     final s = await _safe(ask);
-    _waiting--;
-    if (!mounted) return;
-    final next = s ?? await _safe(() => widget.source.contactsStatus(_id));
-    if (mounted) _show(next ?? before ?? showing);
+    _waiting.remove(turn);
+    if (s != null && turn > _done) {
+      _done = turn;
+      _before = s;
+      // Also when it ends after a later one had already failed.
+      if (mounted && !_waiting.any((t) => t > turn)) _show(s);
+    }
+    if (s != null || !mounted || turn != _asked) return turn == _asked;
+    final now = await _safe(() => widget.source.contactsStatus(_id));
+    if (!mounted || turn != _asked) return turn == _asked;
+    // An earlier one may have been carried out meanwhile.
+    _show(now ?? (back ? _before : null) ?? showing);
+    return true;
   }
 
   /// The switch: when it can't be saved it goes back, and says so.
@@ -177,10 +200,11 @@ class _ContactsCardState extends State<ContactsCard> {
       }
     }
 
+    final bool last;
     if (on) {
-      await _look(s, ask, before: s);
+      last = await _look(s, ask, back: true);
     } else {
-      await _run(
+      last = await _run(
         // As the engine will say: an account that reads its provider's
         // server still names it.
         ContactsStatus(
@@ -191,10 +215,11 @@ class _ContactsCardState extends State<ContactsCard> {
           via: s.provider.isEmpty ? ContactsVia.account : s.via,
         ),
         ask,
-        before: s,
+        back: true,
       );
     }
-    if (!failed) return;
+    // Under a later turn of the switch, nothing goes back.
+    if (!failed || !last) return;
     // Turned on but nothing found, say, is not a change that was lost.
     final off = _status?.state == ContactsState.off;
     if (!mounted || off == on) settingsNotice(messenger, text);

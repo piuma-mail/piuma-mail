@@ -58,6 +58,8 @@ void main() {
     testWidgets('pages take a tap on 48 pixels: '
         '${phone ? 'phone' : 'desktop'}', (tester) async {
       final source = DemoMailSource(now: _now);
+      // No calendar to put an event in: an invite links to Google's.
+      final unconnected = DemoMailSource(now: _now)..connectedCalendars = [];
       final work = source.accounts.firstWhere((a) => a.name == 'Work');
       final letter = (await source.newsletters(0, 1)).first.row;
       final invite = MailInvite(
@@ -116,9 +118,10 @@ void main() {
         ],
         (
           SingleChildScrollView(
-            child: InviteCard(invite: invite, source: source, row: letter),
+            child: InviteCard(invite: invite, source: unconnected, row: letter),
           ),
-          0,
+          // Yes, Maybe, No and the link.
+          4,
         ),
         (
           SingleChildScrollView(
@@ -156,6 +159,14 @@ void main() {
       ];
       for (final (page, least) in pages) {
         await _check(tester, page, phone: phone, least: least);
+        if (least == 4) {
+          final link = find.byWidgetPredicate(
+            (w) =>
+                w is PiumaPressable &&
+                w.semanticLabel == 'Add to Google Calendar',
+          );
+          expect(tester.getSize(link).height, greaterThanOrEqualTo(48));
+        }
       }
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 5));

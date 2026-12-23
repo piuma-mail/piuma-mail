@@ -19,18 +19,20 @@ void settingsNotice(ScaffoldMessengerState? messenger, String text) {
 }
 
 /// Runs [save]. When it fails, says that the change wasn't kept and
-/// answers false: whoever asked puts things back as they were.
+/// answers false: whoever asked puts things back as they were. Nothing is
+/// said when [tell] answers false by then.
 Future<bool> trySaving(
   BuildContext context,
-  FutureOr<void> Function() save,
-) async {
+  FutureOr<void> Function() save, {
+  bool Function()? tell,
+}) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final text = AppLocalizations.of(context).settingNotSaved;
   try {
     await save();
     return true;
   } catch (_) {
-    settingsNotice(messenger, text);
+    if (tell?.call() ?? true) settingsNotice(messenger, text);
     return false;
   }
 }
@@ -50,6 +52,14 @@ class SavedSetting<T> {
   int _keptAt = 0;
   int _last = 0;
 
+  /// How many changes were made: the same number later means that nothing
+  /// was changed since.
+  int get changes => _last;
+
+  /// A change is still being saved.
+  bool get saving => _saving > 0;
+  int _saving = 0;
+
   /// The last change couldn't be saved and the page shows [_kept].
   bool _back = false;
 
@@ -62,7 +72,15 @@ class SavedSetting<T> {
     final turn = ++_last;
     _back = false;
     setState(() => _value = next);
-    final saved = await trySaving(context, () => save(next));
+    _saving++;
+    // Only the last change can go back: one that fails under a later one
+    // changes nothing on the page, and is not said.
+    final saved = await trySaving(
+      context,
+      () => save(next),
+      tell: () => turn == _last,
+    );
+    _saving--;
     if (saved) {
       if (turn > _keptAt) {
         _kept = next;

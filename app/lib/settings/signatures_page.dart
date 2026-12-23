@@ -157,11 +157,12 @@ class SignaturesPageState extends State<SignaturesPage> {
   }
 
   Future<void> _load({int? open}) async {
+    _reads++;
+    final before = _settled();
     final all = await widget.source.signatures();
     if (!mounted) return;
     setState(() {
-      _all = all;
-      _saving.clear();
+      _take(all, before);
       final want = open ?? _openId;
       _openId = all.any((s) => s.id == want) ? want : all.firstOrNull?.id;
     });
@@ -207,6 +208,15 @@ class SignaturesPageState extends State<SignaturesPage> {
     if (_filling) return;
     final s = _open;
     if (s == null) return;
+    // Only the caret moved.
+    if (_label.text == s.label &&
+        _name.text == s.name &&
+        _role.text == s.role &&
+        _company.text == s.company &&
+        _phone.text == s.phone &&
+        _website.text == s.website) {
+      return;
+    }
     _save(
       s.copyWith(
         label: _label.text,
@@ -225,7 +235,7 @@ class SignaturesPageState extends State<SignaturesPage> {
     final setting = _saving[s.id] ??= SavedSetting(
       _all!.firstWhere((x) => x.id == s.id),
     );
-    var saved = false;
+    var saved = false, shown = false;
     await setting.change(
       context,
       s,
@@ -234,7 +244,11 @@ class SignaturesPageState extends State<SignaturesPage> {
           change();
           _all = [for (final x in _all!) x.id == s.id ? setting.value : x];
         });
-        if (!identical(setting.value, s) && s.id == _openId) _fill();
+        // After the change itself, it went back, or came to be kept after
+        // all. Whatever is typed is a change of its own, so nothing typed
+        // since is lost.
+        if (shown && s.id == _openId) _fill();
+        shown = true;
       },
       save: (s) async {
         await widget.source.saveSignature(s);
@@ -242,12 +256,38 @@ class SignaturesPageState extends State<SignaturesPage> {
       },
     );
     // Jobs taken from another signature show at once.
-    if (saved && (s.forNew || s.forReplies)) await _refreshOthers(s.id);
+    if (saved && (s.forNew || s.forReplies)) _stale = true;
+    if (_stale && mounted) await _refresh();
   }
 
-  /// Reads the signatures other than [id] again, which may still be typed
-  /// in.
-  Future<void> _refreshOthers(int id) async {
+  /// Another signature may have lost a job to one saved here.
+  bool _stale = false;
+
+  /// Reads are numbered: only the last one counts.
+  int _reads = 0;
+
+  /// The signatures with nothing on its way to the store, and how many
+  /// times each was changed.
+  Map<int, int> _settled() => {
+    for (final MapEntry(key: id, value: setting) in _saving.entries)
+      if (!setting.saving) id: setting.changes,
+  };
+
+  /// Shows [all] as read, apart from the signatures changed or being saved
+  /// since [before]: the read may be older than they are. Those wait for the
+  /// read that follows their own save.
+  void _take(List<MailSignature> all, Map<int, int> before) {
+    _saving.removeWhere(
+      (id, setting) => !setting.saving && before[id] == setting.changes,
+    );
+    _all = [for (final x in all) _saving[x.id]?.value ?? x];
+    _stale = _saving.isNotEmpty;
+  }
+
+  /// Reads the signatures again, some of which may still be typed in.
+  Future<void> _refresh() async {
+    final read = ++_reads;
+    final before = _settled();
     final List<MailSignature> all;
     try {
       all = await widget.source.signatures();
@@ -255,12 +295,8 @@ class SignaturesPageState extends State<SignaturesPage> {
       // They show as they were.
       return;
     }
-    if (!mounted) return;
-    setState(() {
-      final here = {for (final x in _all!) x.id: x};
-      _saving.removeWhere((other, _) => other != id);
-      _all = [for (final x in all) x.id == id ? here[id] ?? x : x];
-    });
+    if (!mounted || read != _reads) return;
+    setState(() => _take(all, before));
   }
 
   Future<void> _create() async {

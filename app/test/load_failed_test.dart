@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -18,8 +20,16 @@ class _Broken extends DemoMailSource {
   bool broken = true, empty = false;
   int reads = 0;
 
+  /// Holds the reads until the test ends them, when set.
+  List<Completer<void>>? holds;
+
   Future<List<T>> _read<T>(Future<List<T>> Function() read) async {
     reads++;
+    if (holds case final holds?) {
+      final answer = Completer<void>();
+      holds.add(answer);
+      await answer.future;
+    }
     if (broken) throw StateError('can’t be read');
     return empty ? <T>[] : read();
   }
@@ -141,13 +151,19 @@ void main() {
           isTrue,
         );
 
-        // Still failing: still said, on every frame of the way.
+        // Still failing: still said, on every frame of the way. Asked twice,
+        // it is read once.
         final before = source.reads;
+        final holds = source.holds = [];
+        await tester.tap(button);
+        await tester.pump();
         await tester.tap(button);
         await tester.pump();
         expect(find.text(page.failed), findsOneWidget);
+        expect(source.reads, before + 1);
+        source.holds = null;
+        holds.single.complete();
         await _settle(tester);
-        expect(source.reads, greaterThan(before));
         expect(find.text(page.failed), findsOneWidget);
         expect(find.textContaining(page.empty), findsNothing);
 
@@ -182,6 +198,30 @@ void main() {
         expect(page.shown(), findsWidgets);
         expect(find.text(page.failed), findsNothing);
       });
+
+      for (final empty in [false, true]) {
+        testWidgets('$where: a read that answers after a later one failed '
+            '${empty ? 'and found nothing doesn’t say so' : 'shows'}', (
+          tester,
+        ) async {
+          final source = _Broken()
+            ..broken = false
+            ..empty = empty;
+          final holds = source.holds = [];
+          await _show(tester, build(source), phone: phone);
+          await source.changed();
+          await tester.pump();
+          expect(holds, hasLength(2));
+          holds[1].completeError(StateError('can’t be read'));
+          await _settle(tester);
+          expect(find.text(page.failed), findsOneWidget);
+          holds[0].complete();
+          await _settle(tester);
+          expect(find.textContaining(page.empty), findsNothing);
+          expect(find.text(page.failed), empty ? findsOneWidget : findsNothing);
+          if (!empty) expect(page.shown(), findsWidgets);
+        });
+      }
 
       testWidgets('$where: nothing there is said only once it was read', (
         tester,

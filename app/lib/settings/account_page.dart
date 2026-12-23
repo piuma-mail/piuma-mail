@@ -175,6 +175,25 @@ class _AccountPageState extends State<AccountPage> {
 
   bool _filling = false;
 
+  /// What each field said when it was last saved or filled: one that says
+  /// something else is being typed in.
+  final _said = <TextEditingController, String>{};
+
+  /// Puts the account's names in the fields, but not over what is being
+  /// typed.
+  void _fill() {
+    _filling = true;
+    for (final (field, text) in [
+      (_name, _account.name),
+      (_senderName, _account.senderName),
+    ]) {
+      if (field.text != _said[field]) continue;
+      if (field.text != text) field.text = text;
+      _said[field] = text;
+    }
+    _filling = false;
+  }
+
   void _typed() {
     if (_filling) return;
     if (_name.text == _account.name &&
@@ -201,19 +220,20 @@ class _AccountPageState extends State<AccountPage> {
   void _save([Color? color]) {
     _saveTimer?.cancel();
     final next = _changed(color);
+    for (final field in [_name, _senderName]) {
+      _said[field] = field.text;
+    }
+    var shown = false;
     unawaited(
       _saved.change(
         context,
         next,
         setState: (change) {
           setState(change);
-          // It went back: the fields too, unless they are being typed in.
-          if (!identical(_account, next) && !(_saveTimer?.isActive ?? false)) {
-            _filling = true;
-            _name.text = _account.name;
-            _senderName.text = _account.senderName;
-            _filling = false;
-          }
+          // After the change itself, it went back, or came to be kept after
+          // all: the fields too.
+          if (shown) _fill();
+          shown = true;
         },
         save: widget.source.updateAccount,
       ),

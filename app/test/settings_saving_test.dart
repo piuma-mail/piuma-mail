@@ -74,8 +74,22 @@ class _Broken extends DemoMailSource {
   @override
   Future<void> setReplyAsWritten(bool on) =>
       _write(() => super.setReplyAsWritten(on));
+
+  /// Holds the saves of accounts, signatures and the contacts' switch until
+  /// the test ends them, when set.
+  List<Completer<void>>? holds;
+
+  Future<void> _hold() async {
+    if (holds case final holds?) {
+      final save = Completer<void>();
+      holds.add(save);
+      await save.future;
+    }
+  }
+
   @override
   Future<MailAccount> updateAccount(MailAccount account) async {
+    await _hold();
     if (broken) throw StateError('disk full');
     return super.updateAccount(account);
   }
@@ -85,6 +99,7 @@ class _Broken extends DemoMailSource {
       _write(() => super.setSignInAlert(accountId, on));
   @override
   Future<int> saveSignature(MailSignature signature) async {
+    await _hold();
     if (broken) throw StateError('disk full');
     return super.saveSignature(signature);
   }
@@ -104,6 +119,7 @@ class _Broken extends DemoMailSource {
 
   @override
   Future<ContactsStatus> setContactsOn(int accountId, bool on) async {
+    await _hold();
     if (broken) throw StateError('disk full');
     return super.setContactsOn(accountId, on);
   }
@@ -181,6 +197,7 @@ Future<void> _turn(WidgetTester tester, String label) async {
 
 /// The notice at the foot goes, for the next one.
 Future<void> _forget(WidgetTester tester) async {
+  await tester.pumpAndSettle();
   await tester.pump(const Duration(seconds: 5));
   await tester.pumpAndSettle();
   expect(find.byType(SnackBar), findsNothing);
@@ -390,6 +407,45 @@ void main() {
     await tester.pumpAndSettle(const Duration(seconds: 5));
   });
 
+  testWidgets('a save that fails under a later change is not said', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(),
+      ),
+    );
+    final context = tester.element(find.byType(Scaffold));
+    final setting = SavedSetting(0);
+    final saves = <int, Completer<void>>{};
+    Future<void> change(int to) => setting.change(
+      context,
+      to,
+      setState: (f) => f(),
+      save: (v) => (saves[v] = Completer<void>()).future,
+    );
+    final one = change(1), two = change(2);
+    saves[1]!.completeError(StateError('disk full'));
+    await one;
+    await tester.pump();
+    expect(find.byType(SnackBar), findsNothing);
+    saves[2]!.complete();
+    await two;
+    await tester.pump();
+    expect(setting.value, 2);
+    expect(find.byType(SnackBar), findsNothing);
+
+    // The last one is what the page shows: said.
+    final three = change(3);
+    saves[3]!.completeError(StateError('disk full'));
+    await three;
+    await tester.pump();
+    expect(setting.value, 2);
+    expect(find.text(_notSaved), findsOneWidget);
+    await _forget(tester);
+  });
+
   group('Esc in Settings on the desktop', () {
     // The first page: the accounts.
     final first = find.textContaining('Color shows where each email');
@@ -504,6 +560,102 @@ void main() {
       await _forget(tester);
     });
 
+    testWidgets('an account’s fields say what came to be kept, on the '
+        '$name', (tester) async {
+      final source = await account(tester);
+      final sender = text(tester, field(1));
+      source.broken = false;
+      final saves = source.holds = [];
+      Future<void> type(int i, String to) async {
+        await tester.enterText(field(i), to);
+        await tester.pump(const Duration(seconds: 1));
+      }
+
+      await type(0, 'Studio');
+      await type(0, 'Atelier');
+      saves[1].completeError(StateError('disk full'));
+      await tester.pump();
+      await tester.pump();
+      expect(text(tester, field(0)), 'Work');
+      // Typed since, and not saved yet: it stays through what comes.
+      await tester.enterText(field(1), 'Matteo at work');
+      saves[0].complete();
+      await tester.pump();
+      await tester.pump();
+      expect(text(tester, field(0)), 'Studio');
+      expect(text(tester, field(1)), 'Matteo at work');
+      await tester.pump(const Duration(seconds: 1));
+      saves[2].completeError(StateError('disk full'));
+      await tester.pump();
+      await tester.pump();
+      expect(text(tester, field(0)), 'Studio');
+      expect(text(tester, field(1)), sender);
+      source.holds = null;
+      await _forget(tester);
+    });
+
+    testWidgets('contacts turned off and on end as last asked, on the '
+        '$name', (tester) async {
+      final source = await account(tester);
+      final label = tester
+          .widgetList<PiumaSwitch>(find.byType(PiumaSwitch))
+          .map((s) => s.label)
+          .firstWhere((l) => l.startsWith('Contacts'));
+      source.broken = false;
+      // While it looks for the address book the card has no switch.
+      bool looking() => _switch(label).evaluate().isEmpty;
+      Future<List<Completer<void>>> twice() async {
+        final saves = source.holds = [];
+        await _turn(tester, label);
+        await _turn(tester, label);
+        expect(saves, hasLength(2));
+        expect(looking(), isTrue);
+        return saves;
+      }
+
+      // Turning it off answers first, while it is being turned on.
+      var saves = await twice();
+      saves[0].complete();
+      await tester.pump();
+      await tester.pump();
+      expect(looking(), isTrue);
+      saves[1].complete();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(_on(tester, label), isTrue);
+
+      // It answers last, or fails: nothing that shows went back.
+      for (final fails in [false, true]) {
+        saves = await twice();
+        saves[1].complete();
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        if (fails) {
+          saves[0].completeError(StateError('disk full'));
+        } else {
+          saves[0].complete();
+        }
+        await tester.pump();
+        await tester.pump();
+        expect(_on(tester, label), isTrue, reason: 'fails: $fails');
+        expect(find.byType(SnackBar), findsNothing, reason: 'fails: $fails');
+      }
+
+      // Both fail, and the engine can't say how things are.
+      source.mute = true;
+      saves = await twice();
+      saves[0].completeError(StateError('disk full'));
+      await tester.pump();
+      expect(find.byType(SnackBar), findsNothing);
+      saves[1].completeError(StateError('disk full'));
+      await tester.pump();
+      await tester.pump();
+      expect(_on(tester, label), isTrue);
+      source.holds = null;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 5));
+    });
+
     testWidgets('contacts go back, on the $name', (tester) async {
       final source = await account(tester);
       final label = tester
@@ -592,6 +744,86 @@ void main() {
       expect(source.awaySets.last.$2.subject, 'Out of the studio');
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 5));
+    });
+
+    group('signatures, on the $name,', () {
+      Finder role() => find.descendant(
+        of: find.byWidgetPredicate(
+          (w) => w is PiumaTextField && w.label == 'Role',
+        ),
+        matching: find.byType(TextField),
+      );
+
+      Future<void> open(WidgetTester tester, MailSignature s) async {
+        if (name == 'phone' && role().evaluate().isNotEmpty) {
+          tester.state<SignaturesPageState>(find.byType(SignaturesPage)).back();
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text(s.label).first);
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('the fields say what came to be kept', (tester) async {
+        final source = await _show(tester, SettingsSection.writing, size: size);
+        final first = (await source.signatures()).first;
+        await open(tester, first);
+        source.broken = false;
+        final saves = source.holds = [];
+        await tester.enterText(role(), 'Diver');
+        await tester.enterText(role(), 'Baker');
+        saves[1].completeError(StateError('disk full'));
+        await tester.pump();
+        await tester.pump();
+        expect(text(tester, role()), first.role);
+        saves[0].complete();
+        await tester.pump();
+        await tester.pump();
+        expect(text(tester, role()), 'Diver');
+        source.holds = null;
+        await _forget(tester);
+      });
+
+      for (final fails in [false, true]) {
+        testWidgets('one being saved stays as it is while another is read '
+            'again${fails ? ', and goes back if it fails' : ''}', (
+          tester,
+        ) async {
+          final source = await _show(
+            tester,
+            SettingsSection.writing,
+            size: size,
+          );
+          final all = await source.signatures();
+          final a = all.firstWhere((s) => s.forNew);
+          final b = all.firstWhere((s) => s.id != a.id);
+          source.broken = false;
+          final saves = source.holds = [];
+          await open(tester, b);
+          await tester.enterText(role(), 'Diver');
+          await open(tester, a);
+          await tester.enterText(role(), 'Baker');
+          expect(saves, hasLength(2));
+          // The one with a job: the others are read again.
+          saves[1].complete();
+          await tester.pumpAndSettle();
+          await open(tester, b);
+          expect(text(tester, role()), 'Diver');
+
+          if (fails) {
+            saves[0].completeError(StateError('disk full'));
+          } else {
+            saves[0].complete();
+          }
+          await tester.pump();
+          await tester.pumpAndSettle();
+          expect(text(tester, role()), fails ? b.role : 'Diver');
+          expect(find.text(_notSaved), fails ? findsOneWidget : findsNothing);
+          await open(tester, a);
+          expect(text(tester, role()), 'Baker');
+          source.holds = null;
+          await _forget(tester);
+        });
+      }
     });
 
     testWidgets('a signature goes back, its text too, on the $name', (
