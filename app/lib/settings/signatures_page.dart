@@ -569,7 +569,7 @@ class SignaturesPageState extends State<SignaturesPage> {
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: Transform.translate(
-            offset: towardStart(context, 12),
+            offset: const Offset(-12, 0),
             child: PiumaButton(
               label: l.deleteSignature,
               kind: PiumaButtonKind.tertiary,

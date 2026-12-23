@@ -810,7 +810,6 @@ void main() {
       final l = await AppLocalizations.delegate.load(locale);
       expect(l.emptyTitle(2, 'X'), contains('2'));
       expect(l.folderDeleteEmails(3), contains('3'));
-      expect(l.starredMany(1), isNotEmpty);
     }
   });
 }

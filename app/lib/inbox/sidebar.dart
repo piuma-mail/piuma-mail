@@ -482,12 +482,8 @@ class _SidebarState extends State<Sidebar> {
     final folders = widget.folders[a.id] ?? const <AccountFolder>[];
     final box = dot.findRenderObject() as RenderBox?;
     if (folders.isEmpty || box == null) return;
-    // Beside the rail on its inner side: right of it in a left-to-right
-    // layout, left of it in a right-to-left one, where the popover opens
-    // toward the start.
-    final at = box.localToGlobal(
-      Offset(isRtl(dot) ? 4 : Sidebar.railWidth - 4, -12),
-    );
+    // Beside the rail on its inner side.
+    final at = box.localToGlobal(const Offset(Sidebar.railWidth - 4, -12));
     final onMailbox = widget.onMailbox;
     showPiumaPopover<void>(
       dot,

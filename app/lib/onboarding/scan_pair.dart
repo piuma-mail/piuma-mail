@@ -240,7 +240,7 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
             children: [
               if (back != null)
                 Transform.translate(
-                  offset: towardStart(context, 10),
+                  offset: const Offset(-10, 0),
                   child: PiumaPressable(
                     onTap: back,
                     semanticLabel: camera ? l.cancel : l.back,

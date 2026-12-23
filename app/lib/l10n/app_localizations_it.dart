@@ -422,9 +422,6 @@ class AppLocalizationsIt extends AppLocalizations {
   String get archived => 'Archiviato';
 
   @override
-  String get movedToTrash => 'Spostato nel cestino';
-
-  @override
   String get actionFailed =>
       'Non è stato possibile spostare il messaggio. È di nuovo nella posta in arrivo.';
 
@@ -1803,11 +1800,6 @@ class AppLocalizationsIt extends AppLocalizations {
   }
 
   @override
-  String vaultSidebarLabel(int count) {
-    return 'Caveau, $count in attesa';
-  }
-
-  @override
   String vaultDue(String when) {
     return 'Scade $when';
   }
@@ -2236,15 +2228,7 @@ class AppLocalizationsIt extends AppLocalizations {
   String get senderNoMail => 'Ancora nessuna sua email su questo dispositivo.';
 
   @override
-  String senderMutedToast(String name) {
-    return 'Niente più notifiche da $name';
-  }
-
-  @override
   String get newslettersDoArchive => 'archivia';
-
-  @override
-  String get foldersHeading => 'Cartelle';
 
   @override
   String get foldersNone => 'Nessuna cartella propria';
@@ -2483,9 +2467,6 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get calShowAvailability => 'Mostra disponibilità';
-
-  @override
-  String get calAvailabilityShort => 'disponibilità';
 
   @override
   String calAvailabilityFor(String name) {
@@ -3410,17 +3391,6 @@ class AppLocalizationsIt extends AppLocalizations {
       'Ancora nessun gruppo. Un gruppo riunisce indirizzi, anche di account diversi, sotto un colore e una firma.';
 
   @override
-  String groupsCount(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count',
-      zero: 'Nessuno',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String groupAddresses(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -3593,23 +3563,6 @@ class AppLocalizationsIt extends AppLocalizations {
   }
 
   @override
-  String groupsAllLine(int groups, int addresses, int unread) {
-    String _temp0 = intl.Intl.pluralLogic(
-      groups,
-      locale: localeName,
-      other: '$groups gruppi',
-      one: '1 gruppo',
-    );
-    String _temp1 = intl.Intl.pluralLogic(
-      addresses,
-      locale: localeName,
-      other: '$addresses indirizzi',
-      one: '1 indirizzo',
-    );
-    return '$_temp0 · $_temp1 · $unread da leggere';
-  }
-
-  @override
   String groupOnly(String email) {
     return 'Solo $email';
   }
@@ -3655,10 +3608,6 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get syncTitle => 'Dispositivi e sync';
-
-  @override
-  String get syncSubtitle =>
-      'Le tue impostazioni su ogni dispositivo, cifrate end-to-end';
 
   @override
   String get syncOff => 'Disattivata · solo questo dispositivo';
@@ -4455,16 +4404,6 @@ class AppLocalizationsIt extends AppLocalizations {
   String get originalLayout => 'Impaginazione originale';
 
   @override
-  String get originalLayoutBar =>
-      'Impaginazione originale · immagini e link seguono le tue impostazioni privacy';
-
-  @override
-  String get backToReadingView => 'Torna alla vista di lettura';
-
-  @override
-  String get readingView => 'Vista di lettura';
-
-  @override
   String get replyFromLabel => 'Rispondi da';
 
   @override
@@ -5232,10 +5171,6 @@ class AppLocalizationsIt extends AppLocalizations {
   String quietRingsAsUsual(String address) {
     return '$address · suona come sempre';
   }
-
-  @override
-  String get quietAccountsHint =>
-      'Gli account spenti suonano come sempre durante il silenzio.';
 
   @override
   String languageName(String code) {
@@ -6162,7 +6097,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get bundledReleaseNotes =>
-      '## La posta, resa leggera\n- Layout originali delle email con scorrimento unico e controllo immagini\n- Barra di formattazione e apertura dell’editor completo nelle risposte\n- Gesti di scorrimento orizzontale più precisi\n- Avvisi mittente per marchi imitati e domini simili\n- Esportazione CSV mensile del Caveau con partita IVA del venditore';
+      '## La posta, resa leggera\n- Più semplice: tolte le regole locali e la gestione speciale della PEC\n- I contatti dal server del tuo account nei suggerimenti dei destinatari\n- Bozze, posta in uscita e messaggi programmati più sicuri\n- Piuma Sync è più affidabile e dice quando qualcosa è andato storto\n- Tutto si raggiunge dalla tastiera\n- Con stella, In attesa e Posticipate si aprono prima nelle caselle grandi';
 
   @override
   String syncHeldTitle(String email) {
@@ -6832,9 +6767,6 @@ class AppLocalizationsIt extends AppLocalizations {
   String get conversationUnmuted => 'Conversazione riattivata';
 
   @override
-  String get conversationMutedLine => 'Silenziata';
-
-  @override
   String forwardFilesTitle(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -6963,17 +6895,6 @@ class AppLocalizationsIt extends AppLocalizations {
       one: 'un’altra persona',
     );
     return '$name e $_temp0';
-  }
-
-  @override
-  String replyAllOthers(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'e altre $count persone',
-      one: 'e un’altra persona',
-    );
-    return '$_temp0';
   }
 
   @override
@@ -7151,28 +7072,6 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get messageStarred => 'Con stella';
-
-  @override
-  String starredMany(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Stella aggiunta a $count conversazioni',
-      one: 'Stella aggiunta',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String unstarredMany(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Stella tolta da $count conversazioni',
-      one: 'Stella tolta',
-    );
-    return '$_temp0';
-  }
 
   @override
   String get starFailed =>
