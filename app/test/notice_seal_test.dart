@@ -115,4 +115,47 @@ void main() {
       expect(opened, List.filled(noticeActions.length, '1\nINBOX\n42'));
     },
   );
+
+  test('a button on Windows carries the sealed payload', () async {
+    final opened = <String>[];
+    final acted = <(String, String)>[];
+    final buttons = NoticeButtons(
+      reply: 'Reply',
+      archive: 'Archive',
+      snooze: 'Snooze',
+      delete: 'Delete',
+      markRead: 'Mark read',
+      send: 'Send',
+      replyHint: 'Reply',
+      onAction: (payload, action, _) => acted.add((payload, action)),
+    );
+    const seal = _Seal();
+    const payload = '1\nINBOX\n42';
+    Future<void> press(String arguments) => handleNoticeResponse(
+      NotificationResponse(
+        notificationResponseType:
+            NotificationResponseType.selectedNotificationAction,
+        actionId: arguments,
+      ),
+      onOpen: opened.add,
+      buttons: buttons,
+      seal: seal,
+      locked: () => false,
+    );
+    final sealed = await seal.seal(payload);
+    for (final action in windowsActions(buttons, sealed)) {
+      await press(action.arguments);
+    }
+    expect(acted, [
+      for (final a in ['reply', 'archive', 'snooze', 'read', 'delete'])
+        (payload, a),
+    ]);
+    // The payload alone, as another program would write it, does nothing.
+    acted.clear();
+    for (final action in windowsActions(buttons, payload)) {
+      await press(action.arguments);
+    }
+    expect(acted, isEmpty);
+    expect(opened, isEmpty);
+  });
 }

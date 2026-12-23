@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
@@ -1020,57 +1021,71 @@ double? paperHeight(String report, double width) {
   return height * width / viewport;
 }
 
-/// Android's web view ignores a page's viewport unless asked, so the
-/// original's 600-pixel width would be cut at the phone's width.
-WebViewController _wide(WebViewController controller) {
+/// The web view set up for an email, before anything loads in it.
+///
+/// Android's ignores a page's viewport unless asked, so the original's
+/// 600-pixel width would be cut at the phone's width; and it may read the
+/// device's files and other apps' content by address, which no email needs.
+/// WebKit's previews a link held down by loading its page, before the
+/// person chose to open it.
+@visibleForTesting
+WebViewController paperController(WebViewController controller) {
   final platform = controller.platform;
-  if (platform is AndroidWebViewController) platform.setUseWideViewPort(true);
+  if (platform is AndroidWebViewController) {
+    platform
+      ..setUseWideViewPort(true)
+      ..setAllowFileAccess(false)
+      ..setAllowContentAccess(false);
+  } else if (platform is WebKitWebViewController) {
+    platform.setAllowsLinkPreview(false);
+  }
   return controller;
 }
 
 class _WebPaperState extends State<_WebPaper> {
   double _width = 0;
 
-  late final WebViewController _controller = _wide(WebViewController())
-    ..setJavaScriptMode(JavaScriptMode.unrestricted)
-    ..addJavaScriptChannel('PiumaPaper', onMessageReceived: _onReport)
-    ..addJavaScriptChannel('PiumaHover', onMessageReceived: _onHover)
-    ..addJavaScriptChannel(
-      'PiumaPress',
-      onMessageReceived: (m) {
-        final url = m.message;
-        if (mounted && url.isNotEmpty && url.length <= 2048) {
-          OriginalView.pressed(context, url);
-        }
-      },
-    )
-    ..addJavaScriptChannel(
-      'PiumaKey',
-      onMessageReceived: (_) {
-        if (mounted) OriginalView.keyPressed(context);
-      },
-    )
-    ..setNavigationDelegate(
-      NavigationDelegate(
-        onPageFinished: (_) => _watch(),
-        onNavigationRequest: (request) {
-          final url = request.url;
-          // The document itself, loaded from the string.
-          if (url == 'about:blank' || url.startsWith('data:')) {
-            return NavigationDecision.navigate;
-          }
-          // A frame inside the email navigating is never the person's.
-          if (request.isMainFrame) widget.onLink(url);
-          return NavigationDecision.prevent;
-        },
-        onWebResourceError: (error) {
-          if (error.isForMainFrame ?? false) {
-            if (mounted) OriginalView.unavailable(context);
-          }
-        },
-      ),
-    )
-    ..loadHtmlString(widget.html);
+  late final WebViewController _controller =
+      paperController(WebViewController())
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..addJavaScriptChannel('PiumaPaper', onMessageReceived: _onReport)
+        ..addJavaScriptChannel('PiumaHover', onMessageReceived: _onHover)
+        ..addJavaScriptChannel(
+          'PiumaPress',
+          onMessageReceived: (m) {
+            final url = m.message;
+            if (mounted && url.isNotEmpty && url.length <= 2048) {
+              OriginalView.pressed(context, url);
+            }
+          },
+        )
+        ..addJavaScriptChannel(
+          'PiumaKey',
+          onMessageReceived: (_) {
+            if (mounted) OriginalView.keyPressed(context);
+          },
+        )
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onPageFinished: (_) => _watch(),
+            onNavigationRequest: (request) {
+              final url = request.url;
+              // The document itself, loaded from the string.
+              if (url == 'about:blank' || url.startsWith('data:')) {
+                return NavigationDecision.navigate;
+              }
+              // A frame inside the email navigating is never the person's.
+              if (request.isMainFrame) widget.onLink(url);
+              return NavigationDecision.prevent;
+            },
+            onWebResourceError: (error) {
+              if (error.isForMainFrame ?? false) {
+                if (mounted) OriginalView.unavailable(context);
+              }
+            },
+          ),
+        )
+        ..loadHtmlString(widget.html);
 
   @override
   void initState() {

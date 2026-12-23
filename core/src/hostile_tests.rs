@@ -211,25 +211,35 @@ fn readers_of_html_and_text_never_panic() {
     }
 }
 
+/// An original as the app makes it: once to know its pictures, then with
+/// them.
+fn original(html: &str) {
+    use crate::original::{original, Loaded};
+    let options = crate::reading::Options::default();
+    let mut loaded = Loaded::new();
+    let needs = original(html, options, &loaded);
+    for cid in needs.inline {
+        loaded.add_inline(cid, b"\x89PNG\r\n\x1a\n");
+    }
+    for url in needs.remote {
+        loaded.add_remote(url, b"\x89PNG\r\n\x1a\n");
+    }
+    let _ = original(html, options, &loaded);
+}
+
 #[test]
 fn the_original_view_never_panics() {
     let mut rng = rng(0x5EED_0002);
-    let inline = |_: &str| Some(b"\x89PNG\r\n\x1a\n".to_vec());
     for _ in 0..rounds() {
         let s = text(&mut rng, 40);
-        let _ = crate::original::original(
-            &s,
-            crate::reading::Options::default(),
-            &inline,
-            &crate::original::Loaded::new(),
-        );
+        original(&s);
         let _ = crate::original::is_layout(&s);
         let styled = format!(
             "<div style=\"{}\">x</div><style>{}</style>",
             s.replace('"', "'"),
             s
         );
-        let _ = crate::original::remote_images(&styled, crate::reading::Options::default());
+        original(&styled);
     }
 }
 

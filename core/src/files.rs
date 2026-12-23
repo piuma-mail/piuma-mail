@@ -198,7 +198,7 @@ fn picture(data: &[u8]) -> Option<image::DynamicImage> {
 
 /// An SVG drawn [`THUMB_SIDE`] on its longer side.
 fn svg(data: &[u8]) -> Option<image::DynamicImage> {
-    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_data(data, &crate::images::svg_options()).ok()?;
     let size = tree.size();
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return None;
@@ -375,6 +375,15 @@ const PROGRAMS: &[&str] = &[
     "ws",
     "xbap",
     "cab",
+    // Apple's: settings profiles, web shortcuts, Terminal settings that
+    // run a command, scripts and installers.
+    "mobileconfig",
+    "webloc",
+    "inetloc",
+    "terminal",
+    "scpt",
+    "applescript",
+    "mpkg",
 ];
 
 /// Web pages, which open in the browser, where a page made to look like a
@@ -398,8 +407,9 @@ const DOCUMENTS: &[&str] = &[
 /// a locked archive is only known from its bytes ([locked_archive]).
 pub fn file_risk(name: &str) -> Option<FileRisk> {
     let lower = name.trim().trim_end_matches('.').to_lowercase();
-    // A right-to-left mark shows "photo\u{202E}gpj.exe" as "photoexe.jpg".
-    if lower.contains('\u{202E}') || lower.contains('\u{202D}') {
+    // A right-to-left override shows "photo\u{202E}gpj.exe" as
+    // "photoexe.jpg"; embeddings and isolates can reorder it too.
+    if lower.chars().any(crate::bidi::is_bidi_override) {
         return Some(FileRisk::Disguised);
     }
     let mut parts = lower.rsplit('.');
@@ -663,5 +673,32 @@ mod tests {
         assert_eq!(mime_for("Quote.PDF"), "application/pdf");
         assert_eq!(mime_for("photo.jpeg"), "image/jpeg");
         assert_eq!(mime_for("README"), "application/octet-stream");
+    }
+
+    #[test]
+    fn any_direction_control_in_a_name_is_a_disguise() {
+        for c in "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}".chars()
+        {
+            let name = format!("photo{c}gpj.exe");
+            assert_eq!(file_risk(&name), Some(FileRisk::Disguised), "{c:?}");
+        }
+        // Letters written right to left are only a name.
+        assert_eq!(file_risk("\u{5e9}\u{5dc}\u{5d5}\u{5dd}.pdf"), None);
+    }
+
+    #[test]
+    fn what_a_mac_or_an_iphone_opens_and_runs_is_a_program() {
+        for name in [
+            "Wi-Fi.mobileconfig",
+            "Invoice.webloc",
+            "share.inetloc",
+            "Setup.terminal",
+            "run.scpt",
+            "run.applescript",
+            "Install.MPKG",
+        ] {
+            assert_eq!(file_risk(name), Some(FileRisk::Program), "{name}");
+        }
+        assert_eq!(file_risk("invoice.pdf.webloc"), Some(FileRisk::Disguised));
     }
 }

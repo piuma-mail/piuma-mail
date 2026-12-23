@@ -21,15 +21,20 @@
 //! - a Content-Security-Policy that allows only `data:` images and fonts
 //!   and inline styles closes anything left over.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use base64::Engine as _;
+use futures::StreamExt as _;
 use scraper::{ElementRef, Html, Node};
 use url::Url;
 
 use crate::reading::{self, Options};
-use crate::tokens_g;
+use crate::{images, tokens_g};
 
 /// What the web view gets, and what the app needs to handle its links.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,12 +44,141 @@ pub struct Original {
     /// The remote images, in order and once each, shown as placeholders
     /// (or no background) unless loaded.
     pub remote: Vec<String>,
+    /// The Content-IDs of the pictures inside the message it shows, once
+    /// each: those not in [`Loaded`] are left out.
+    pub inline: Vec<String>,
     /// Links (as cleaned) whose text shows another site, with that text.
     pub suspicious: Vec<(String, String)>,
 }
 
-/// A remote image fetched with the person's consent: its bytes.
-pub type Loaded = HashMap<String, Vec<u8>>;
+/// The most the pictures of one original weigh together, before they are
+/// written as `data:`: those inside the message and the remote ones.
+pub const PICTURES_MAX: usize = 32 * 1024 * 1024;
+/// The longest document written: room for [`PICTURES_MAX`] as base64 and a
+/// long email. A picture shown many times is written as many times, so
+/// this, not the pictures' own weight, bounds what the web view gets.
+const OUTPUT_MAX: usize = 48 * 1024 * 1024;
+/// The most remote images fetched for one original.
+const REMOTE_MAX: usize = 60;
+/// How many remote images are fetched at once.
+const REMOTE_AT_ONCE: usize = 4;
+/// How long the remote images may take together; those still missing stay
+/// placeholders, so one server that never answers doesn't hold the email.
+const REMOTE_TIME: Duration = Duration::from_secs(30);
+
+/// The pictures an original is written with: those inside the message and
+/// the remote ones fetched with the person's consent. Each is encoded
+/// once, when added, and only its `data:` address is kept; together they
+/// weigh at most [`PICTURES_MAX`].
+#[derive(Debug, Default)]
+pub struct Loaded {
+    remote: HashMap<String, String>,
+    /// By Content-ID; None for one that didn't fit.
+    inline: HashMap<String, Option<String>>,
+    spent: usize,
+}
+
+impl Loaded {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many more bytes of pictures fit.
+    pub fn left(&self) -> usize {
+        PICTURES_MAX - self.spent
+    }
+
+    /// Adds a remote image by its address, as [`Original::remote`] has it.
+    /// False when it doesn't fit or isn't a picture: it stays a
+    /// placeholder.
+    pub fn add_remote(&mut self, url: String, bytes: &[u8]) -> bool {
+        if self.remote.contains_key(&url) {
+            return true;
+        }
+        if bytes.len() > self.left() {
+            return false;
+        }
+        let Some(data) = data_uri(bytes) else {
+            return false;
+        };
+        self.spent += bytes.len();
+        self.remote.insert(url, data);
+        true
+    }
+
+    /// Adds a picture inside the message by its Content-ID, as
+    /// [`Original::inline`] has it. One that isn't a picture is left out;
+    /// one that doesn't fit is shown as a placeholder.
+    pub fn add_inline(&mut self, cid: String, bytes: &[u8]) {
+        if self.inline.contains_key(&cid) {
+            return;
+        }
+        let fits = bytes.len() <= self.left();
+        let data = if fits {
+            let Some(data) = data_uri(bytes) else {
+                return;
+            };
+            self.spent += bytes.len();
+            Some(data)
+        } else {
+            None
+        };
+        self.inline.insert(cid, data);
+    }
+}
+
+/// Fetches the remote images of an original into `loaded`: each address
+/// once, a few at a time, until they are all there, no more fit or time is
+/// up. One that fails stays a placeholder.
+pub async fn load_remote(urls: Vec<String>, loaded: Loaded) -> Loaded {
+    let Ok(client) = images::client() else {
+        return loaded;
+    };
+    load_with(urls, loaded, REMOTE_TIME, |url, max| {
+        let client = client.clone();
+        async move { images::fetch_with(&client, &url, max).await.ok() }
+    })
+    .await
+}
+
+/// [`load_remote`] with the time it may take and how an image is fetched:
+/// by its address, up to so many bytes.
+async fn load_with<F, R>(urls: Vec<String>, mut loaded: Loaded, time: Duration, fetch: F) -> Loaded
+where
+    F: Fn(String, usize) -> R,
+    R: Future<Output = Option<Vec<u8>>>,
+{
+    // Nothing more fits: nothing is asked for.
+    if loaded.left() == 0 {
+        return loaded;
+    }
+    let until = tokio::time::Instant::now() + time;
+    let mut asked = HashSet::new();
+    let urls: Vec<String> = urls
+        .into_iter()
+        .filter(|u| asked.insert(u.clone()))
+        .take(REMOTE_MAX)
+        .collect();
+    // What still fits when each fetch starts: nothing larger is read.
+    let left = AtomicUsize::new(loaded.left());
+    let mut fetched = futures::stream::iter(urls)
+        .map(|url| {
+            let bytes = fetch(url.clone(), left.load(Ordering::Relaxed));
+            async move { (bytes.await, url) }
+        })
+        .buffer_unordered(REMOTE_AT_ONCE);
+    while let Ok(Some((bytes, url))) = tokio::time::timeout_at(until, fetched.next()).await {
+        if let Some(bytes) = bytes {
+            loaded.add_remote(url, &bytes);
+            left.store(loaded.left(), Ordering::Relaxed);
+        }
+        if loaded.left() == 0 {
+            break;
+        }
+    }
+    drop(fetched);
+    loaded
+}
 
 /// Elements that go with everything inside them.
 const DROPPED: &[&str] = &[
@@ -60,12 +194,14 @@ const UNWRAPPED: &[&str] = &["form", "fieldset", "label", "picture"];
 /// Void elements: written without a closing tag.
 const VOID: &[&str] = &["br", "hr", "img", "wbr", "col", "area"];
 
-/// Attributes that are never kept, whatever their value.
+/// Attributes that are never kept, whatever their value: those that load
+/// or report to an address, and those that make a part of the page act
+/// (a popover, an editable text, the focus taken when it opens, a custom
+/// element).
 const DROPPED_ATTRS: &[&str] = &[
     "srcset",
     "formaction",
     "action",
-    "background",
     "ping",
     "lowsrc",
     "dynsrc",
@@ -75,6 +211,14 @@ const DROPPED_ATTRS: &[&str] = &[
     "manifest",
     "xlink:href",
     "integrity",
+    "attributionsrc",
+    "browsingtopics",
+    "popover",
+    "popovertarget",
+    "popovertargetaction",
+    "contenteditable",
+    "autofocus",
+    "is",
 ];
 
 /// Whether an email was built as a layout, so its original is worth a
@@ -102,21 +246,20 @@ pub fn is_layout(html: &str) -> bool {
     })
 }
 
-/// The safe document. `inline` gives the bytes of a picture inside the
-/// message by its Content-ID; `loaded` has the remote images fetched.
-pub fn original(
-    html: &str,
-    options: Options,
-    inline: &dyn Fn(&str) -> Option<Vec<u8>>,
-    loaded: &Loaded,
-) -> Original {
+/// The safe document, with the pictures in `loaded`. Made with none, it
+/// says which it shows ([`Original::remote`], [`Original::inline`]), to
+/// load them before making it again. Nothing here waits: whoever calls it
+/// reads what it needs from the database first.
+pub fn original(html: &str, options: Options, loaded: &Loaded) -> Original {
     let doc = Html::parse_document(html);
     let mut w = Writer {
         options,
-        inline,
         loaded,
         out: Original::default(),
+        noted: HashSet::new(),
         buf: String::new(),
+        held: 0,
+        max: OUTPUT_MAX,
         cleaned: 0,
     };
     w.buf.push_str("<!DOCTYPE html>");
@@ -125,22 +268,41 @@ pub fn original(
     w.out
 }
 
-/// The remote images an original would show, to fetch them before
-/// building it again with `loaded`.
-pub fn remote_images(html: &str, options: Options) -> Vec<String> {
-    original(html, options, &|_| None, &Loaded::new()).remote
-}
-
 struct Writer<'a> {
     options: Options,
-    inline: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     loaded: &'a Loaded,
     out: Original,
+    /// What `out.remote` and `out.inline` hold, to look up at once.
+    noted: HashSet<String>,
     buf: String,
+    /// Bytes of pictures given out and not written to `buf` yet.
+    held: usize,
+    /// The most `buf` may hold, but for closing tags ([`OUTPUT_MAX`]).
+    max: usize,
     cleaned: u32,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    /// Writes a piece of the document, unless it would grow past `max`.
+    fn write(&mut self, piece: &str) -> bool {
+        self.held = 0;
+        let fits = self.buf.len() + piece.len() <= self.max;
+        if fits {
+            self.buf.push_str(piece);
+        }
+        fits
+    }
+
+    /// The `data:` address of a loaded picture, while the document has room
+    /// to write it once more.
+    fn embed(&mut self, data: &'a str) -> Option<&'a str> {
+        if self.buf.len() + self.held + data.len() > self.max {
+            return None;
+        }
+        self.held += data.len();
+        Some(data)
+    }
+
     fn element(&mut self, el: ElementRef, depth: usize) {
         if depth > reading::MAX_DEPTH {
             return;
@@ -157,6 +319,16 @@ impl Writer<'_> {
             self.image(el);
             return;
         }
+        // The head carries the document's own rules (`head`), so it is
+        // written whatever the size of the rest, and without the email's
+        // attributes, which do nothing there.
+        if name == "head" {
+            self.buf.push_str("<head>");
+            self.head();
+            self.children(el, depth);
+            self.buf.push_str("</head>");
+            return;
+        }
         let mut attrs = String::new();
         for (key, value) in el.value().attrs() {
             let key = key.to_ascii_lowercase();
@@ -171,9 +343,10 @@ impl Writer<'_> {
         if name == "html" && el.value().attr("dir").is_none() {
             attrs.push_str(" dir=\"auto\"");
         }
-        let _ = write!(self.buf, "<{name}{attrs}>");
-        if name == "head" {
-            self.head();
+        // Past the longest document, an element is left out with what is in
+        // it; a smaller one after it may still fit.
+        if !self.write(&format!("<{name}{attrs}>")) {
+            return;
         }
         if VOID.contains(&name.as_str()) {
             return;
@@ -183,7 +356,7 @@ impl Writer<'_> {
             // Text inside <style> isn't escaped; a closing tag in it would
             // end the element early.
             let css = self.css(&css);
-            self.buf.push_str(&css.replace("</", "<\\/"));
+            self.write(&css.replace("</", "<\\/"));
         } else {
             self.children(el, depth);
         }
@@ -193,7 +366,9 @@ impl Writer<'_> {
     fn children(&mut self, el: ElementRef, depth: usize) {
         for child in el.children() {
             match child.value() {
-                Node::Text(t) => self.buf.push_str(&escape(t)),
+                Node::Text(t) => {
+                    self.write(&escape(t));
+                }
                 Node::Element(_) => {
                     if let Some(c) = ElementRef::wrap(child) {
                         self.element(c, depth + 1);
@@ -204,7 +379,9 @@ impl Writer<'_> {
         }
     }
 
-    /// What the document starts with: the policy and the paper.
+    /// What the document starts with: the policy and the paper. A long press
+    /// on an iPhone opens no menu or preview of the web view's own, which
+    /// would load the link's page.
     fn head(&mut self) {
         let _ = write!(
             self.buf,
@@ -213,7 +390,7 @@ impl Writer<'_> {
              img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'\">\
              <meta name=\"viewport\" content=\"width=600\">\
              <style>html{{background:{paper};color:{text};overflow-y:hidden}}body{{margin:0;overflow-y:hidden}}\
-             img{{max-width:100%;height:auto}}</style>",
+             img{{max-width:100%;height:auto}}*{{-webkit-touch-callout:none!important}}</style>",
             paper = tokens_g::PAPER,
             text = tokens_g::TEXT,
         );
@@ -223,7 +400,7 @@ impl Writer<'_> {
     fn attr(&mut self, element: &str, key: &str, value: &str, el: ElementRef) -> Option<String> {
         // The background picture of a table or a cell, as a remote image.
         if key == "background" {
-            return self.remote(value.trim());
+            return self.background(value.trim()).map(str::to_owned);
         }
         if key.starts_with("on") || DROPPED_ATTRS.contains(&key) || key.contains(':') {
             return None;
@@ -242,12 +419,10 @@ impl Writer<'_> {
                 let link = reading::safe_link(value, self.options.clean_links, &mut self.cleaned)?;
                 if self.options.warn_links {
                     let text: String = el.text().collect();
-                    if reading::suspicious(&text, &link)
-                        && !self.out.suspicious.iter().any(|(l, _)| *l == link)
-                    {
-                        self.out
-                            .suspicious
-                            .push((link.clone(), text.trim().to_owned()));
+                    if let Some(shown) = reading::misleading(&text, &link) {
+                        if !self.out.suspicious.iter().any(|(l, _)| *l == link) {
+                            self.out.suspicious.push((link.clone(), shown));
+                        }
                     }
                 }
                 Some(link)
@@ -260,17 +435,30 @@ impl Writer<'_> {
 
     /// A remote picture by its address, noted for fetching: as `data:`
     /// once loaded, None before.
-    fn remote(&mut self, address: &str) -> Option<String> {
-        let url = Url::parse(address).ok()?;
+    fn remote(&mut self, address: &str) -> Option<&'a str> {
+        let mut url = Url::parse(address).ok()?;
         if !matches!(url.scheme(), "http" | "https") {
             return None;
         }
+        // The server never sees it: the same picture, fetched once.
+        url.set_fragment(None);
         let url = String::from(url);
-        let fetched = self.loaded.get(&url).and_then(|b| data_uri(b));
-        if !self.out.remote.contains(&url) {
+        let fetched = self.loaded.remote.get(&url);
+        if self.noted.insert(url.clone()) {
             self.out.remote.push(url);
         }
-        fetched
+        self.embed(fetched?)
+    }
+
+    /// A background picture, of an attribute or a style, as [`Self::remote`]
+    /// gives it: it has no size to tell a pixel by, so the address decides.
+    fn background(&mut self, address: &str) -> Option<&'a str> {
+        let tracker = self.options.stop_pixels
+            && Url::parse(address).is_ok_and(|u| reading::looks_like_tracker(&u));
+        if tracker {
+            return None;
+        }
+        self.remote(address)
     }
 
     /// Styles with nothing to fetch: `@import` goes, and a `url(…)` stays
@@ -310,9 +498,14 @@ impl Writer<'_> {
                 let keep = (low.starts_with("data:image/") && !low.starts_with("data:image/svg"))
                     || low.starts_with("data:font/")
                     || low.starts_with("data:application/font");
+                // As for a picture's own `data:` ([raster]).
+                let keep = keep
+                    && inner
+                        .split_once(',')
+                        .is_some_and(|(_, payload)| payload.len() <= reading::DATA_URI_MAX);
                 let replacement = if keep {
                     css[at[i]..at[end]].to_owned()
-                } else if let Some(data) = self.remote(inner) {
+                } else if let Some(data) = self.background(inner) {
                     // Base64 needs no quotes, which an attribute would escape.
                     format!("url({data})")
                 } else {
@@ -351,13 +544,20 @@ impl Writer<'_> {
         let width = reading::dimension(&el, "width");
         let height = reading::dimension(&el, "height");
         let tiny = width.is_some_and(|w| w <= 3) || height.is_some_and(|h| h <= 3);
-        let data = if let Some(rest) = src.strip_prefix("data:") {
-            raster(rest).then(|| format!("data:{rest}"))
+        let data: Option<Cow<str>> = if let Some(rest) = src.strip_prefix("data:") {
+            raster(rest).then(|| escape(src).into())
         } else if let Some(cid) =
             crate::guard::strip_prefix_ci(src, "cid:").filter(|c| !c.is_empty())
         {
             let cid = cid.trim_matches(['<', '>']).trim();
-            (self.inline)(cid).and_then(|b| data_uri(&b))
+            if self.noted.insert(format!("cid:{cid}")) {
+                self.out.inline.push(cid.to_owned());
+            }
+            self.loaded.inline.get(cid).map(|data| {
+                data.as_deref()
+                    .and_then(|d| self.embed(d))
+                    .map_or_else(|| placeholder(width, height).into(), Cow::from)
+            })
         } else {
             let Ok(url) = Url::parse(src) else {
                 return;
@@ -373,7 +573,7 @@ impl Writer<'_> {
             }
             Some(
                 self.remote(url.as_str())
-                    .unwrap_or_else(|| placeholder(width, height)),
+                    .map_or_else(|| placeholder(width, height).into(), Cow::from),
             )
         };
         let Some(data) = data else {
@@ -390,7 +590,8 @@ impl Writer<'_> {
             };
             let _ = write!(attrs, " {key}=\"{}\"", escape(&value));
         }
-        let _ = write!(self.buf, "<img src=\"{}\"{attrs}>", escape(&data));
+        // Base64 and what is already escaped: nothing left to escape.
+        self.write(&format!("<img src=\"{data}\"{attrs}>"));
     }
 }
 
@@ -620,7 +821,7 @@ mod tests {
     use super::*;
 
     fn plain(html: &str) -> Original {
-        original(html, Options::default(), &|_| None, &Loaded::new())
+        original(html, Options::default(), &Loaded::new())
     }
 
     #[test]
@@ -746,7 +947,7 @@ mod tests {
 
     #[test]
     fn nothing_runs_and_nothing_loads() {
-        let o = original(NEWSLETTER, Options::default(), &|_| None, &Loaded::new());
+        let o = original(NEWSLETTER, Options::default(), &Loaded::new());
         let h = o.html.to_ascii_lowercase();
         for gone in [
             "<script",
@@ -797,16 +998,14 @@ mod tests {
     #[test]
     fn loaded_and_inside_pictures_come_as_data() {
         let mut loaded = Loaded::new();
-        loaded.insert("https://shop.example.com/logo.png".into(), png());
-        let o = original(
-            NEWSLETTER,
-            Options::default(),
-            &|cid| (cid == "logo@shop").then(png),
-            &loaded,
-        );
+        assert!(loaded.add_remote("https://shop.example.com/logo.png".into(), &png()));
+        loaded.add_inline("logo@shop".into(), &png());
+        let o = original(NEWSLETTER, Options::default(), &loaded);
         assert_eq!(o.html.matches("data:image/png;base64,").count(), 2);
         assert!(!o.html.contains("svg+xml"));
-        assert_eq!(remote_images(NEWSLETTER, Options::default()).len(), 3);
+        let needs = plain(NEWSLETTER);
+        assert_eq!(needs.remote.len(), 3);
+        assert_eq!(needs.inline, ["logo@shop"]);
     }
 
     #[test]
@@ -817,7 +1016,7 @@ mod tests {
                 srcset="https://n.example.com/a.jpg 1x, https://n.example.com/a@2x.jpg 2x, https://n.example.com/a@3x.jpg 3x"
                 width="300" height="200"></picture>
             <img src="https://n.example.com/a.jpg">"#;
-        let none = original(html, Options::default(), &|_| None, &Loaded::new());
+        let none = original(html, Options::default(), &Loaded::new());
         assert_eq!(
             none.remote,
             [
@@ -831,8 +1030,11 @@ mod tests {
         assert!(none.html.contains("background-image:none"));
         assert!(!none.html.contains("<source"));
 
-        let loaded: Loaded = none.remote.iter().map(|u| (u.clone(), png())).collect();
-        let all = original(html, Options::default(), &|_| None, &loaded);
+        let mut loaded = Loaded::new();
+        for url in &none.remote {
+            assert!(loaded.add_remote(url.clone(), &png()));
+        }
+        let all = original(html, Options::default(), &loaded);
         assert!(all.html.contains(r#"background="data:image/png;base64,"#));
         assert!(all
             .html
@@ -857,7 +1059,6 @@ mod tests {
         let o = original(
             "<style>p{color:red}</style ><style>a::after{content:'</style><script>x</script>'}</style>",
             Options::default(),
-            &|_| None,
             &Loaded::new(),
         );
         assert!(!o.html.to_ascii_lowercase().contains("<script"));
@@ -874,7 +1075,7 @@ mod tests {
         for _ in 0..200 {
             deep.push_str("</div>");
         }
-        let o = original(&deep, Options::default(), &|_| None, &Loaded::new());
+        let o = original(&deep, Options::default(), &Loaded::new());
         assert!(!o.html.contains("innermost"));
 
         let mut ok = String::new();
@@ -886,7 +1087,231 @@ mod tests {
         for _ in 0..50 {
             ok.push_str("</div>");
         }
-        let o = original(&ok, Options::default(), &|_| None, &Loaded::new());
+        let o = original(&ok, Options::default(), &Loaded::new());
         assert!(o.html.contains("innermost"));
+    }
+
+    #[test]
+    fn attributes_that_act_or_report_are_dropped() {
+        let o = plain(
+            r#"<a href="https://shop.example/x" attributionsrc="https://t.example/a">Go</a>
+            <img src="https://shop.example/a.png" width="90" browsingtopics attributionsrc>
+            <div popover="auto" id="p" contenteditable="true" autofocus is="x-evil">
+            <p popovertarget="p" popovertargetaction="show" title="kept">x</p></div>"#,
+        );
+        for gone in [
+            "attributionsrc",
+            "browsingtopics",
+            "popover",
+            "contenteditable",
+            "autofocus",
+            " is=",
+            "t.example",
+        ] {
+            assert!(!o.html.contains(gone), "{gone} in {}", o.html);
+        }
+        assert!(o.html.contains("title=\"kept\""));
+        assert!(o.html.contains("-webkit-touch-callout:none"));
+    }
+
+    #[test]
+    fn a_background_that_only_counts_opens_is_stopped() {
+        let html = r#"<table><tr><td background="https://track.example/o.gif">a</td>
+            <td style="background:url(https://shop.example/wf/open?u=1)">b</td>
+            <td background="https://shop.example/paper.jpg">c</td></tr></table>
+            <style>.x{background:url(https://pixel.example/a)}</style>"#;
+        let o = plain(html);
+        assert_eq!(o.remote, ["https://shop.example/paper.jpg"]);
+        assert!(!o.html.contains("https://"), "{}", o.html);
+        // Not stopped when the person turned that off.
+        let off = Options {
+            stop_pixels: false,
+            ..Options::default()
+        };
+        assert_eq!(original(html, off, &Loaded::new()).remote.len(), 4);
+    }
+
+    #[test]
+    fn a_data_address_in_a_style_has_the_cap_of_a_picture() {
+        let css = |len: usize| {
+            let data = "A".repeat(len);
+            plain(&format!(
+                "<p style=\"background:url(data:image/png;base64,{data})\">x</p>"
+            ))
+            .html
+        };
+        assert!(css(reading::DATA_URI_MAX).contains("url(data:image/png"));
+        let over = css(reading::DATA_URI_MAX + 1);
+        assert!(!over.contains("data:image/png"));
+        assert!(over.contains("background:none"));
+        assert!(!plain("<style>a{src:url(data:font/woff2)}</style>")
+            .html
+            .contains("data:font"));
+    }
+
+    /// A picture of so many bytes, by its signature.
+    fn heavy(len: usize) -> Vec<u8> {
+        let mut b = png();
+        b.resize(len, 0);
+        b
+    }
+
+    #[test]
+    fn the_head_is_written_whatever_the_email_puts_on_it() {
+        // Each quote is written as six characters: past the longest
+        // document on its own.
+        let long = "\"".repeat(OUTPUT_MAX / 4);
+        let o = plain(&format!(
+            "<html><head title='{long}' lang=\"it\"><style>p{{color:red}}</style></head>\
+             <body><p>Hello</p></body></html>"
+        ));
+        assert!(o.html.len() < 10_000, "{}", o.html.len());
+        assert!(o.html.contains("<head><meta charset"));
+        assert!(o.html.contains("Content-Security-Policy"));
+        assert!(o.html.contains("-webkit-touch-callout:none"));
+        assert!(o.html.contains("color:red"));
+        assert!(o.html.contains("Hello"));
+        // Also when what comes before it leaves no room.
+        let long = "x".repeat(OUTPUT_MAX - "<!DOCTYPE html><html title=\"\" dir=\"auto\">".len());
+        let o = plain(&format!(
+            "<html title=\"{long}\"><body><p>Hello</p></body></html>"
+        ));
+        assert!(o.html.contains(&long[..100]), "the html element is written");
+        assert!(o.html.contains("Content-Security-Policy"));
+        assert!(o.html.contains("-webkit-touch-callout:none"));
+        assert!(!o.html.contains("Hello"));
+    }
+
+    #[test]
+    fn pictures_share_one_budget() {
+        let mut loaded = Loaded::new();
+        loaded.add_inline("in".into(), &heavy(PICTURES_MAX - 100));
+        assert_eq!(loaded.left(), 100);
+        assert!(!loaded.add_remote("https://a.example/big".into(), &heavy(101)));
+        assert!(loaded.add_remote("https://a.example/small".into(), &heavy(60)));
+        // The same again costs nothing.
+        assert!(loaded.add_remote("https://a.example/small".into(), &heavy(60)));
+        assert_eq!(loaded.left(), 40);
+        assert!(!loaded.add_remote("https://a.example/text".into(), b"<html>"));
+        // One inside the message that doesn't fit leaves its place; one
+        // that isn't a picture is left out.
+        loaded.add_inline("late".into(), &heavy(50));
+        loaded.add_inline("text".into(), b"hello");
+        let o = original("<img src=\"cid:late\">", Options::default(), &loaded);
+        assert!(o.html.contains("data:image/svg+xml"), "{}", o.html);
+        let o = original("<img src=\"cid:text\">", Options::default(), &loaded);
+        assert!(!o.html.contains("<img"), "{}", o.html);
+    }
+
+    #[test]
+    fn a_picture_shown_many_times_is_fetched_once_and_cannot_fill_the_memory() {
+        let html = "<img src=\"https://a.example/x.png\" width=\"90\"><img src=\"cid:c\">\
+                    <p style=\"background:url(https://a.example/x.png#two)\">x</p>"
+            .repeat(40);
+        let needs = plain(&html);
+        assert_eq!(needs.remote, ["https://a.example/x.png"]);
+        assert_eq!(needs.inline, ["c"]);
+        let mut loaded = Loaded::new();
+        loaded.add_remote(needs.remote[0].clone(), &heavy(3 << 20));
+        loaded.add_inline("c".into(), &heavy(3 << 20));
+        let o = original(&html, Options::default(), &loaded);
+        assert!(o.html.len() <= OUTPUT_MAX + 1024, "{}", o.html.len());
+        // Some are drawn, the rest hold their place.
+        assert!(o.html.contains("data:image/png"));
+        assert_eq!(o.html.matches("<img").count(), 80);
+        assert!(o.html.ends_with("</body></html>"));
+    }
+
+    #[test]
+    fn a_document_never_grows_past_its_cap() {
+        let html = format!("<p>{}</p><p>end</p>", "\"".repeat(OUTPUT_MAX / 4));
+        let o = plain(&html);
+        assert!(o.html.len() < 4096, "{}", o.html.len());
+        assert!(o.html.contains("<p>end</p>"));
+    }
+
+    fn urls(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("https://a.example/{i}")).collect()
+    }
+
+    #[tokio::test]
+    async fn remote_images_load_a_few_at_a_time_and_once_each() {
+        let (now, most, asked) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        let mut twice = urls(20);
+        twice.extend(urls(20));
+        let loaded = load_with(twice, Loaded::new(), REMOTE_TIME, |_, max| {
+            let (now, most, asked) = (&now, &most, &asked);
+            async move {
+                assert!(max <= PICTURES_MAX);
+                asked.fetch_add(1, Ordering::SeqCst);
+                most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                now.fetch_sub(1, Ordering::SeqCst);
+                Some(png())
+            }
+        })
+        .await;
+        assert_eq!(asked.into_inner(), 20);
+        assert_eq!(most.into_inner(), REMOTE_AT_ONCE);
+        assert_eq!(loaded.remote.len(), 20);
+        // And never more than an original's worth.
+        let asked = AtomicUsize::new(0);
+        load_with(urls(200), Loaded::new(), REMOTE_TIME, |_, _| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            async { None }
+        })
+        .await;
+        assert_eq!(asked.into_inner(), REMOTE_MAX);
+    }
+
+    #[tokio::test]
+    async fn remote_images_stop_at_the_budget() {
+        let asked = AtomicUsize::new(0);
+        let loaded = load_with(urls(30), Loaded::new(), REMOTE_TIME, |_, max| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            // As [images::fetch_with]: what no longer fits is refused.
+            async move { (max >= 8 << 20).then(|| heavy(8 << 20)) }
+        })
+        .await;
+        assert_eq!(loaded.left(), 0);
+        assert_eq!(loaded.remote.len(), 4);
+        assert!(asked.into_inner() < 30);
+    }
+
+    #[tokio::test]
+    async fn no_remote_image_is_asked_for_when_none_fits() {
+        let mut full = Loaded::new();
+        full.add_inline("in".into(), &heavy(PICTURES_MAX));
+        assert_eq!(full.left(), 0);
+        let asked = AtomicUsize::new(0);
+        let loaded = load_with(urls(6), full, REMOTE_TIME, |_, _| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            async { Some(png()) }
+        })
+        .await;
+        assert_eq!(asked.into_inner(), 0);
+        assert!(loaded.remote.is_empty());
+        assert_eq!(loaded.inline.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_image_that_never_comes_does_not_hold_the_rest() {
+        let loaded = load_with(
+            urls(6),
+            Loaded::new(),
+            Duration::from_millis(100),
+            |url, _| async move {
+                if url.ends_with("/0") {
+                    std::future::pending::<()>().await;
+                }
+                Some(png())
+            },
+        )
+        .await;
+        assert_eq!(loaded.remote.len(), 5);
     }
 }

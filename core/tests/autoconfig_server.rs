@@ -13,7 +13,8 @@ const XML: &str = r#"<clientConfig version="1.1"><emailProvider id="studio.it">
 </emailProvider></clientConfig>"#;
 
 /// Answers every request with `status` and `body`.
-async fn http_server(status: &'static str, body: &'static str) -> u16 {
+async fn http_server(status: &'static str, body: impl Into<String>) -> u16 {
+    let body = body.into();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -50,4 +51,15 @@ async fn a_missing_file_finds_nothing() {
     let port = http_server("404 Not Found", "").await;
     let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
     assert_eq!(from_url(&url, "matteo@studio.it").await, None);
+}
+
+#[tokio::test]
+async fn a_file_too_large_finds_nothing() {
+    // Valid either way: only its size, past half a megabyte, tells.
+    let padded = |len: usize| format!("{XML}{}", " ".repeat(len - XML.len()));
+    for (len, found) in [(512 * 1024, true), (512 * 1024 + 1, false)] {
+        let port = http_server("200 OK", padded(len)).await;
+        let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
+        assert_eq!(from_url(&url, "matteo@studio.it").await.is_some(), found);
+    }
 }

@@ -31,6 +31,7 @@ pub mod groups;
 pub mod guard;
 #[cfg(test)]
 mod hostile_tests;
+mod http_body;
 pub mod images;
 pub mod imap;
 pub mod impostor;

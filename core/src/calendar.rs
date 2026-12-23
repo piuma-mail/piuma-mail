@@ -12,6 +12,7 @@ use crate::dav::{
     child, children, ensure_slash, href_in, join, last_segment, ok_prop, parse, Auth, Dav,
     DavError, Service, Start, DAV,
 };
+use crate::http_body::BodyError;
 use crate::invite::{self, Invite};
 
 const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
@@ -372,25 +373,16 @@ impl CalDav {
             })
             .collect();
         let url = join(&ensure_slash(calendar), &format!("{name}.ics"));
-        let response = self
+        let answer = self
             .dav
-            .sign(&url, self.dav.http().put(&url))?
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                "text/calendar; charset=utf-8",
-            )
-            .header(reqwest::header::IF_NONE_MATCH, "*")
-            .body(ics.to_owned())
-            .send()
-            .await
-            .map_err(|e| self.dav.failed(&url, e))?;
-        match response.status() {
+            .put_new(&url, "text/calendar; charset=utf-8", ics)
+            .await?;
+        match answer.status {
             s if s.is_success() => Ok(()),
             // Already there: the organizer's server may have put it.
             StatusCode::PRECONDITION_FAILED => Ok(()),
-            StatusCode::UNAUTHORIZED => Err(CalendarError::WrongPassword),
             s => Err(CalendarError::Status {
-                url,
+                url: answer.url,
                 status: s.as_u16(),
             }),
         }
@@ -427,7 +419,10 @@ pub struct Feed {
     pub refresh: Option<i64>,
 }
 
-/// Reads an .ics feed.
+/// The most an .ics feed may weigh: many years of a busy calendar.
+const FEED_MAX: usize = 10 * 1024 * 1024;
+
+/// Reads an .ics feed; one larger than [`FEED_MAX`] is refused.
 pub async fn feed(url: &str) -> Result<Feed> {
     let url = feed_url(url);
     let http = crate::tls::http_client()
@@ -446,10 +441,12 @@ pub async fn feed(url: &str) -> Result<Feed> {
             status: status.as_u16(),
         });
     }
-    let text = response
-        .text()
+    let text = crate::http_body::text_capped(response, FEED_MAX)
         .await
-        .map_err(|e| CalendarError::from(crate::dav::connect(&url, e)))?;
+        .map_err(|e| match e {
+            BodyError::Network(e) => CalendarError::from(crate::dav::connect(&url, e)),
+            e @ BodyError::TooLarge(_) => CalendarError::Protocol(e.to_string()),
+        })?;
     if !text.contains("BEGIN:VCALENDAR") {
         return Err(CalendarError::Protocol("not an .ics calendar".into()));
     }
@@ -757,6 +754,83 @@ END:VCALENDAR
             .iter()
             .any(|r| r.contains("<c:expand start=\"20261024T000000Z\"")));
         assert!(seen.last().unwrap().contains("if-none-match: *"));
+    }
+
+    #[tokio::test]
+    async fn an_event_follows_its_calendar_to_where_it_moved() {
+        let (base, seen) = server(vec![
+            ("PUT", "/old/1.ics", 301, "/new/1.ics".into()),
+            ("PUT", "/new/1.ics", 201, String::new()),
+            ("PUT", "/there/1.ics", 412, String::new()),
+            ("PUT", "/refused/1.ics", 401, String::new()),
+            ("PUT", "/full/1.ics", 507, String::new()),
+        ])
+        .await;
+        let dav = CalDav::new("teo", "secret").unwrap();
+        let add = |folder: &str| {
+            let calendar = format!("{base}/{folder}/");
+            let dav = &dav;
+            async move { dav.add(&calendar, "1", "BEGIN:VCALENDAR").await }
+        };
+        add("old").await.unwrap();
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            for request in seen.iter() {
+                assert!(request.starts_with("PUT "), "{request}");
+                assert!(request.contains("if-none-match: *"));
+                assert!(request.contains("content-type: text/calendar; charset=utf-8"));
+                assert!(request.contains("authorization: Basic "));
+                assert!(request.ends_with("BEGIN:VCALENDAR"));
+            }
+        }
+        // Already there is done.
+        add("there").await.unwrap();
+        assert!(matches!(
+            add("refused").await,
+            Err(CalendarError::WrongPassword)
+        ));
+        assert!(matches!(
+            add("full").await,
+            Err(CalendarError::Status { status: 507, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_event_never_follows_a_redirect_to_a_server_not_trusted() {
+        let (other, other_seen) = server(vec![("PUT", "/new/1.ics", 201, String::new())]).await;
+        let (base, _) = server(vec![(
+            "PUT",
+            "/old/1.ics",
+            301,
+            format!("{other}/new/1.ics"),
+        )])
+        .await;
+        let dav = CalDav::new("teo", "secret").unwrap();
+        let err = dav
+            .add(&format!("{base}/old/"), "1", "BEGIN:VCALENDAR")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CalendarError::Untrusted(_)), "{err:?}");
+        assert!(other_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_feed_too_large_is_refused() {
+        let start = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Work\r\n";
+        let sized = |len: usize| format!("{start}{}", "x".repeat(len - start.len()));
+        let (base, _) = server(vec![
+            ("GET", "/fits.ics", 200, sized(FEED_MAX)),
+            ("GET", "/over.ics", 200, sized(FEED_MAX + 1)),
+        ])
+        .await;
+        let fits = feed(&format!("{base}/fits.ics")).await.unwrap();
+        assert!(fits.events.is_empty());
+        let err = feed(&format!("{base}/over.ics")).await.unwrap_err();
+        assert!(
+            matches!(&err, CalendarError::Protocol(m) if m.contains("larger than")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

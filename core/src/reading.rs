@@ -458,7 +458,7 @@ fn site(host: &str) -> String {
     labels[labels.len() - keep..].join(".")
 }
 
-/// The host a link's visible text shows, when it reads as an address.
+/// The host an address in a link's visible text shows, when it is one.
 fn shown_host(text: &str) -> Option<String> {
     let t = text.trim();
     // A dot, or one UTS #46 reads as a dot ("bank．example").
@@ -530,19 +530,109 @@ fn decode_at(text: &str) -> String {
     out
 }
 
+/// A word of a link's text with what UTS #46 reads as ASCII written so, as
+/// a browser takes it: the dots `。` `．` `｡`, full-width letters and signs,
+/// and without the invisible characters it drops. What looks for "www.",
+/// an `@` or a top-level domain then sees them however they are written.
+fn plain_word(word: &str) -> String {
+    word.chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{AD}' | '\u{34F}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}'
+            ) && !('\u{FE00}'..='\u{FE0F}').contains(c)
+        })
+        .map(|c| match c {
+            '\u{3002}' | '\u{FF61}' => '.',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+/// The part of a word of a link's text that reads as an address, without
+/// the brackets, quotes and arrows around it, and whether it says so
+/// itself, with a scheme or "www.". Without a scheme it is the host alone:
+/// what follows it may name other addresses ("a.example/?to=https://…").
+/// `word` comes from [`plain_word`].
+fn address_in(word: &str) -> (&str, bool) {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    if let Some(at) = word.find("://") {
+        let scheme = word[..at]
+            .char_indices()
+            .rfind(|(_, c)| !c.is_ascii_alphabetic())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        if !word[..scheme].contains('.') {
+            return (&word[scheme..], true);
+        }
+    }
+    let host = word.split(['/', '?', '#']).next().unwrap_or(word);
+    let www = host
+        .get(..4)
+        .is_some_and(|w| w.eq_ignore_ascii_case("www."));
+    (host, www)
+}
+
+/// Whether a word among others, with no scheme and no "www.", still reads
+/// as the address of a site rather than as prose: it ends in a common
+/// top-level domain, and not because a space is missing between two
+/// sentences ("Thanks.It works"). `word` comes from [`plain_word`].
+fn reads_as_site(word: &str) -> bool {
+    let Some((_, last)) = word.rsplit_once('.') else {
+        return false;
+    };
+    let mut letters = last.chars();
+    let new_sentence = last.len() == 2
+        && letters.next().is_some_and(char::is_uppercase)
+        && letters.next().is_some_and(char::is_lowercase);
+    !new_sentence && USER_HOST_TLDS.contains(&last.to_ascii_lowercase().as_str())
+}
+
+/// A site named without "https://" or "www." counts anywhere in a text of
+/// at most this many words ("paypal.com secure login")…
+const SITE_ANYWHERE_WORDS: usize = 3;
+/// …and at the end of one of at most this many ("Sign in to paypal.com").
+/// In a longer text it is what the text talks about ("How Amazon.com
+/// changed the way we shop"), not where the link says it goes.
+const SITE_LAST_WORDS: usize = 5;
+
+/// The address a link's visible text shows when the link goes to another
+/// site, as the text writes it; None when it shows none, or the same one.
+pub(crate) fn misleading(text: &str, link: &str) -> Option<String> {
+    let real = site(Url::parse(link).ok()?.host_str()?);
+    // Words of symbols alone ("→", "|") don't count.
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|w| w.contains(char::is_alphanumeric))
+        .collect();
+    let count = words.len();
+    words.iter().enumerate().find_map(|(i, written)| {
+        let word = decode_at(&plain_word(written));
+        let (address, explicit) = address_in(&word);
+        let counts = count == 1
+            || explicit
+            || if address.contains('@') {
+                // An email address in a sentence is one to write to.
+                shown_user_host(address).is_some()
+            } else {
+                (count <= SITE_ANYWHERE_WORDS || (count <= SITE_LAST_WORDS && i + 1 == count))
+                    && reads_as_site(address)
+            };
+        if !counts {
+            return None;
+        }
+        let lies = site(&shown_host(address)?) != real
+            || shown_user_host(address).is_some_and(|name| site(&name) != real);
+        lies.then(|| {
+            written
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_owned()
+        })
+    })
+}
+
 pub(crate) fn suspicious(text: &str, link: &str) -> bool {
-    let text = &decode_at(text);
-    let Some(shown) = shown_host(text) else {
-        return false;
-    };
-    let Some(real) = Url::parse(link)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-    else {
-        return false;
-    };
-    let real = site(&real);
-    site(&shown) != real || shown_user_host(text).is_some_and(|name| site(&name) != real)
+    misleading(text, link).is_some()
 }
 
 /// A link's host in the ASCII form a browser goes to: UTS #46 mapping
@@ -1701,5 +1791,106 @@ mod tests {
         ));
         // Other escapes stay as written.
         assert_eq!(decode_at("a%41b%40c%4"), "a%41b@c%4");
+    }
+
+    #[test]
+    fn an_address_among_other_words_is_seen() {
+        for text in [
+            "Visit https://paypal.com",
+            "Visit https://paypal.com/login to go on with your order today",
+            "paypal.com \u{2192}",
+            "\u{2192} paypal.com",
+            "\u{2192}paypal.com\u{a0}\u{2192}",
+            "(www.paypal.com)",
+            "Your account is on hold, see www.paypal.com. Thank you",
+            "Go to:https://paypal.com",
+            "Sign in to paypal.com",
+            "PayPal.com secure login",
+            "Log in: \u{ab}paypal.com/signin\u{bb}",
+            "Visit www.paypal.com@evil.com now",
+            "Visit paypal.com%40evil.com today, or tomorrow at the latest",
+        ] {
+            assert!(suspicious(text, "https://evil.com/"), "{text}");
+        }
+        assert!(!suspicious(
+            "Visit https://paypal.com",
+            "https://www.paypal.com/it"
+        ));
+        assert!(!suspicious("paypal.com \u{2192}", "https://paypal.com/"));
+        // The host is what comes first, not an address it carries along.
+        assert!(!suspicious(
+            "evil.com/?to=https://paypal.com",
+            "https://evil.com/"
+        ));
+    }
+
+    #[test]
+    fn an_address_among_other_words_is_seen_however_it_is_written() {
+        for text in [
+            "Visit paypal\u{FF0E}com",
+            "Visit paypal\u{3002}com",
+            "Visit paypal\u{FF61}com",
+            "Sign in to www\u{FF0E}paypal\u{FF0E}com",
+            // Seen by its "www." alone, wherever it is and however it ends.
+            "See www\u{FF0E}paypal\u{FF0E}example to go on with your order",
+            "See www\u{3002}paypal\u{3002}example to go on with your order",
+            "See www\u{FF61}paypal\u{FF61}example to go on with your order",
+            "Visit paypal.\u{FF43}\u{FF4F}\u{FF4D}",
+            "Visit paypal.c\u{AD}om",
+            "Visit w\u{200B}ww.paypal.com to go on with your order",
+            "Visit www\u{FF0E}paypal\u{FF0E}com@evil.com now",
+            "Visit paypal\u{FF0E}com\u{FF20}evil.com now",
+        ] {
+            assert!(suspicious(text, "https://evil.com/"), "{text}");
+        }
+        assert!(!suspicious(
+            "Sign in to www\u{FF0E}paypal\u{FF0E}com",
+            "https://paypal.com/"
+        ));
+        // Named as the text writes it.
+        assert_eq!(
+            misleading("Visit paypal\u{FF0E}com.", "https://evil.com/").as_deref(),
+            Some("paypal\u{FF0E}com")
+        );
+        assert!(reads_as_site(&plain_word("paypal\u{FF0E}com")));
+        assert_eq!(
+            address_in(&plain_word("www\u{FF0E}paypal\u{FF61}com")),
+            ("www.paypal.com", true)
+        );
+    }
+
+    #[test]
+    fn prose_is_not_an_address() {
+        for text in [
+            "How Amazon.com changed the way we shop",
+            "Our release notes for v1.2 are out",
+            "Learn Node.js in a day",
+            "Built with ASP.NET Core",
+            "Read the report.pdf file",
+            "Thanks.It works now",
+            "Dear Mr.Smith",
+            "Prices from 9.99 a month",
+            "e.g. this one",
+            "Read more...",
+            "Write to anna@example.org",
+            "Write to john.smith@example.org about it",
+            "\u{2192} \u{2022} ...",
+            "",
+        ] {
+            assert!(!suspicious(text, "https://news.example/a"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_address_shown_is_the_one_written() {
+        assert_eq!(
+            misleading("Visit https://paypal.com/x.", "https://evil.com/").as_deref(),
+            Some("https://paypal.com/x")
+        );
+        assert_eq!(
+            misleading("see paypal.com%40evil.com", "https://evil.com/").as_deref(),
+            Some("paypal.com%40evil.com")
+        );
+        assert_eq!(misleading("Sign in", "https://evil.com/"), None);
     }
 }

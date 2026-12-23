@@ -173,7 +173,7 @@ function log(level, event, fields = {}) {
 async function challenge(request, env) {
   const who = await client(request, env);
   await rateLimit(env, who);
-  const { installId } = await request.json().catch(() => ({}));
+  const { installId } = (await request.json().catch(() => null)) ?? {};
   if (!validInstallId(installId)) throw new HttpError(400, 'installId');
   const ih = await hmacHex(env.TICKET_SECRET, `install:${installId}`);
   const status = await meter(env).status(meterKeys(ih, who, env), limits(env));
@@ -215,6 +215,8 @@ async function report(request, env) {
   } catch {
     throw new HttpError(400, 'report');
   }
+  // `null`, a number or a list is JSON too, but no report.
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new HttpError(400, 'report');
   const { installId, ticket, powNonce } = meta;
   if (!validInstallId(installId)) throw new HttpError(400, 'installId');
 
@@ -1014,8 +1016,10 @@ export async function sign(env, payload) {
 }
 
 export async function verify(env, ticket) {
-  if (typeof ticket !== 'string' || !ticket.includes('.')) return null;
-  const [body, sig] = ticket.split('.');
+  if (typeof ticket !== 'string') return null;
+  const parts = ticket.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
   const expected = b64url(await hmac(env.TICKET_SECRET, body));
   if (!timingSafeEqual(sig, expected)) return null;
   try {

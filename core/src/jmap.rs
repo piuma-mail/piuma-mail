@@ -43,8 +43,12 @@ const BATCH: usize = 250;
 /// Ids asked for per Email/query page.
 const QUERY_PAGE: usize = 1000;
 /// The most pages one Email/query may take, so a lying `total` cannot
-/// page forever: past it, the ids gathered so far stand.
+/// page forever: past it, the ids gathered so far stand, as a partial
+/// [`Listing`].
 const QUERY_PAGES_MAX: usize = 1000;
+/// How many times a folder is listed from the start again because it
+/// changed between two pages.
+const QUERY_RESTARTS: usize = 2;
 /// The most JSON a server response may hold: beyond this the response
 /// is a protocol failure, not something to keep buffering.
 const RESPONSE_MAX: usize = 32 * 1024 * 1024;
@@ -157,12 +161,36 @@ pub async fn discover(email: &str) -> Option<String> {
     discover_at(&well_known(email)?).await
 }
 
-/// Looks for a JMAP session at `url`, following redirects. Without a
-/// login, a JMAP server answers 401, or the session itself.
+/// Domains of the providers known to serve JMAP for their customers' own
+/// domains, whose well-known address may lead there.
+const PROVIDERS: &[&str] = &["fastmail.com", "messagingengine.com"];
+
+/// Whether discovery may go from the address `asked` (a domain's
+/// well-known one) to `to`: the same host, a subdomain of it, or a known
+/// provider's servers. The person typed only their email address and what
+/// is found gets their password, so no other host is taken on a
+/// redirect's word, as for published IMAP settings (`autoconfig`) and
+/// calendars (`dav::Trusted`). Any session address can still be typed by
+/// hand.
+fn discovery_may_go_to(asked: &url::Url, to: &url::Url) -> bool {
+    let (Some(domain), Some(host)) = (asked.host_str(), to.host_str()) else {
+        return false;
+    };
+    // Without its closing dot: "com." is one label too.
+    let names = crate::dav::domain_name(domain).is_some_and(|d| d.contains('.'));
+    host == domain
+        || (names && crate::dav::within(host, domain))
+        || PROVIDERS.iter().any(|p| crate::dav::within(host, p))
+}
+
+/// Looks for a JMAP session at `url`, following redirects to the hosts
+/// [`discovery_may_go_to`] allows. Without a login, a JMAP server answers
+/// 401, or the session itself.
 pub async fn discover_at(url: &str) -> Option<String> {
+    let asked = url::Url::parse(url).ok()?;
     let http = crate::tls::http_client()
         .timeout(Duration::from_secs(8))
-        .redirect(redirect_policy())
+        .redirect(redirect_policy(move |to| discovery_may_go_to(&asked, to)))
         .build()
         .ok()?;
     let response = http.get(url).send().await.ok()?;
@@ -332,7 +360,7 @@ impl Client {
         let (http, refused) = crate::tls::http_client_pinned(&cfg.pins);
         let http = http
             .timeout(Duration::from_secs(60))
-            .redirect(redirect_policy())
+            .redirect(redirect_policy(|_| true))
             .build()
             .map_err(|e| JmapError::Protocol(e.to_string()))?;
         let authorization = cfg.authorization();
@@ -766,13 +794,24 @@ impl Client {
                 store.jmap_ids(account, mailbox)?,
             )
         };
-        let server = self.query_ids(&remote).await?;
+        let Listing {
+            ids: server,
+            complete,
+        } = self.query_ids(&remote).await?;
         let on_server: HashSet<&String> = server.iter().collect();
 
-        // 1. Forget what the server no longer has.
+        // 1. Forget what the server no longer has. A partial listing says
+        // nothing of what it leaves out: that mail stays, for a later sync
+        // that sees the whole folder.
+        if !complete {
+            log::warn!(
+                "JMAP: a folder was listed in part ({} messages), nothing is removed",
+                server.len()
+            );
+        }
         let gone: Vec<u32> = local
             .iter()
-            .filter(|(id, _)| !on_server.contains(id))
+            .filter(|(id, _)| complete && !on_server.contains(id))
             .map(|(_, uid)| *uid)
             .collect();
         if !gone.is_empty() {
@@ -1191,6 +1230,7 @@ impl Client {
         let ids: Vec<String> = self
             .query_ids(&remote)
             .await?
+            .ids
             .into_iter()
             .filter(|id| only.contains(id) && !waiting.contains(id))
             .collect();
@@ -1268,7 +1308,7 @@ impl Client {
     pub async fn count(&mut self, mailbox: &str) -> Result<(u32, Vec<String>)> {
         self.refresh_mailboxes().await?;
         let remote = self.remote(mailbox)?;
-        let ids = self.query_ids(&remote).await?;
+        let ids = self.query_ids(&remote).await?.ids;
         Ok((ids.len() as u32, ids))
     }
 
@@ -1377,7 +1417,7 @@ impl Client {
             return Err(JmapError::Protected);
         }
         for folder in gone.iter().rev() {
-            let ids = self.query_ids(folder).await?;
+            let ids = self.query_ids(folder).await?.ids;
             // An email that is in another folder too only leaves this one;
             // the rest go to Trash.
             let (elsewhere, only_here) = self.split_elsewhere(&ids).await?;
@@ -1514,7 +1554,7 @@ impl Client {
         let Some(folder) = self.space_folder() else {
             return Ok(Vec::new());
         };
-        let ids = self.query_ids(&folder).await?;
+        let ids = self.query_ids(&folder).await?.ids;
         let mut found: HashMap<String, crate::space::Note> = HashMap::new();
         // As over IMAP: no note over 16 MiB, 64 MiB for all of them, the
         // newest first (the server lists newest first).
@@ -1668,7 +1708,7 @@ impl Client {
             self.refresh_mailboxes().await?;
         }
         let remote = self.remote(folder)?;
-        let ids = self.query_ids(&remote).await?;
+        let ids = self.query_ids(&remote).await?.ids;
         let mut found = HashSet::new();
         for batch in ids.chunks(self.max_get) {
             for e in self.get_emails(batch, &["id", "messageId"]).await? {
@@ -1984,11 +2024,23 @@ impl Client {
         Ok((id, mail_from))
     }
 
-    /// Every message id in one folder, newest first; past the page cap
-    /// the ids gathered so far stand, in case the server lies about
-    /// its `total`.
-    async fn query_ids(&mut self, mailbox: &str) -> Result<Vec<String>> {
-        let mut ids = Vec::new();
+    /// The message ids in one folder, newest first, and whether they are
+    /// all of them. A folder that changes between two pages is listed from
+    /// the start again, a couple of times.
+    async fn query_ids(&mut self, mailbox: &str) -> Result<Listing> {
+        for _ in 0..QUERY_RESTARTS {
+            if let Some(listing) = self.list_once(mailbox, true).await? {
+                return Ok(listing);
+            }
+        }
+        // It never holds still: what can be seen of it, in part.
+        Ok(self.list_once(mailbox, false).await?.unwrap_or_default())
+    }
+
+    /// One pass over a folder's pages; None when `still` is asked and the
+    /// folder changed meanwhile.
+    async fn list_once(&mut self, mailbox: &str, still: bool) -> Result<Option<Listing>> {
+        let mut pages = Pages::default();
         for _ in 0..QUERY_PAGES_MAX {
             let [page] = self
                 .call([(
@@ -1997,28 +2049,21 @@ impl Client {
                         "accountId": self.account_id,
                         "filter": { "inMailbox": mailbox },
                         "sort": [{ "property": "receivedAt", "isAscending": false }],
-                        "position": ids.len(),
+                        "position": pages.ids.len(),
                         "limit": QUERY_PAGE,
                         "calculateTotal": true,
                     }),
                 )])
                 .await?;
-            let got: Vec<String> = page["ids"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let total = page["total"].as_u64().map(|t| t as usize);
-            let done = got.is_empty() || total.is_none_or(|t| ids.len() + got.len() >= t);
-            ids.extend(got);
+            let done = pages.add(&page)?;
+            if pages.moved && still {
+                return Ok(None);
+            }
             if done {
-                return Ok(ids);
+                return Ok(Some(pages.listing(true)));
             }
         }
-        Ok(ids)
+        Ok(Some(pages.listing(false)))
     }
 
     async fn get_emails(&mut self, ids: &[String], properties: &[&str]) -> Result<Vec<Value>> {
@@ -2209,6 +2254,84 @@ impl Client {
     /// The settings it was opened with.
     pub fn config(&self) -> &JmapConfig {
         &self.config
+    }
+}
+
+/// The message ids of a folder, newest first.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Listing {
+    ids: Vec<String>,
+    /// Whether these are all of them, as the folder stood at one moment.
+    /// Only then does a message missing here mean it left the folder.
+    complete: bool,
+}
+
+/// The pages of an `Email/query` as they come (RFC 8620 section 5.5), and
+/// whether they add up to one consistent list.
+#[derive(Default)]
+struct Pages {
+    ids: Vec<String>,
+    /// `queryState` and `total` of the first page: the same on every other
+    /// one while the folder doesn't change.
+    first: Option<(Option<String>, Option<u64>)>,
+    /// The folder changed between two pages.
+    moved: bool,
+    /// A page wasn't the one asked for.
+    astray: bool,
+    /// The last page had no ids.
+    ended: bool,
+    count: usize,
+}
+
+impl Pages {
+    /// Adds a page. True when it was the last: the ids reach the `total`,
+    /// or, without one, a page came empty.
+    fn add(&mut self, page: &Value) -> Result<bool> {
+        let ids = page["ids"]
+            .as_array()
+            .ok_or_else(|| JmapError::Protocol("Email/query without ids".into()))?;
+        let state = page["queryState"].as_str().map(str::to_owned);
+        let total = page["total"].as_u64();
+        let asked = self.ids.len() as u64;
+        self.count += 1;
+        // An empty page may name no position of its own.
+        self.astray |= !ids.is_empty() && page["position"].as_u64().is_some_and(|p| p != asked);
+        let first = self.first.get_or_insert_with(|| (state.clone(), total));
+        self.moved |= *first != (state, total);
+        self.ended = ids.is_empty();
+        let before = self.ids.len();
+        self.ids
+            .extend(ids.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+        self.astray |= self.ids.len() - before != ids.len();
+        Ok(self.ended || total.is_some_and(|t| self.ids.len() as u64 >= t))
+    }
+
+    /// What the pages gave; `done` when the last one was read. Complete
+    /// only when nothing speaks against it: the folder held still, no id
+    /// came twice, and the ids are as many as the `total`. Without a
+    /// `total`, an empty page must have ended them; and more than one page
+    /// needs a `queryState` to know they are of the same list.
+    fn listing(mut self, done: bool) -> Listing {
+        let (state, total) = self.first.unwrap_or_default();
+        let all = match total {
+            Some(t) => self.ids.len() as u64 == t,
+            None => self.ended && state.is_some(),
+        };
+        // A folder that moves between two pages can list an id on both: it
+        // is one message, to download and announce once.
+        let listed = self.ids.len();
+        let mut seen = HashSet::new();
+        self.ids.retain(|id| seen.insert(id.clone()));
+        let unique = self.ids.len() == listed;
+        Listing {
+            complete: done
+                && all
+                && unique
+                && !self.moved
+                && !self.astray
+                && (state.is_some() || self.count == 1),
+            ids: self.ids,
+        }
     }
 }
 
@@ -2755,14 +2878,19 @@ pub fn allow_loopback_http_for_tests() {
     LOOPBACK_HTTP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Follows redirects only to addresses that may carry credentials, at
-/// most ten: an https server can't send the password on to plain http.
-fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
+/// Follows redirects only to addresses that may carry credentials and that
+/// `allowed` takes, at most ten: an https server can't send the password
+/// on to plain http.
+fn redirect_policy(
+    allowed: impl Fn(&url::Url) -> bool + Send + Sync + 'static,
+) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= 10 {
             attempt.error("too many redirects")
         } else if !credentials_may_go_to(attempt.url().as_str()) {
             attempt.error("redirect to an insecure address")
+        } else if !allowed(attempt.url()) {
+            attempt.error("redirect to a server that isn't the domain's")
         } else {
             attempt.follow()
         }
@@ -2954,5 +3082,116 @@ mod tests {
                     RESPONSE_MAX
                 )
         ));
+    }
+
+    #[test]
+    fn discovery_stays_on_the_domain_or_a_known_provider() {
+        let ok = |asked: &str, to: &str| {
+            discovery_may_go_to(
+                &url::Url::parse(asked).unwrap(),
+                &url::Url::parse(to).unwrap(),
+            )
+        };
+        let asked = "https://studio.example/.well-known/jmap";
+        for to in [
+            "https://studio.example/jmap/session",
+            "https://STUDIO.example:8443/jmap",
+            "https://mail.studio.example/jmap/session",
+            "https://api.fastmail.com/jmap/session",
+        ] {
+            assert!(ok(asked, to), "{to}");
+        }
+        for to in [
+            "https://jmap.elsewhere.example/session",
+            "https://notstudio.example/session",
+            "https://studio.example.elsewhere.example/session",
+            "https://fastmail.com.elsewhere.example/session",
+            "https://192.0.2.7/session",
+        ] {
+            assert!(!ok(asked, to), "{to}");
+        }
+        // The parent of the domain isn't the domain's, nor is every name
+        // under a domain of one label.
+        assert!(!ok(
+            "https://dept.uni.example/.well-known/jmap",
+            "https://uni.example/"
+        ));
+        assert!(!ok("https://com/.well-known/jmap", "https://evil.com/"));
+        assert!(!ok("https://com./.well-known/jmap", "https://evil.com/"));
+        assert!(!ok("https://com./.well-known/jmap", "https://evil.com./"));
+        assert!(ok(
+            "https://studio.example./.well-known/jmap",
+            "https://mail.studio.example/jmap/session"
+        ));
+    }
+
+    /// What pages of ids add up to, with the state and total each says.
+    fn paged(pages: &[(&[&str], Option<&str>, Option<u64>)]) -> (Listing, bool) {
+        let mut all = Pages::default();
+        let mut done = false;
+        for (ids, state, total) in pages {
+            assert!(!done, "a page after the last");
+            let mut page = json!({ "ids": ids, "position": all.ids.len() });
+            if let Some(s) = state {
+                page["queryState"] = json!(s);
+            }
+            if let Some(t) = total {
+                page["total"] = json!(t);
+            }
+            done = all.add(&page).unwrap();
+        }
+        let moved = all.moved;
+        (all.listing(done), moved)
+    }
+
+    #[test]
+    fn only_a_consistent_listing_is_complete() {
+        let s = Some("s1");
+        let complete = |pages: &[(&[&str], Option<&str>, Option<u64>)]| paged(pages).0.complete;
+        assert!(complete(&[(&["a", "b"], s, Some(3)), (&["c"], s, Some(3))]));
+        assert!(complete(&[(&[], s, Some(0))]));
+        // One page is one moment, whatever it says of its state.
+        assert!(complete(&[(&["a"], None, Some(1))]));
+        assert!(!complete(&[
+            (&["a"], None, Some(2)),
+            (&["b"], None, Some(2))
+        ]));
+        // No total: only an empty page ends it.
+        assert!(!complete(&[(&["a", "b"], s, None)]));
+        assert!(complete(&[(&["a", "b"], s, None), (&[], s, None)]));
+        assert!(!complete(&[(&[], None, None)]));
+        // Fewer or more than the total, or one id twice.
+        assert!(!complete(&[(&["a"], s, Some(3)), (&[], s, Some(3))]));
+        assert!(!complete(&[(&["a", "b"], s, Some(1))]));
+        assert!(!complete(&[(&["a"], s, Some(2)), (&["a"], s, Some(2))]));
+        // Cut before the end.
+        assert!(!complete(&[(&["a"], s, Some(2))]));
+        // The folder changed between two pages.
+        let (listing, moved) = paged(&[(&["a"], s, Some(2)), (&["b"], Some("s2"), Some(2))]);
+        assert!(moved && !listing.complete);
+        assert_eq!(listing.ids, ["a", "b"]);
+        assert!(paged(&[(&["a"], s, Some(3)), (&["b"], s, Some(4))]).1);
+    }
+
+    #[test]
+    fn an_id_on_two_pages_is_listed_once() {
+        let (listing, _) = paged(&[
+            (&["d", "b"], Some("s1"), Some(5)),
+            (&["b", "c"], Some("s2"), Some(5)),
+            (&["a"], Some("s2"), Some(5)),
+        ]);
+        assert_eq!(listing.ids, ["d", "b", "c", "a"], "in the order listed");
+        assert!(!listing.complete);
+    }
+
+    #[test]
+    fn a_page_that_is_not_one_is_never_an_empty_folder() {
+        assert!(Pages::default().add(&json!({ "total": 0 })).is_err());
+        let mut pages = Pages::default();
+        let done = pages
+            .add(&json!({ "ids": ["a"], "position": 5, "total": 1, "queryState": "s" }))
+            .unwrap();
+        assert!(done);
+        assert!(!pages.listing(done).complete, "another page than asked");
     }
 }

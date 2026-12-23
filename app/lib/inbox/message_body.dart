@@ -500,8 +500,95 @@ Future<void> openBodyLink(
 ]) => openLink(
   context,
   link,
-  shown: span != null && span.suspicious ? safeBidi(span.text.trim()) : null,
+  shown: span != null && span.suspicious
+      ? safeBidi(shownAddress(span.text, link))
+      : null,
 );
+
+/// The address in the text of a suspicious [link], to name it alone in the
+/// question ("Visit https://bank.example today" shows the address). It is
+/// one that names another site than the link's, as the engine looks for it
+/// (`misleading` in core/src/reading.rs): the first with a scheme or
+/// "www.", else the first ending in a common top-level domain. Numbers and
+/// the link's own site are never it, and the brackets and punctuation
+/// around it are left out. The whole text when none reads as one.
+@visibleForTesting
+String shownAddress(String text, String link) {
+  final words = [
+    for (final word in text.split(RegExp(r'\s+')))
+      if (word.replaceAll(_wordEdges, '') case final w when w.isNotEmpty) w,
+  ];
+  if (words.length == 1) return words.single;
+  final real = _site(describeLink(link));
+  String? site;
+  for (final word in words) {
+    final address = _addressIn(word);
+    if (address == null || address.sites.every((s) => s == real)) continue;
+    if (address.explicit) return word;
+    site ??= word;
+  }
+  return site ?? text.trim();
+}
+
+/// What is around a word that isn't a letter or a digit: "(", "→", ".".
+final _wordEdges = RegExp(r'^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$', unicode: true);
+
+/// The endings that make a word read as a site without "https://" or
+/// "www." (the engine's `USER_HOST_TLDS`).
+const _siteEndings = {
+  'com', 'net', 'org', 'info', 'io', 'co', 'app', 'biz', 'it', 'de', //
+  'fr', 'es', 'pt', 'uk', 'eu', 'ch', 'at', 'br', 'us',
+};
+
+/// The sites [word] names, when it reads as an address, and whether it says
+/// so itself, with a scheme or "www.". Two when it has a user name that is
+/// an address too (`www.bank.example@evil.example`).
+({List<String> sites, bool explicit})? _addressIn(String word) {
+  // As a browser reads it: the dots and full-width characters of UTS #46.
+  final plain = String.fromCharCodes([
+    for (final c in word.runes)
+      if (c == 0x3002 || c == 0xFF61)
+        0x2E
+      else if (c >= 0xFF01 && c <= 0xFF5E)
+        c - 0xFEE0
+      else
+        c,
+  ]).replaceAll('%40', '@');
+  // An address inside another's path or query isn't where that one goes.
+  final full = RegExp(
+    r'^[^.]*?([a-z]+://.+)$',
+    caseSensitive: false,
+  ).firstMatch(plain)?.group(1);
+  final address = full ?? 'https://${plain.split(RegExp('[/?#]')).first}';
+  final authority = address
+      .substring(address.indexOf('://') + 3)
+      .split(RegExp('[/?#]'))
+      .first;
+  final at = authority.lastIndexOf('@');
+  final name = at < 0 ? authority : authority.substring(0, at);
+  final explicit = full != null || name.toLowerCase().startsWith('www.');
+  if (!explicit && !_readsAsSite(name)) return null;
+  final sites = [
+    for (final host in {name, authority.substring(at + 1)})
+      if (_site(describeLink('https://$host')) case final site?
+          when RegExp(r'\.[^\d.]{2,}$').hasMatch(site))
+        site,
+  ];
+  return sites.isEmpty ? null : (sites: sites, explicit: explicit);
+}
+
+/// Whether [name] ends as a site does, and not because a space is missing
+/// between two sentences ("Thanks.It works").
+bool _readsAsSite(String name) {
+  final last = name.substring(name.lastIndexOf('.') + 1);
+  return last.length < name.length &&
+      !RegExp(r'^[A-Z][a-z]$').hasMatch(last) &&
+      _siteEndings.contains(last.toLowerCase());
+}
+
+/// The site a link goes to, without the dot that may close its host.
+String? _site(LinkParts? link) =>
+    link?.registrable.replaceFirst(RegExp(r'\.$'), '');
 
 /// Around an email whose sender isn't who they say: every link in it asks
 /// before it opens (`ProtectionToApprove` section 2).

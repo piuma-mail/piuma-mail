@@ -1497,6 +1497,9 @@ impl Relay {
         let http = crate::tls::http_client()
             .timeout(Duration::from_secs(60))
             .user_agent("piuma-mail")
+            // The relay answers itself: a report never goes on to another
+            // address.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| RelayError::Network(e.to_string()))?;
         Ok(Relay { base, http })
@@ -2616,6 +2619,23 @@ mod tests {
             assert_eq!(after.tries, 1);
             assert!(after.next_try >= crate::pending::now() + 59, "{status}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_report_never_follows_a_redirect() {
+        let (other, seen) =
+            scripted_relay(OPEN_TICKET.into(), |_| ("201 Created".into(), "{}".into())).await;
+        let to = format!("{other}/report");
+        let (after, uploads, _) = one_try(OPEN_TICKET, move |_| {
+            (
+                format!("307 Temporary Redirect\r\nlocation: {to}"),
+                "{}".into(),
+            )
+        })
+        .await;
+        assert_eq!(uploads, 1);
+        assert_ne!(after.status, Status::Sent);
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
