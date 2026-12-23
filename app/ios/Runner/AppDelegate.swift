@@ -271,10 +271,13 @@ enum Shell {
 
   /// Copies a security-scoped `.eml` file into temporary storage so Dart
   /// can read it after the security scope ends, enforcing the 50 MiB cap
-  /// and cleaning up iOS `Documents/Inbox/` copies afterwards.
+  /// and cleaning up any iOS `Documents/Inbox/` copy on every exit path.
   private static func copyEml(_ url: URL) -> String? {
     let accessed = url.startAccessingSecurityScopedResource()
-    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    defer {
+      removeInboxCopyIfNeeded(url)
+      if accessed { url.stopAccessingSecurityScopedResource() }
+    }
     guard url.pathExtension.lowercased() == "eml" else { return nil }
     let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
     if values?.isRegularFile == false { return nil }
@@ -288,10 +291,7 @@ enum Shell {
     } else {
       fileSize = nil
     }
-    guard let fileSize, fileSize <= maxEmlBytes else {
-      removeInboxCopyIfNeeded(url)
-      return nil
-    }
+    guard let fileSize, fileSize <= maxEmlBytes else { return nil }
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("arrivals", isDirectory: true)
     let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -300,7 +300,6 @@ enum Shell {
     do {
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       try FileManager.default.copyItem(at: url, to: dest)
-      removeInboxCopyIfNeeded(url)
       return dest.path
     } catch {
       try? FileManager.default.removeItem(at: dir)

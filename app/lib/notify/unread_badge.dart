@@ -15,7 +15,11 @@ class UnreadBadge {
   /// The last count shown, for the notifications.
   static int count = 0;
 
-  static int? _shown;
+  /// The last count requested (or shown); cleared on failure if still latest
+  /// so a failed call before permission is retried, while a `3 -> 5 -> 3`
+  /// sequence during an in-flight `5` still sends the final `3`.
+  static int? _requested;
+  static int _gen = 0;
 
   /// Shows [count]: [title] for the window, [label] for screen readers,
   /// [color] for the badge (the theme's accent).
@@ -26,7 +30,9 @@ class UnreadBadge {
     required Color color,
   }) async {
     UnreadBadge.count = count;
-    if (_shown == count) return;
+    if (_requested == count) return;
+    _requested = count;
+    final gen = ++_gen;
     try {
       await channel.invokeMethod<void>('set', {
         'count': count,
@@ -34,10 +40,11 @@ class UnreadBadge {
         'label': label,
         'color': color.toARGB32(),
       });
-      _shown = count;
     } on MissingPluginException {
       // No badge here.
+      if (_gen == gen) _requested = null;
     } on PlatformException catch (e) {
+      if (_gen == gen) _requested = null;
       debugPrint('unread badge: ${e.message}');
     }
   }
@@ -45,7 +52,8 @@ class UnreadBadge {
   /// Forgets what was shown, for tests.
   @visibleForTesting
   static void reset() {
-    _shown = null;
+    _requested = null;
+    _gen = 0;
     count = 0;
   }
 }

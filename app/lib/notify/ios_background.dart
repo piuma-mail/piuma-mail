@@ -15,18 +15,27 @@ import '../widgets/bidi.dart' show isolate, safeBidi;
 import 'notifier.dart';
 import 'unread_badge.dart';
 
-/// Per-run cancellation token so an OS expiration or Dart timeout stops the
-/// active background refresh loop without affecting a later run.
+/// Per-run cancellation token so an OS expiration or Dart timeout returns
+/// promptly from `_refresh` and avoids starting new work without affecting a
+/// later run.
 class _RunToken {
   bool cancelled = false;
+  final _cancelled = Completer<void>();
 
-  void cancel() => cancelled = true;
+  Future<void> get onCancel => _cancelled.future;
+
+  void cancel() {
+    if (cancelled) return;
+    cancelled = true;
+    _cancelled.complete();
+  }
 }
 
 /// iOS `BGAppRefreshTask` bridge (`AppDelegate.swift`, over `piuma/bg_sync`):
-/// delivers waiting outbox mail, checks each account's inbox for newly arrived
-/// messages, passes returned notices through quiet hours and [notifier],
-/// refreshes the unread badge, and stops cleanly on OS expiration or timeout.
+/// checks each account concurrently (delivering waiting outbox mail and
+/// syncing INBOX), delivers each account's notices through quiet hours and
+/// [notifier] as soon as it finishes, refreshes the unread badge, and returns
+/// cleanly on OS expiration or timeout.
 class IosBackground {
   IosBackground._();
 
@@ -88,47 +97,40 @@ class IosBackground {
     final token = _RunToken();
     _active = token;
     final accounts = source.accounts;
+    final l = localizations();
+
+    Future<void> runAccount(MailAccount account) async {
+      if (token.cancelled) return;
+      List<MailNotice> notices;
+      try {
+        notices = await checkOne(account.id);
+      } catch (_) {
+        // One account failing never stops the rest.
+        return;
+      }
+      // Once checkOne has fetched and stored new messages in SQLite, always
+      // deliver its notices and refresh the badge even if the overall task
+      // was cancelled or timed out meanwhile, so newly synced mail is never
+      // silently dropped.
+      if (notices.isNotEmpty) {
+        await _deliverNotices(source, notices, now: weekMinute(clock()), l: l);
+      }
+      if (source is EngineMailSource) {
+        source.changedElsewhere();
+      }
+      await _refreshBadge(source, l);
+    }
+
     try {
-      await () async {
-        final arrived = <MailNotice>[];
-        for (final a in accounts) {
-          if (token.cancelled) return;
-          try {
-            final notices = await checkOne(a.id);
-            if (token.cancelled) return;
-            arrived.addAll(notices);
-          } catch (_) {
-            // One account failing never stops the rest.
-          }
+      if (accounts.isEmpty) {
+        if (!token.cancelled) {
+          await _refreshBadge(source, l);
         }
-        if (token.cancelled) return;
-        final l = localizations();
-        if (arrived.isNotEmpty) {
-          await _deliverNotices(
-            source,
-            arrived,
-            token: token,
-            now: weekMinute(clock()),
-            l: l,
-          );
-        }
-        if (token.cancelled) return;
-        if (source is EngineMailSource) {
-          source.changedElsewhere();
-        }
-        try {
-          final unread = await source.inboxUnread();
-          if (token.cancelled) return;
-          await UnreadBadge.show(
-            unread,
-            title: l.badgeTitle(unread),
-            label: l.badgeUnread(unread),
-            color: PiumaColors.light.accent,
-          );
-        } catch (_) {
-          // Unread count unavailable; leave the badge as-is.
-        }
-      }().timeout(
+        return !token.cancelled;
+      }
+      final all = Future.wait<void>([for (final a in accounts) runAccount(a)]);
+      unawaited(all);
+      await Future.any<void>([all, token.onCancel]).timeout(
         limit,
         onTimeout: () {
           token.cancel();
@@ -144,21 +146,37 @@ class IosBackground {
     }
   }
 
+  static Future<void> _refreshBadge(
+    MailSource source,
+    AppLocalizations l,
+  ) async {
+    try {
+      final unread = await source.inboxUnread();
+      await UnreadBadge.show(
+        unread,
+        title: l.badgeTitle(unread),
+        label: l.badgeUnread(unread),
+        color: PiumaColors.light.accent,
+      );
+    } catch (_) {
+      // Unread count unavailable; leave the badge as-is.
+    }
+  }
+
   static Future<void> _deliverNotices(
     MailSource source,
     List<MailNotice> arrived, {
-    required _RunToken token,
     required int now,
     required AppLocalizations l,
   }) async {
-    if (source.nativeNotices || token.cancelled) return;
+    if (source.nativeNotices) return;
     var shown = arrived;
     try {
       shown = source.quiet(arrived, now);
     } catch (_) {
       // Quiet-hours lookup failed: show the notices as returned.
     }
-    if (shown.isEmpty || token.cancelled) return;
+    if (shown.isEmpty) return;
     final out = <SystemNotice>[
       for (final n in shown)
         SystemNotice(
@@ -175,15 +193,18 @@ class IosBackground {
           buttons: n.count == 1,
         ),
     ];
-    if (lockedNoticeTitle case final title?) {
-      await notifier.show(
-        lockedNotice(title, silent: out.every((n) => n.silent)),
-      );
-      return;
-    }
-    for (final n in out) {
-      if (token.cancelled) return;
-      await notifier.show(n);
+    try {
+      if (lockedNoticeTitle case final title?) {
+        await notifier.show(
+          lockedNotice(title, silent: out.every((n) => n.silent)),
+        );
+        return;
+      }
+      for (final n in out) {
+        await notifier.show(n);
+      }
+    } catch (_) {
+      // Never let a notification delivery error crash a background check.
     }
   }
 

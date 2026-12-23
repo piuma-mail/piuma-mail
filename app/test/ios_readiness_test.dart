@@ -458,39 +458,43 @@ void main() {
         (r) => reply = r,
       );
       expect(const StandardMethodCodec().decodeEnvelope(reply!), isTrue);
-      expect(rec.shown, hasLength(1));
-      expect(rec.shown.single.standIn, isTrue);
-      expect(rec.shown.single.title, 'New message');
-      expect(rec.shown.single.subject, isEmpty);
-      expect(rec.shown.single.preview, isEmpty);
+      expect(rec.shown, hasLength(source.accounts.length));
+      for (final n in rec.shown) {
+        expect(n.id, lockedNoticeId);
+        expect(n.standIn, isTrue);
+        expect(n.title, 'New message');
+        expect(n.subject, isEmpty);
+        expect(n.preview, isEmpty);
+      }
     });
 
-    test('stops cleanly when iOS sends cancel expiration signal', () async {
+    test('returns promptly on iOS cancel without dropping notices from completed checks', () async {
       IosBackground.debugIos = true;
       final rec = _RecordingNotifier();
       notifier = rec;
       final source = DemoMailSource(now: _now);
       final firstStarted = Completer<void>();
       final gate = Completer<void>();
-      final checked = <int>[];
       IosBackground.start(
         source,
         now: () => _now,
         checkAccount: (id) async {
-          checked.add(id);
           if (!firstStarted.isCompleted) firstStarted.complete();
           await gate.future;
-          return [
-            MailNotice(
-              accountId: id,
-              mailbox: 'INBOX',
-              uid: 1,
-              sender: 'Sara',
-              senderEmail: 'sara@studio.it',
-              subject: 'Late',
-              preview: '',
-            ),
-          ];
+          if (id == source.accounts.first.id) {
+            return [
+              MailNotice(
+                accountId: id,
+                mailbox: 'INBOX',
+                uid: 1,
+                sender: 'Sara',
+                senderEmail: 'sara@studio.it',
+                subject: 'Synced before suspension',
+                preview: '',
+              ),
+            ];
+          }
+          return const [];
         },
       );
 
@@ -509,20 +513,39 @@ void main() {
         codec.encodeMethodCall(const MethodCall('cancel')),
         (_) {},
       );
-      gate.complete();
+      // Refresh returns false promptly even while checkAccount is still waiting.
       await refreshFuture;
       expect(codec.decodeEnvelope(reply!), isFalse);
-      expect(checked, hasLength(1));
-      expect(rec.shown, isEmpty);
+
+      // If an already-started check finishes and persisted new mail, its
+      // notice is still delivered instead of being silently lost.
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(rec.shown, hasLength(1));
+      expect(rec.shown.single.subject, 'Synced before suspension');
     });
 
-    test('cancels active loop on Dart timeout so stale runs do not leak into later accounts', () async {
+    test('delivers healthy account notice promptly while another account hangs until timeout', () async {
       IosBackground.debugIos = true;
-      IosBackground.limit = const Duration(milliseconds: 30);
+      IosBackground.limit = const Duration(milliseconds: 40);
       final rec = _RecordingNotifier();
       notifier = rec;
+      final badgeCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(UnreadBadge.channel, (call) async {
+            badgeCalls.add(call);
+            return null;
+          });
+
       final source = DemoMailSource(now: _now);
-      final gate = Completer<void>();
+      expect(source.accounts.length, greaterThanOrEqualTo(2));
+      final healthyId = source.accounts[1].id;
+      final hungId = source.accounts[0].id;
+      final hungGate = Completer<void>();
+      addTearDown(() {
+        if (!hungGate.isCompleted) hungGate.complete();
+      });
+
       var round = 0;
       final checked = <int>[];
       IosBackground.start(
@@ -530,17 +553,20 @@ void main() {
         now: () => _now,
         checkAccount: (id) async {
           checked.add(id);
-          if (round == 0) {
-            await gate.future;
+          if (round == 0 && id == hungId) {
+            await hungGate.future;
+            return const [];
+          }
+          if (round == 0 && id == healthyId) {
             return [
               MailNotice(
                 accountId: id,
                 mailbox: 'INBOX',
-                uid: 1,
-                sender: 'Stale',
-                senderEmail: 'stale@studio.it',
-                subject: 'Should not post',
-                preview: '',
+                uid: 77,
+                sender: 'Luca Bianchi',
+                senderEmail: 'luca@studio.it',
+                subject: 'Healthy account arrived',
+                preview: 'Should not be blocked by hung account',
               ),
             ];
           }
@@ -557,17 +583,16 @@ void main() {
         codec.encodeMethodCall(const MethodCall('refresh')),
         (r) => reply1 = r,
       );
+      // Overall task timed out because hungId never answered, returning false.
       expect(codec.decodeEnvelope(reply1!), isFalse);
-      expect(checked, hasLength(1));
+      // Healthy account was checked concurrently and delivered its notice + badge.
+      expect(rec.shown, hasLength(1));
+      expect(rec.shown.single.title, 'Luca Bianchi');
+      expect(rec.shown.single.subject, 'Healthy account arrived');
+      expect(rec.shown.single.payload, '$healthyId\nINBOX\n77');
+      expect(badgeCalls, isNotEmpty);
 
-      // Release the timed-out first call: its token is cancelled, so it must
-      // not continue to account #2 or deliver stale notices.
-      gate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(checked, hasLength(1));
-      expect(rec.shown, isEmpty);
-
-      // A subsequent refresh gets a fresh token and runs normally.
+      // A subsequent refresh gets a fresh token and completes normally.
       round = 1;
       IosBackground.limit = const Duration(seconds: 5);
       checked.clear();
@@ -629,5 +654,90 @@ void main() {
       );
       expect(attempts, 2);
     });
+
+    test(
+      'does not leave stale badge on 3 -> 5 -> 3 while 5 is in flight',
+      () async {
+        final sent = <int>[];
+        final fiveGate = Completer<void>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(UnreadBadge.channel, (call) async {
+              final count = (call.arguments as Map)['count'] as int;
+              sent.add(count);
+              if (count == 5) {
+                await fiveGate.future;
+              }
+              return null;
+            });
+
+        await UnreadBadge.show(
+          3,
+          title: 'Piuma Mail (3)',
+          label: '3 unread',
+          color: const Color(0xFF3451D1),
+        );
+        final five = UnreadBadge.show(
+          5,
+          title: 'Piuma Mail (5)',
+          label: '5 unread',
+          color: const Color(0xFF3451D1),
+        );
+        // While 5 is still in flight, count returns to 3: must still send 3.
+        final backToThree = UnreadBadge.show(
+          3,
+          title: 'Piuma Mail (3)',
+          label: '3 unread',
+          color: const Color(0xFF3451D1),
+        );
+        fiveGate.complete();
+        await Future.wait([five, backToThree]);
+        expect(sent, [3, 5, 3]);
+      },
+    );
+
+    test(
+      'failed earlier call does not clear a newer requested count',
+      () async {
+        final sent = <int>[];
+        final firstGate = Completer<void>();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(UnreadBadge.channel, (call) async {
+              final count = (call.arguments as Map)['count'] as int;
+              sent.add(count);
+              if (count == 4) {
+                await firstGate.future;
+                throw PlatformException(
+                  code: 'badge',
+                  message: 'stale failure',
+                );
+              }
+              return null;
+            });
+
+        final first = UnreadBadge.show(
+          4,
+          title: 'Piuma Mail (4)',
+          label: '4 unread',
+          color: const Color(0xFF3451D1),
+        );
+        await UnreadBadge.show(
+          6,
+          title: 'Piuma Mail (6)',
+          label: '6 unread',
+          color: const Color(0xFF3451D1),
+        );
+        firstGate.complete();
+        await first;
+
+        // 6 succeeded and is still the latest requested count, so repeating 6 is deduplicated.
+        await UnreadBadge.show(
+          6,
+          title: 'Piuma Mail (6)',
+          label: '6 unread',
+          color: const Color(0xFF3451D1),
+        );
+        expect(sent, [4, 6]);
+      },
+    );
   });
 }
