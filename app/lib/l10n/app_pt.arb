@@ -137,6 +137,7 @@
   "personEmails": "{count, plural, =1{1 e-mail} other{{count} e-mails}}",
   "searchNoResults": "Nada encontrado",
   "searchNoResultsHint": "Tente menos palavras ou outra grafia.",
+  "searchError": "Não foi possível pesquisar nos seus e-mails.",
   "searchNoResultsFilters": "Nenhum resultado com estes filtros",
   "searchNoResultsFiltersHint": "Remova um filtro ou operador para ampliar a pesquisa.",
   "clearFilters": "Limpar filtros",

@@ -934,6 +934,12 @@ abstract class AppLocalizations {
   /// **'Try fewer words or another spelling.'**
   String get searchNoResultsHint;
 
+  /// No description provided for @searchError.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t search your emails.'**
+  String get searchError;
+
   /// No description provided for @searchNoResultsFilters.
   ///
   /// In en, this message translates to:

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:piuma_mail/notify/notifier.dart';
 import 'package:piuma_mail/widgets/links.dart';
 
@@ -33,5 +34,8 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
     'Geist-SemiBold.ttf',
   ]);
   await load('Geist Mono', ['GeistMono-Regular.ttf', 'GeistMono-Medium.ttf']);
+  // Dates are written in every language from the first test on, not only
+  // once a test has shown the app.
+  await initializeDateFormatting();
   await testMain();
 }

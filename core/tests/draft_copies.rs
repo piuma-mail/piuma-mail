@@ -162,7 +162,7 @@ async fn a_draft_goes_up_in_place_of_its_earlier_copy() {
     assert_eq!(folder.words(), ["other", "new"]);
     assert_eq!(up.saved[0].0.uid, 100);
     let s = store.lock().unwrap();
-    assert!(s.waiting_drafts(a).unwrap().is_empty());
+    assert!(s.waiting_draft_ids(a).unwrap().is_empty());
     assert_eq!(s.uploaded_draft(id).unwrap().unwrap().uid, 100);
 }
 
@@ -363,4 +363,43 @@ async fn a_save_from_compose_replaces_what_waited() {
     assert_eq!(saved.uid, Some(100));
     assert_eq!(folder.words(), ["two"]);
     assert_eq!(store.lock().unwrap().waiting_draft(id).unwrap(), None);
+}
+
+/// Each draft is read when its turn comes, not all of them ahead: what is
+/// written in one while another goes up is what goes up.
+#[tokio::test]
+async fn drafts_are_read_one_at_a_time() {
+    let (store, a, b) = store();
+    let ids: Vec<i64> = {
+        let s = store.lock().unwrap();
+        ["one", "two", "three", "four"]
+            .iter()
+            .map(|words| {
+                s.keep_waiting_draft(&draft(a, words, None), None, 1)
+                    .unwrap()
+            })
+            .collect()
+    };
+    let mut folder = Scripted::new(&store, a, &[]).during({
+        let mut first = true;
+        let ids = ids.clone();
+        move |s| {
+            if std::mem::take(&mut first) {
+                // The second is edited, the third deleted, the fourth
+                // moved to another account.
+                s.keep_waiting_draft(&draft(a, "newer", None), Some(ids[1]), 2)
+                    .unwrap();
+                s.drop_waiting_draft(ids[2]).unwrap();
+                s.keep_waiting_draft(&draft(b, "elsewhere", None), Some(ids[3]), 2)
+                    .unwrap();
+            }
+        }
+    });
+    let up = upload(&mut folder).await;
+    assert!(up.stopped.is_none());
+    assert_eq!(folder.words(), ["one", "newer"]);
+    assert_eq!(up.saved.len(), 2);
+    let s = store.lock().unwrap();
+    assert!(s.waiting_draft_ids(a).unwrap().is_empty());
+    assert_eq!(s.waiting_draft_ids(b).unwrap(), [ids[3]]);
 }

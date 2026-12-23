@@ -71,7 +71,7 @@ pub(crate) fn bulk_reader() -> Result<StoreGuard<'static>, EngineError> {
 /// [`StoreError::HeldHere`]. Two threads each holding one reader and
 /// waiting for the other's would otherwise hang for good, and so would one
 /// holding the store waiting on a reader whose holder waits for the store.
-fn pick_bulk<'a>(
+pub(super) fn pick_bulk<'a>(
     readers: &'a [Mutex<Store>],
     fallback: &'a Mutex<Store>,
 ) -> Result<StoreGuard<'a>, StoreError> {
@@ -119,7 +119,7 @@ fn holds(m: &Mutex<Store>) -> bool {
 }
 
 /// Whether this thread holds any database connection at all.
-fn holds_any() -> bool {
+pub(super) fn holds_any() -> bool {
     HELD_HERE.with(|h| !h.borrow().is_empty())
 }
 

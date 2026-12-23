@@ -3196,13 +3196,47 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   Future<void> wake(List<MailRow> rows);
 
   /// How many messages are snoozed, for the sidebar.
-  Future<int> snoozedCount() async =>
-      (await page(0, 100000, folder: MailFolder.snoozed)).length;
+  Future<int> snoozedCount({int? account}) async =>
+      (await snoozedCounts(const [], account: account)).single;
+
+  /// How many messages of Snoozed come back before each of [edges] (in
+  /// order) but not before the one ahead of it, then how many come back
+  /// later or when nobody knows: the list's sections.
+  Future<List<int>> snoozedCounts(List<DateTime> edges, {int? account}) async {
+    final counts = List.filled(edges.length + 1, 0);
+    for (final r in await page(
+      0,
+      100000,
+      folder: MailFolder.snoozed,
+      account: account,
+    )) {
+      final at = r.snoozedUntil;
+      final i = at == null ? -1 : edges.indexWhere(at.isBefore);
+      counts[i < 0 ? edges.length : i]++;
+    }
+    return counts;
+  }
+
+  /// How many emails are starred, for the sidebar and the list.
+  Future<int> starredCount({int? account}) async => (await page(
+    0,
+    100000,
+    folder: MailFolder.starred,
+    account: account,
+  )).length;
 
   /// How many emails are in Waiting, and how many of them have waited
   /// [waitingLongDays] or more: the sidebar's count and the phone's line.
-  Future<({int all, int long})> waitingCount(DateTime now) async {
-    final rows = await page(0, 100000, folder: MailFolder.waiting);
+  Future<({int all, int long})> waitingCount(
+    DateTime now, {
+    int? account,
+  }) async {
+    final rows = await page(
+      0,
+      100000,
+      folder: MailFolder.waiting,
+      account: account,
+    );
     return (
       all: rows.length,
       long: rows

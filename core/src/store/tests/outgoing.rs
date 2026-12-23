@@ -163,8 +163,9 @@ fn a_waiting_draft_follows_its_sender_and_counts_its_edits() {
         .keep_waiting_draft(&waiting(b, "two", None), Some(w), 10_001)
         .unwrap();
     assert_eq!(kept, w);
-    assert!(store.waiting_drafts(a).unwrap().is_empty());
-    let second = store.waiting_drafts(b).unwrap().remove(0);
+    assert!(store.waiting_draft_ids(a).unwrap().is_empty());
+    assert_eq!(store.waiting_draft_ids(b).unwrap(), [w]);
+    let second = store.waiting_draft(w).unwrap().unwrap();
     assert_eq!(second.earlier, Some(earlier));
     assert!(second.version > first.version);
     // What was uploaded before is no longer it.
@@ -241,21 +242,20 @@ fn a_draft_waits_on_the_device_until_it_goes() {
         ..first.clone()
     };
     assert_eq!(store.keep_waiting_draft(&again, Some(id), 200).unwrap(), id);
-    let kept = store.waiting_drafts(a).unwrap();
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].id, id);
-    assert_eq!(kept[0].raw, again.raw);
-    assert_eq!(kept[0].message_id, "<d2@example.org>");
-    assert_eq!(kept[0].earlier, first.earlier);
-    assert_eq!(kept[0].signature, None);
-    assert_eq!(store.waiting_draft(id).unwrap(), Some(kept[0].clone()));
+    assert_eq!(store.waiting_draft_ids(a).unwrap(), [id]);
+    let kept = store.waiting_draft(id).unwrap().unwrap();
+    assert_eq!(kept.id, id);
+    assert_eq!(kept.raw, again.raw);
+    assert_eq!(kept.message_id, "<d2@example.org>");
+    assert_eq!(kept.earlier, first.earlier);
+    assert_eq!(kept.signature, None);
     // A row that went meanwhile is kept anew.
     store.drop_waiting_draft(id).unwrap();
     assert_eq!(store.waiting_draft(id).unwrap(), None);
     let new = store.keep_waiting_draft(&again, Some(id), 300).unwrap();
-    assert_eq!(store.waiting_drafts(a).unwrap()[0].id, new);
+    assert_eq!(store.waiting_draft_ids(a).unwrap(), [new]);
     store.remove_account(a).unwrap();
-    assert!(store.waiting_drafts(a).unwrap().is_empty());
+    assert!(store.waiting_draft_ids(a).unwrap().is_empty());
 }
 
 #[test]

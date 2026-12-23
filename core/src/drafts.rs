@@ -106,16 +106,25 @@ async fn upload_all(
     me: &str,
     done: &mut Uploaded,
 ) -> Result<()> {
-    let waiting = lock(store).waiting_drafts(account)?;
+    let waiting = lock(store).waiting_draft_ids(account)?;
     let mut went = Vec::new();
     let mut outdated = Vec::new();
     let mut into = None;
     let mut stopped = None;
-    for d in waiting {
-        let now = crate::pending::now();
-        if !lock(store).claim_waiting_draft(&d, me, now)? {
-            continue;
-        }
+    for id in waiting {
+        // One whole message at a time: with their files, all of them
+        // together could take more memory than the device has.
+        let d = {
+            let store = lock(store);
+            // Gone, or another account's, since the numbers were read.
+            let Some(d) = store.waiting_draft(id)?.filter(|d| d.account == account) else {
+                continue;
+            };
+            if !store.claim_waiting_draft(&d, me, crate::pending::now())? {
+                continue;
+            }
+            d
+        };
         let _claim = UploadClaim::new(store, d.id, me);
         let mailbox = match folder.append(&d.raw).await {
             Ok(mailbox) => mailbox,
@@ -137,7 +146,7 @@ async fn upload_all(
             Some(c) => done.elsewhere.push(c.clone()),
             None => {}
         }
-        went.push(d);
+        went.push((d.message_id, d.signature));
     }
     if let Some(mailbox) = into {
         lock(store).set_folder_role(account, Folder::Drafts, &mailbox)?;
@@ -147,9 +156,9 @@ async fn upload_all(
                 erase_copies(store, account, &[copy], folder).await;
             }
         }
-        for d in went {
-            if let Some(copy) = copy_with_id(store, account, &mailbox, &d.message_id)? {
-                done.saved.push((copy, d.signature));
+        for (message_id, signature) in went {
+            if let Some(copy) = copy_with_id(store, account, &mailbox, &message_id)? {
+                done.saved.push((copy, signature));
             }
         }
     }

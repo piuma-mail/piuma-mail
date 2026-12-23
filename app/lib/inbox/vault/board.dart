@@ -23,7 +23,8 @@ class VaultBoard extends StatefulWidget {
   State<VaultBoard> createState() => _VaultBoardState();
 }
 
-class _VaultBoardState extends State<VaultBoard> with _Cards<VaultBoard> {
+class _VaultBoardState extends State<VaultBoard>
+    with AccountData<VaultBoard, List<VaultCard>>, _Cards<VaultBoard> {
   @override
   MailSource get source => widget.source;
 

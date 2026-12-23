@@ -21,10 +21,21 @@ Future<void> setMessagesFlagged({
   flagged: flagged,
 );
 
-/// Starred emails of every account (or one), newest first, wherever they
-/// are but Trash, spam and Drafts.
-Future<List<InboxRow>> starred({PlatformInt64? account}) =>
-    RustLib.instance.api.crateApiMailboxStarred(account: account);
+/// Rows `offset..offset+limit` of Starred: starred emails of every account
+/// (or one), newest first, wherever they are but Trash, spam and Drafts.
+Future<List<InboxRow>> starredPage({
+  PlatformInt64? account,
+  required int offset,
+  required int limit,
+}) => RustLib.instance.api.crateApiMailboxStarredPage(
+  account: account,
+  offset: offset,
+  limit: limit,
+);
+
+/// How many rows [`starred_page`] goes through.
+Future<int> starredCount({PlatformInt64? account}) =>
+    RustLib.instance.api.crateApiMailboxStarredCount(account: account);
 
 /// The account's Trash, by its server name, once a sync found it.
 String? trashMailbox({required PlatformInt64 accountId}) =>

@@ -11,9 +11,11 @@ import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/links.dart';
+import 'account_data.dart';
 import 'attach_preview.dart';
 import 'vault.dart' show FilterPill, ZoneTile;
 import 'risky_file.dart';
+import 'thumb_cache.dart';
 import '../widgets/bidi.dart';
 
 /// The board's filters: every file, or one kind.
@@ -175,17 +177,20 @@ String _key(AttachedFile f) =>
 /// Attachments opens again, while they're read afresh.
 final _lastFiles = Expando<Map<int?, List<AttachedFile>>>();
 
-/// Loads the files and follows changes, for the desktop board and the
-/// phone page.
-mixin _Files<T extends StatefulWidget> on State<T> {
-  MailSource get source;
-  int? get account;
+/// What the desktop board and the phone page share, built from the files.
+mixin _Files<T extends StatefulWidget> on AccountData<T, List<AttachedFile>> {
   ValueChanged<String> get onToast;
   ValueChanged<MailRow> get onOpen;
   DateTime Function() get now;
 
-  List<AttachedFile>? files;
-  StreamSubscription<void>? _changes;
+  @override
+  Expando<Map<int?, List<AttachedFile>>> get kept => _lastFiles;
+
+  @override
+  Future<List<AttachedFile>> read(MailSource source, int? account) =>
+      source.attachedFiles(account: account);
+
+  List<AttachedFile>? get files => data;
 
   var filter = FileFilter.all;
   var sort = FileSort.recent;
@@ -194,36 +199,20 @@ mixin _Files<T extends StatefulWidget> on State<T> {
   /// The card whose actions show.
   String? selected;
 
-  /// Previews asked for, by file, so each is fetched once.
-  final _thumbs = <String, Future<Uint8List?>>{};
+  /// Previews asked for, by file: the latest ones, so a long board
+  /// scrolled to its end doesn't hold them all.
+  final _thumbs = ThumbCache();
 
   @override
-  void initState() {
-    super.initState();
-    files = _lastFiles[source]?[account];
-    _load();
-    _changes = source.changes.listen((_) => _load());
-  }
-
-  @override
-  void dispose() {
-    _changes?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    final all = await source.attachedFiles(account: account);
-    (_lastFiles[source] ??= {})[account] = all;
-    if (mounted) setState(() => files = all);
+  void startOver() {
+    selected = null;
+    _thumbs.clear();
   }
 
   /// The engine makes previews of pictures, PDFs and office documents,
   /// and says None for the rest.
   Future<Uint8List?>? thumb(AttachedFile f) => switch (_look(f.file)) {
-    _Look.picture ||
-    _Look.page ||
-    _Look.sheet ||
-    _Look.slide => _thumbs.putIfAbsent(
+    _Look.picture || _Look.page || _Look.sheet || _Look.slide => _thumbs.of(
       _key(f),
       () => source.attachmentThumb(f).catchError((_) => null),
     ),
@@ -337,7 +326,9 @@ class AttachmentBoard extends StatefulWidget {
 }
 
 class _AttachmentBoardState extends State<AttachmentBoard>
-    with _Files<AttachmentBoard> {
+    with
+        AccountData<AttachmentBoard, List<AttachedFile>>,
+        _Files<AttachmentBoard> {
   @override
   MailSource get source => widget.source;
 
@@ -392,110 +383,122 @@ class _AttachmentBoardState extends State<AttachmentBoard>
           final inner = box.maxWidth - 96;
           final columns = ((inner + gap) / (240 + gap)).floor().clamp(1, 8);
           final width = (inner - gap * (columns - 1)) / columns;
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(48, 40, 48, 48),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    l.folderAttachments,
-                    style: TextStyle(
-                      fontFamily: PiumaFonts.sans,
-                      fontSize: 30,
-                      height: 1.1,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.9,
-                      color: c.fg,
-                    ),
+          Widget card(AttachedFile f) => _FileCard(
+            file: f,
+            phone: false,
+            selected: selected == _key(f),
+            thumb: thumb(f),
+            dot: accountColor(f),
+            account: accountName(f),
+            meta: l.attachmentsMeta(
+              bidiArg(
+                context,
+                f.row.fromName.isNotEmpty ? f.row.fromName : f.row.fromEmail,
+              ),
+              fileSize(f.file.size, locale: locale),
+              fileWhen(l, f.row.receivedAt, now, locale),
+            ),
+            onTap: () => AttachPreview.shows(f.file)
+                ? preview(f, desktop: true)
+                : pick(f),
+            onDownload: () => download(f),
+            onOpen: () => widget.onOpen(f.row),
+          );
+          final head = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  l.folderAttachments,
+                  style: TextStyle(
+                    fontFamily: PiumaFonts.sans,
+                    fontSize: 30,
+                    height: 1.1,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.9,
+                    color: c.fg,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  l.attachmentsSubtitle,
-                  style: PiumaType.body.copyWith(color: c.muted),
-                ),
-                const SizedBox(height: 22),
-                _Tools(
-                  wide: inner >= 840,
-                  children: [
-                    _Segments(
-                      label: l.attachmentsFilter,
-                      items: [
-                        for (final (f, label) in filters(l))
-                          (
-                            label,
-                            view.counts[f] ?? 0,
-                            f == filter,
-                            () {
-                              setState(() => filter = f);
-                            },
-                          ),
-                      ],
-                    ),
-                    _SearchField(
-                      controller: _search,
-                      hint: l.attachmentsSearch,
-                      label: l.attachmentsSearchLabel,
-                      onChanged: (q) => setState(() => query = q),
-                    ),
-                    _SortButton(
-                      label: sortLabel,
-                      semanticLabel: l.attachmentsSortLabel(sortLabel),
-                      onTap: () => setState(
-                        () => sort = sort == FileSort.recent
-                            ? FileSort.largest
-                            : FileSort.recent,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 26),
-                if (files != null && view.isEmpty)
-                  Text(
-                    emptyLine(l),
-                    style: PiumaType.body.copyWith(color: c.muted),
-                  ),
-                for (final (title, items) in groups(l, view)) ...[
-                  if (title != null) _GroupLabel(title, items.length),
-                  Wrap(
-                    spacing: gap,
-                    runSpacing: gap,
-                    children: [
-                      for (final f in items)
-                        SizedBox(
-                          width: width,
-                          child: _FileCard(
-                            file: f,
-                            phone: false,
-                            selected: selected == _key(f),
-                            thumb: thumb(f),
-                            dot: accountColor(f),
-                            account: accountName(f),
-                            meta: l.attachmentsMeta(
-                              bidiArg(
-                                context,
-                                f.row.fromName.isNotEmpty
-                                    ? f.row.fromName
-                                    : f.row.fromEmail,
-                              ),
-                              fileSize(f.file.size, locale: locale),
-                              fileWhen(l, f.row.receivedAt, now, locale),
-                            ),
-                            onTap: () => AttachPreview.shows(f.file)
-                                ? preview(f, desktop: true)
-                                : pick(f),
-                            onDownload: () => download(f),
-                            onOpen: () => widget.onOpen(f.row),
-                          ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l.attachmentsSubtitle,
+                style: PiumaType.body.copyWith(color: c.muted),
+              ),
+              const SizedBox(height: 22),
+              _Tools(
+                wide: inner >= 840,
+                children: [
+                  _Segments(
+                    label: l.attachmentsFilter,
+                    items: [
+                      for (final (f, label) in filters(l))
+                        (
+                          label,
+                          view.counts[f] ?? 0,
+                          f == filter,
+                          () {
+                            setState(() => filter = f);
+                          },
                         ),
                     ],
                   ),
-                  const SizedBox(height: 30),
+                  _SearchField(
+                    controller: _search,
+                    hint: l.attachmentsSearch,
+                    label: l.attachmentsSearchLabel,
+                    onChanged: (q) => setState(() => query = q),
+                  ),
+                  _SortButton(
+                    label: sortLabel,
+                    semanticLabel: l.attachmentsSortLabel(sortLabel),
+                    onTap: () => setState(
+                      () => sort = sort == FileSort.recent
+                          ? FileSort.largest
+                          : FileSort.recent,
+                    ),
+                  ),
                 ],
-              ],
-            ),
+              ),
+              const SizedBox(height: 26),
+              if (files != null && view.isEmpty)
+                Text(
+                  emptyLine(l),
+                  style: PiumaType.body.copyWith(color: c.muted),
+                ),
+            ],
+          );
+          // The rows of the board, each built when it shows, so only the
+          // cards near the screen keep a picture.
+          final rows = <Widget Function()>[() => head];
+          for (final (title, items) in groups(l, view)) {
+            if (title != null) rows.add(() => _GroupLabel(title, items.length));
+            for (var i = 0; i < items.length; i += columns) {
+              final line = items.skip(i).take(columns).toList();
+              rows.add(
+                () => Padding(
+                  padding: EdgeInsets.only(top: i > 0 ? gap : 0),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: gap,
+                    children: [
+                      for (final f in line)
+                        SizedBox(width: width, child: card(f)),
+                    ],
+                  ),
+                ),
+              );
+            }
+            rows.add(() => const SizedBox(height: 30));
+          }
+          return ListView.builder(
+            padding: const EdgeInsets.fromLTRB(48, 40, 48, 48),
+            // Numbered rows can read as one thing each: the title, the
+            // search and the sort button are not.
+            addSemanticIndexes: false,
+            itemCount: rows.length,
+            itemBuilder: (context, i) => rows[i](),
           );
         },
       ),
@@ -528,7 +531,9 @@ class PhoneAttachments extends StatefulWidget {
 }
 
 class _PhoneAttachmentsState extends State<PhoneAttachments>
-    with _Files<PhoneAttachments> {
+    with
+        AccountData<PhoneAttachments, List<AttachedFile>>,
+        _Files<PhoneAttachments> {
   @override
   MailSource get source => widget.source;
 

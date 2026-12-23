@@ -1043,6 +1043,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   VaultReminder dco_decode_vault_reminder(dynamic raw);
 
   @protected
+  WaitingCount dco_decode_waiting_count(dynamic raw);
+
+  @protected
   WaitingRow dco_decode_waiting_row(dynamic raw);
 
   @protected
@@ -2261,6 +2264,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   VaultReminder sse_decode_vault_reminder(SseDeserializer deserializer);
+
+  @protected
+  WaitingCount sse_decode_waiting_count(SseDeserializer deserializer);
 
   @protected
   WaitingRow sse_decode_waiting_row(SseDeserializer deserializer);
@@ -3839,6 +3845,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_vault_reminder(VaultReminder self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_waiting_count(WaitingCount self, SseSerializer serializer);
 
   @protected
   void sse_encode_waiting_row(WaitingRow self, SseSerializer serializer);

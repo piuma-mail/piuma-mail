@@ -568,8 +568,9 @@ pub fn message_row(
     mail_lists::message_row(account_id, mailbox, uid)
 }
 
-/// Unpaged combined views (labels, snoozed and waiting) use the same
-/// identity rule; pagination for the large inbox stays in SQLite.
+/// Rows that copies of one message in several accounts are combined into:
+/// labels, starred, snoozed and waiting use the same identity rule. Which
+/// rows a page has is decided in SQLite.
 #[frb(ignore)]
 pub(crate) trait CombinedRow {
     fn row(&mut self) -> &mut InboxRow;
@@ -1606,9 +1607,21 @@ pub struct SnoozedRow {
     pub until: Option<i64>,
 }
 
-/// Snoozed mail of every account (or one), the soonest back first.
-pub fn snoozed(account: Option<i64>) -> Result<Vec<SnoozedRow>, EngineError> {
-    waiting_mail::snoozed(account)
+/// Rows `offset..offset+limit` of Snoozed: snoozed mail of every account
+/// (or one), the soonest back first.
+pub fn snoozed_page(
+    account: Option<i64>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<SnoozedRow>, EngineError> {
+    waiting_mail::snoozed_page(account, offset, limit)
+}
+
+/// How many rows of [snoozed_page] come back before each of `edges` (Unix
+/// seconds, ascending) but not before the one ahead of it, then how many
+/// come back later or when nobody knows: all of them, without edges.
+pub fn snoozed_counts(account: Option<i64>, edges: Vec<i64>) -> Result<Vec<u32>, EngineError> {
+    waiting_mail::snoozed_counts(account, edges)
 }
 
 /// Sent mail nobody has answered yet, and who it waits on.
@@ -1622,10 +1635,28 @@ pub struct WaitingRow {
     pub remind_at: Option<i64>,
 }
 
-/// Waiting: mail you sent to people in the last 30 days that nobody has
-/// answered yet, newest first, of every account (or one).
-pub fn waiting(account: Option<i64>) -> Result<Vec<WaitingRow>, EngineError> {
-    waiting_mail::waiting(account)
+/// Rows `offset..offset+limit` of Waiting: mail you sent to people in the
+/// last 30 days that nobody has answered yet, newest first, of every
+/// account (or one).
+pub fn waiting_page(
+    account: Option<i64>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<WaitingRow>, EngineError> {
+    waiting_mail::waiting_page(account, offset, limit)
+}
+
+/// How many rows Waiting has.
+pub struct WaitingCount {
+    pub all: u32,
+    /// Of those, sent before the time asked about.
+    pub long: u32,
+}
+
+/// How many rows [waiting_page] goes through, and how many of them were
+/// sent before `long_before` (Unix seconds).
+pub fn waiting_count(account: Option<i64>, long_before: i64) -> Result<WaitingCount, EngineError> {
+    waiting_mail::waiting_count(account, long_before)
 }
 
 /// Mail of Waiting whose reminder has come: back at the top of the inbox,

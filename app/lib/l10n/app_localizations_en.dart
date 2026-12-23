@@ -494,6 +494,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get searchNoResultsHint => 'Try fewer words or another spelling.';
 
   @override
+  String get searchError => 'Couldn’t search your emails.';
+
+  @override
   String get searchNoResultsFilters => 'No results with these filters';
 
   @override

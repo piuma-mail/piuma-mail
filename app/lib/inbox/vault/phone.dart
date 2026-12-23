@@ -121,7 +121,8 @@ class PhoneVault extends StatefulWidget {
   State<PhoneVault> createState() => _PhoneVaultState();
 }
 
-class _PhoneVaultState extends State<PhoneVault> with _Cards<PhoneVault> {
+class _PhoneVaultState extends State<PhoneVault>
+    with AccountData<PhoneVault, List<VaultCard>>, _Cards<PhoneVault> {
   @override
   MailSource get source => widget.source;
 
@@ -259,7 +260,7 @@ class PhoneVaultPage extends StatefulWidget {
 }
 
 class _PhoneVaultPageState extends State<PhoneVaultPage>
-    with _Cards<PhoneVaultPage> {
+    with AccountData<PhoneVaultPage, List<VaultCard>>, _Cards<PhoneVaultPage> {
   @override
   MailSource get source => widget.source;
 

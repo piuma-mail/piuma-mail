@@ -5,18 +5,22 @@ use piuma_core::remote::{Remote, RemoteError};
 use piuma_core::{AccountId, MessageSummary, Store};
 
 use super::account_setup::signed_in;
-use super::connections::{engine, hold, store};
+use super::connections::{bulk_reader, engine, hold, store};
 use super::drafting::{settle_waiting, waiting_id};
 use super::mail_lists::{combine_rows, inbox_row};
 use super::now_secs;
 use crate::api::engine::{
-    EngineError, ErrorKind, InboxRow, MailFolder, MessageRef, SnoozedRow, WaitingRow,
+    EngineError, ErrorKind, InboxRow, MailFolder, MessageRef, SnoozedRow, WaitingCount, WaitingRow,
 };
 
-pub(crate) fn snoozed(account: Option<i64>) -> Result<Vec<SnoozedRow>, EngineError> {
-    let store = store()?;
+pub(crate) fn snoozed_page(
+    account: Option<i64>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<SnoozedRow>, EngineError> {
+    let store = bulk_reader()?;
     let rows = store
-        .snoozed(account.map(AccountId))?
+        .snoozed_page(account.map(AccountId), offset, limit)?
         .into_iter()
         .map(|(m, until)| SnoozedRow {
             row: InboxRow {
@@ -31,6 +35,13 @@ pub(crate) fn snoozed(account: Option<i64>) -> Result<Vec<SnoozedRow>, EngineErr
     } else {
         Ok(rows)
     }
+}
+
+pub(crate) fn snoozed_counts(
+    account: Option<i64>,
+    edges: Vec<i64>,
+) -> Result<Vec<u32>, EngineError> {
+    Ok(bulk_reader()?.snoozed_counts(account.map(AccountId), &edges)?)
 }
 
 fn waiting_row(store: &Store, m: MessageSummary, remind_at: Option<i64>) -> WaitingRow {
@@ -49,12 +60,16 @@ fn waiting_row(store: &Store, m: MessageSummary, remind_at: Option<i64>) -> Wait
     }
 }
 
-pub(crate) fn waiting(account: Option<i64>) -> Result<Vec<WaitingRow>, EngineError> {
-    let store = store()?;
+pub(crate) fn waiting_page(
+    account: Option<i64>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<WaitingRow>, EngineError> {
+    let store = bulk_reader()?;
     let account = account.map(AccountId);
     let times = store.reply_reminders(account)?;
     let rows = store
-        .waiting(account, now_secs())?
+        .waiting_page(account, now_secs(), offset, limit)?
         .into_iter()
         .map(|m| {
             let at = times.get(&(m.account, m.reply.message_id.clone())).copied();
@@ -66,6 +81,15 @@ pub(crate) fn waiting(account: Option<i64>) -> Result<Vec<WaitingRow>, EngineErr
     } else {
         Ok(rows)
     }
+}
+
+pub(crate) fn waiting_count(
+    account: Option<i64>,
+    long_before: i64,
+) -> Result<WaitingCount, EngineError> {
+    let (all, long) =
+        bulk_reader()?.waiting_count(account.map(AccountId), now_secs(), long_before)?;
+    Ok(WaitingCount { all, long })
 }
 
 pub(crate) fn reminded(account: Option<i64>) -> Result<Vec<WaitingRow>, EngineError> {

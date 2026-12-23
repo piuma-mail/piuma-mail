@@ -61,6 +61,77 @@ class _PagesSource extends DemoMailSource {
       : super.attachmentThumb(file);
 }
 
+/// A mailbox with 400 photos, and which previews were asked for.
+class _ManyPhotos extends DemoMailSource {
+  _ManyPhotos() : super(now: _now);
+
+  final asked = <String>[];
+
+  @override
+  Future<List<AttachedFile>> attachedFiles({int? account}) async {
+    final photo = (await super.attachedFiles()).firstWhere(
+      (f) => f.file.name == 'Lake-trip.jpg',
+    );
+    return [
+      for (var i = 0; i < 400; i++)
+        AttachedFile(
+          photo.row,
+          MailAttachment(
+            part: i,
+            name: 'Photo-$i.jpg',
+            mime: 'image/jpeg',
+            size: photo.file.size,
+          ),
+        ),
+    ];
+  }
+
+  @override
+  Future<Uint8List?> attachmentThumb(AttachedFile file) async {
+    asked.add(file.file.name);
+    return _PagesSource.pageBytes;
+  }
+}
+
+/// One email with two photos called the same.
+class _SameName extends DemoMailSource {
+  _SameName() : super(now: _now);
+
+  /// The parts asked for, whole and small.
+  final opened = <int>[], thumbs = <int>[];
+
+  @override
+  Future<List<AttachedFile>> attachedFiles({int? account}) async {
+    final photo = (await super.attachedFiles()).firstWhere(
+      (f) => f.file.name == 'Lake-trip.jpg',
+    );
+    return [
+      for (final part in [2, 3])
+        AttachedFile(
+          photo.row,
+          MailAttachment(
+            part: part,
+            name: 'image.jpg',
+            mime: 'image/jpeg',
+            size: photo.file.size,
+          ),
+        ),
+    ];
+  }
+
+  @override
+  Future<Uint8List?> attachmentData(AttachedFile file) async {
+    opened.add(file.file.part);
+    return _PagesSource.pageBytes;
+  }
+
+  @override
+  Future<Uint8List?> attachmentThumb(AttachedFile file) async {
+    thumbs.add(file.file.part);
+    return _PagesSource.pageBytes;
+  }
+}
+
 /// Desktop Attachments, as `DesktopAllegati`.
 Future<DemoMailSource> _openDesktop(
   WidgetTester tester, {
@@ -132,6 +203,14 @@ final _tile = find.descendant(
 );
 
 void main() {
+  // Pictures decoded for one test are not there for the next: each starts
+  // with none, as if it ran alone.
+  setUp(() {
+    PaintingBinding.instance.imageCache
+      ..clear()
+      ..clearLiveImages();
+  });
+
   testWidgets('Attachments has its place in the sidebar, with new files', (
     tester,
   ) async {
@@ -192,8 +271,70 @@ void main() {
     expect(find.bySemanticsLabel('Sort by: Largest'), findsOneWidget);
     expect(find.text('This week'), findsNothing);
     final zip = tester.getTopLeft(find.text('Catalog-fonts.zip'));
-    final forest = tester.getTopLeft(find.text('Cansiglio-forest.jpg'));
-    expect(zip.dy < forest.dy || zip.dx < forest.dx, isTrue);
+    final lake = tester.getTopLeft(find.text('Lake-trip.jpg'));
+    expect(zip.dy < lake.dy || zip.dx < lake.dx, isTrue);
+  });
+
+  testWidgets('a long board builds and asks for what is near the screen', (
+    tester,
+  ) async {
+    final source = _ManyPhotos();
+    await _openDesktop(tester, demo: source);
+    expect(find.bySemanticsLabel('All, 400'), findsOneWidget);
+    expect(find.text('Photo-0.jpg'), findsOneWidget);
+    expect(find.text('Photo-399.jpg'), findsNothing);
+    expect(source.asked.length, lessThan(60));
+
+    // Down to the last one, and back: asked for once, as they are small.
+    final board = find.descendant(
+      of: find.byType(AttachmentBoard),
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(board.first).position;
+    for (
+      var i = 0;
+      i < 100 && find.text('Photo-399.jpg').evaluate().isEmpty;
+      i++
+    ) {
+      position.jumpTo(
+        (position.pixels + 800).clamp(0, position.maxScrollExtent),
+      );
+      await tester.pump();
+    }
+    expect(find.text('Photo-399.jpg'), findsOneWidget);
+    expect(find.text('Photo-0.jpg'), findsNothing);
+    position.jumpTo(0);
+    await _settle(tester);
+    expect(find.text('Photo-0.jpg'), findsOneWidget);
+    expect(source.asked.toSet(), hasLength(source.asked.length));
+  });
+
+  testWidgets('two files of one email with the same name each show their own', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = _SameName();
+    final files = await source.attachedFiles();
+    await tester.pumpWidget(
+      PiumaApp(
+        home: (_, _) => AttachPreview(
+          source: source,
+          file: files.first,
+          photos: files,
+          desktop: true,
+          now: () => _now,
+          onDownload: (_) {},
+          onOpenEmail: (_) {},
+        ),
+      ),
+    );
+    await _settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await _settle(tester);
+    expect(source.opened, [2, 3]);
+    expect(source.thumbs.toSet(), {2, 3});
   });
 
   testWidgets('a card shows Download and Open email', (tester) async {
@@ -465,6 +606,7 @@ void main() {
       await _openDesktop(tester, dark: dark);
       await tester.tap(find.text('October-budget.xlsx'));
       await _settle(tester);
+      await _decodeImages(tester);
       await expectLater(
         find.byType(InboxScreen),
         matchesGoldenFile('goldens/attachments_$name.png'),
@@ -482,6 +624,7 @@ void main() {
       await _settle(tester);
       await tester.tap(find.text('October-budget.xlsx'));
       await _settle(tester);
+      await _decodeImages(tester);
       await expectLater(
         find.byType(InboxScreen),
         matchesGoldenFile('goldens/phone_attachments_$name.png'),
@@ -502,6 +645,7 @@ void main() {
         await tester.ensureVisible(find.text(file));
         await tester.tap(find.text(file));
         await _settle(tester);
+        await _decodeImages(tester);
         await expectLater(
           find.byType(AttachPreview),
           matchesGoldenFile('goldens/attach_preview_${kind}_$name.png'),
@@ -518,6 +662,7 @@ void main() {
         } else {
           await _photos(tester, dark: dark);
         }
+        await _decodeImages(tester);
         await expectLater(
           find.byType(MaterialApp),
           matchesGoldenFile('goldens/attach_preview_desktop_${kind}_$name.png'),
@@ -527,14 +672,13 @@ void main() {
   }
 }
 
-/// Decodes the pictures on screen, which needs real time.
+/// Decodes the pictures on screen, which needs real time: until then their
+/// places are empty, and a screenshot would depend on who came first.
 Future<void> _decodeImages(WidgetTester tester) async {
+  final images = find.byType(Image).evaluate().toList();
   await tester.runAsync(() async {
-    for (final image in tester.widgetList<Image>(find.byType(Image))) {
-      await precacheImage(
-        image.image,
-        tester.element(find.byType(InboxScreen)),
-      );
+    for (final e in images) {
+      await precacheImage((e.widget as Image).image, e);
     }
   });
   await tester.pumpAndSettle();

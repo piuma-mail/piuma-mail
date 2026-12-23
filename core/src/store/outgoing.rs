@@ -348,34 +348,39 @@ impl Store {
         self.waiting_draft(id)
     }
 
-    /// One draft waiting on this device.
+    /// One draft waiting on this device, whole.
     pub fn waiting_draft(&self, id: i64) -> Result<Option<WaitingDraft>> {
-        Ok(self.waiting_drafts_where("id = ?1", id)?.pop())
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, account, raw, message_id, earlier_account, earlier_mailbox, earlier_uid,
+                        signature, earlier_validity, version
+                   FROM draft_waiting WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(WaitingDraft {
+                        id: r.get(0)?,
+                        account: AccountId(r.get(1)?),
+                        raw: r.get(2)?,
+                        message_id: r.get(3)?,
+                        earlier: copy_of(r.get(4)?, r.get(5)?, r.get(6)?, r.get(8)?),
+                        signature: r.get(7)?,
+                        version: r.get(9)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
-    /// An account's drafts waiting on this device, oldest first.
-    pub fn waiting_drafts(&self, account: AccountId) -> Result<Vec<WaitingDraft>> {
-        self.waiting_drafts_where("account = ?1", account.0)
-    }
-
-    fn waiting_drafts_where(&self, filter: &str, value: i64) -> Result<Vec<WaitingDraft>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT id, account, raw, message_id, earlier_account, earlier_mailbox, earlier_uid,
-                    signature, earlier_validity, version
-               FROM draft_waiting WHERE {filter} ORDER BY id"
-        ))?;
-        let rows = stmt.query_map(params![value], |r| {
-            Ok(WaitingDraft {
-                id: r.get(0)?,
-                account: AccountId(r.get(1)?),
-                raw: r.get(2)?,
-                message_id: r.get(3)?,
-                earlier: copy_of(r.get(4)?, r.get(5)?, r.get(6)?, r.get(8)?),
-                signature: r.get(7)?,
-                version: r.get(9)?,
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    /// The numbers of an account's drafts waiting on this device, oldest
+    /// first. Each holds its whole message, files included: they are read
+    /// one at a time ([`Self::waiting_draft`]), never all together.
+    pub fn waiting_draft_ids(&self, account: AccountId) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM draft_waiting WHERE account = ?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![account.0], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Claims a waiting draft for the upload `me`, as it was read: false

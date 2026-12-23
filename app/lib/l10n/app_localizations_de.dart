@@ -498,6 +498,9 @@ class AppLocalizationsDe extends AppLocalizations {
       'Versuche es mit weniger Wörtern oder einer anderen Schreibweise.';
 
   @override
+  String get searchError => 'Deine E-Mails konnten nicht durchsucht werden.';
+
+  @override
   String get searchNoResultsFilters => 'Keine Ergebnisse mit diesen Filtern';
 
   @override
