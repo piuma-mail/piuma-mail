@@ -32,6 +32,7 @@ import '../engine/api/reply.dart' as rep;
 import '../engine/api/storage.dart' as store;
 import '../engine/api/sync.dart' as sync;
 import '../engine/api/templates.dart' as tpl;
+import 'apple_sign_in.dart';
 import 'contact_photos.dart';
 import 'engine_compose.dart';
 import 'engine_transfer.dart';

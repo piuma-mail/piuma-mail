@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Cocoa
 import FlutterMacOS
 import SwiftUI
@@ -25,6 +26,8 @@ class MainFlutterWindow: NSWindow {
     DeviceName.listen(flutterViewController.engine.binaryMessenger)
     Shell.listen(flutterViewController.engine.binaryMessenger)
     UnreadBadge.listen(flutterViewController.engine.binaryMessenger)
+    WebSignIn.shared.listen(flutterViewController.engine.binaryMessenger, in: self)
+    BootClock.listen(flutterViewController.engine.binaryMessenger)
 
     // A message opened in a window of its own gets the plugins too.
     FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in
@@ -160,6 +163,141 @@ enum DeviceName {
       }
       result(Host.current().localizedName)
     }
+  }
+}
+
+/// A provider's sign-in page in the system's own sheet, for
+/// `apple_sign_in.dart` over the "piuma/oauth" channel: the person's
+/// browser, with its logins and passkeys. The address it comes back to is
+/// handed to this app only, so the app needs no listener on the network
+/// (nor the sandbox's network.server entitlement). One sheet at a time.
+final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+  static let shared = WebSignIn()
+
+  private weak var window: NSWindow?
+  private var session: ASWebAuthenticationSession?
+  /// Whom the sheet's end is told to: answered once, then nil.
+  private var answer: FlutterResult?
+  /// Tells the sheet on screen from one already closed or replaced.
+  private var number = 0
+
+  func listen(_ messenger: FlutterBinaryMessenger, in window: NSWindow) {
+    self.window = window
+    let channel = FlutterMethodChannel(name: "piuma/oauth", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      switch call.method {
+      case "authenticate":
+        let args = call.arguments as? [String: Any]
+        guard let self,
+          let address = args?["url"] as? String, let url = URL(string: address),
+          url.scheme?.lowercased() == "https",
+          let scheme = args?["callbackScheme"] as? String, !scheme.isEmpty
+        else {
+          result(FlutterError(code: "arguments", message: "not a sign-in page", details: nil))
+          return
+        }
+        self.start(url, scheme, result)
+      case "cancel":
+        self?.close()
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func start(_ url: URL, _ scheme: String, _ result: @escaping FlutterResult) {
+    close()
+    let mine = number
+    let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) {
+      [weak self] address, error in
+      DispatchQueue.main.async {
+        guard let self, self.number == mine else { return }
+        if let address {
+          self.finish(address.absoluteString)
+        } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+          self.finish(Self.cancelled)
+        } else {
+          self.finish(
+            FlutterError(code: "failed", message: error?.localizedDescription, details: nil))
+        }
+      }
+    }
+    session.presentationContextProvider = self
+    // The browser's own session: someone already signed in there, or with
+    // a passkey, doesn't start over.
+    session.prefersEphemeralWebBrowserSession = false
+    self.session = session
+    answer = result
+    if !session.start() {
+      finish(FlutterError(code: "failed", message: "the sign-in page did not open", details: nil))
+    }
+  }
+
+  /// Closes the sheet on screen, if any, telling who waits for it.
+  private func close() {
+    let open = session
+    finish(Self.cancelled)
+    open?.cancel()
+  }
+
+  private func finish(_ value: Any?) {
+    number += 1
+    session = nil
+    let answer = self.answer
+    self.answer = nil
+    answer?(value)
+  }
+
+  private static var cancelled: FlutterError {
+    FlutterError(code: "cancelled", message: nil, details: nil)
+  }
+
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+    return window ?? NSApp.keyWindow ?? ASPresentationAnchor()
+  }
+}
+
+/// The clock App Lock's wrong-PIN wait runs on (`lock_platform.dart`, over
+/// the "piuma/boot_clock" channel): it counts through sleep and nobody can
+/// set it.
+enum BootClock {
+  static func listen(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "piuma/boot_clock", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "clock" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      // CLOCK_MONOTONIC_RAW goes on while the Mac sleeps, as Linux's
+      // CLOCK_BOOTTIME does; CLOCK_UPTIME_RAW and systemUptime stop.
+      let now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+      guard now > 0, let id = bootId() else {
+        result(nil)
+        return
+      }
+      result(["bootId": id, "uptimeMs": Int64(now / 1_000_000)])
+    }
+  }
+
+  /// Different after every boot, the same through sleep: the kernel's
+  /// boot session. Should it not be readable, the time of the boot, which
+  /// macOS moves along when the clock is changed: the id then changes too,
+  /// and the wait starts over in full, never shorter.
+  private static func bootId() -> String? {
+    var size = 0
+    if sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 {
+      var text = [CChar](repeating: 0, count: size)
+      if sysctlbyname("kern.bootsessionuuid", &text, &size, nil, 0) == 0 {
+        let id = String(cString: text)
+        if !id.isEmpty { return id }
+      }
+    }
+    var boot = timeval()
+    size = MemoryLayout<timeval>.stride
+    var name = [CTL_KERN, KERN_BOOTTIME]
+    guard sysctl(&name, 2, &boot, &size, nil, 0) == 0, boot.tv_sec > 0 else { return nil }
+    return String(boot.tv_sec)
   }
 }
 

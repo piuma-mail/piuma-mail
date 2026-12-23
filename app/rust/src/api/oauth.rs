@@ -2,10 +2,11 @@
 //! Microsoft 365 and Outlook.com, Gmail.
 //!
 //! The app asks for the page with [`begin_oauth`] and opens it in the
-//! system browser (Custom Tabs on Android). On the desktop the browser
-//! comes back to a one-time listener on `127.0.0.1`; on Android to the
-//! app's own scheme, which `MainActivity` hands over with
-//! [`deliver_oauth_redirect`]. [`add_oauth_account`] or
+//! system browser (Custom Tabs on Android, the system's sign-in sheet on
+//! iOS and macOS). On Windows and Linux the browser comes back to a
+//! one-time listener on `127.0.0.1`; elsewhere to a scheme of the app's,
+//! and `MainActivity` or the sheet's answer (`apple_sign_in.dart`) is
+//! handed over with [`deliver_oauth_redirect`]. [`add_oauth_account`] or
 //! [`sign_in_again_oauth`] then waits for it, checks the answer's
 //! `state`, trades the code for tokens and signs in to the mail servers.
 //! One sign-in at a time; a new one cancels the one before.
@@ -104,7 +105,8 @@ struct Pending {
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
-/// Android: where [`deliver_oauth_redirect`] sends the address.
+/// Android, iOS and macOS: where [`deliver_oauth_redirect`] sends the
+/// address.
 static REDIRECT: Mutex<Option<mpsc::UnboundedSender<String>>> = Mutex::new(None);
 /// Ends the sign-in being waited for.
 static CANCEL: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
@@ -205,10 +207,10 @@ async fn begin_with(
     email: String,
 ) -> Result<String, EngineError> {
     cancel_oauth();
-    let way_back = if cfg!(target_os = "android") {
+    let way_back = if oauth::APP_REDIRECT {
         let (tx, rx) = mpsc::unbounded_channel();
         *lock(&REDIRECT) = Some(tx);
-        (provider.android_redirect(&client), WayBack::App(rx))
+        (provider.app_redirect(&client), WayBack::App(rx))
     } else {
         // The listener needs the engine's runtime.
         let loopback = engine()?
@@ -230,9 +232,10 @@ async fn begin_with(
     Ok(url)
 }
 
-/// Android: the address the browser came back to, from `MainActivity`.
-/// Ignored unless a sign-in waits for it; its `state` is checked before
-/// anything else is read from it.
+/// The address the browser came back to, from `MainActivity` on Android
+/// and from the system's sign-in sheet on iOS and macOS. Ignored unless a
+/// sign-in waits for it; its `state` is checked before anything else is
+/// read from it.
 #[frb(sync)]
 pub fn deliver_oauth_redirect(url: String) -> bool {
     match lock(&REDIRECT).as_ref() {

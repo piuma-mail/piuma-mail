@@ -50,9 +50,10 @@ Future<String> beginContactsConsent({required PlatformInt64 accountId}) =>
       accountId: accountId,
     );
 
-/// Android: the address the browser came back to, from `MainActivity`.
-/// Ignored unless a sign-in waits for it; its `state` is checked before
-/// anything else is read from it.
+/// The address the browser came back to, from `MainActivity` on Android
+/// and from the system's sign-in sheet on iOS and macOS. Ignored unless a
+/// sign-in waits for it; its `state` is checked before anything else is
+/// read from it.
 bool deliverOauthRedirect({required String url}) =>
     RustLib.instance.api.crateApiOauthDeliverOauthRedirect(url: url);
 

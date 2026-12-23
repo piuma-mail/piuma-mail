@@ -64,9 +64,11 @@ name: Release
 #     PIUMA_UPDATE_URL         the feed apps check (this repository when unset)
 #     PIUMA_REPORT_RELAY       a fork's report relay (the project's when unset)
 #     PIUMA_KEY_ALIAS          the Android key's alias ("piuma" when unset)
-#     PIUMA_REQUIRE_SIGNED     e.g. "android,windows": fail instead of
-#                              shipping that platform unsigned (Windows) or
-#                              leaving it out (Android) when its key is missing
+#     PIUMA_REQUIRE_SIGNED     e.g. "android,windows,macos": fail instead of
+#                              shipping that platform unsigned (Windows,
+#                              macOS) or leaving it out (Android) when its
+#                              key is missing; "macos" also needs
+#                              PIUMA_MACOS_SIGNING
 #     PIUMA_ANDROID_CERT_SHA256   the key's certificate fingerprint; when
 #                              set, the signed APKs must match it
 #
@@ -181,10 +183,14 @@ jobs:
         id: secrets
         env:
           MACOS: ${{ vars.PIUMA_MACOS_SIGNING }}
+          REQUIRE: ${{ vars.PIUMA_REQUIRE_SIGNED }}
         run: |
           if [ "$MACOS" = true ]; then
             echo "apple=true" >> "$GITHUB_OUTPUT"
           else
+            case ",$REQUIRE," in
+              *,macos,*) echo "::error::PIUMA_REQUIRE_SIGNED includes macos, but PIUMA_MACOS_SIGNING is not true."; exit 1 ;;
+            esac
             echo "::warning::PIUMA_MACOS_SIGNING is not true: this release ships an unsigned (ad-hoc signed) macOS app (see CONTRIBUTING.md)."
             echo "apple=false" >> "$GITHUB_OUTPUT"
           fi
@@ -625,6 +631,35 @@ jobs:
             --dart-define=PIUMA_BUILD="$BUILD" --dart-define=PIUMA_UPDATE_URL="$FEED" \
             --dart-define=PIUMA_UPDATE_CHANNEL=beta
           ditto build/macos/Build/Products/Release/piuma_mail.app "$RUNNER_TEMP/Piuma Mail.app"
+      # The release calls the app universal: the executable, the engine, the
+      # Dart code and every framework must hold both architectures, or it
+      # crashes at launch on one kind of Mac.
+      - name: Universal binaries
+        run: |
+          set -eu
+          app="$RUNNER_TEMP/Piuma Mail.app"
+          for f in MacOS/piuma_mail \
+            Frameworks/piuma_bridge.framework/Versions/A/piuma_bridge \
+            Frameworks/App.framework/Versions/A/App \
+            Frameworks/FlutterMacOS.framework/Versions/A/FlutterMacOS; do
+            [ -f "$app/Contents/$f" ] || { echo "::error::$f is missing from the macOS app."; exit 1; }
+          done
+          find "$app/Contents" -type f -print0 > "$RUNNER_TEMP/files"
+          bad=0
+          while IFS= read -r -d '' f; do
+            # Only Mach-O files have architectures.
+            archs=$(lipo -archs "$f" 2>/dev/null) || continue
+            echo "${f#"$app/"}: $archs"
+            for arch in arm64 x86_64; do
+              case " $archs " in
+                *" $arch "*) ;;
+                *) echo "::error::${f#"$app/"} has no $arch code."; bad=1 ;;
+              esac
+            done
+          done < "$RUNNER_TEMP/files"
+          exit "$bad"
+      - name: Zip
+        run: |
           # Zipped with ditto: an artifact would lose the bundle's
           # executable bits and symlinks.
           ditto -c -k --keepParent "$RUNNER_TEMP/Piuma Mail.app" "$RUNNER_TEMP/macos-unsigned.zip"
@@ -666,6 +701,9 @@ jobs:
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           set -eu
+          for name in CERT_P12_B64 CERT_PASSWORD TEAM_ID API_KEY_P8_B64 API_KEY_ID API_ISSUER_ID; do
+            [ -n "${!name}" ] || { echo "::error::PIUMA_MACOS_SIGNING is true, but the signing environment lacks APPLE_$name."; exit 1; }
+          done
           ent="$GITHUB_WORKSPACE/app/macos/Runner/Release.entitlements"
           # The build is untrusted: unzipped away from the checkout, so it
           # cannot replace the entitlements or plant files in the output.
@@ -688,18 +726,51 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" >/dev/null
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
-          identity="Developer ID Application"
-          # Inside out: frameworks and helpers first, then the app, with the
-          # hardened runtime notarisation requires.
-          find "$app/Contents/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 |
-            xargs -0 -n 1 codesign --force --timestamp --options runtime --keychain "$kc" --sign "$identity"
+          # The certificate by its SHA-1, not by name: a name can match more
+          # than one, or another team's.
+          identity=$(security find-identity -v -p codesigning "$kc" |
+            awk -v team="($TEAM_ID)" '/"Developer ID Application: / && index($0, team) { print $2; exit }')
+          if ! printf '%s' "$identity" | grep -Eqx '[0-9A-F]{40}'; then
+            echo "::error::APPLE_CERT_P12_B64 holds no valid \"Developer ID Application\" certificate of APPLE_TEAM_ID."
+            security find-identity -p codesigning "$kc"
+            exit 1
+          fi
+          # Inside out: frameworks, plug-ins and helpers first (deepest
+          # first), then the app, with the hardened runtime notarisation
+          # requires. None gets the app's entitlements, nor keeps any the
+          # untrusted build gave it.
+          (
+            cd "$app/Contents"
+            for dir in Frameworks PlugIns XPCServices Helpers; do
+              [ -d "$dir" ] || continue
+              find "./$dir" -depth \( \
+                -type d \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' -o -name '*.appex' \) -o \
+                -type f \( -name '*.dylib' -o -path '*/Helpers/*' -perm -100 -not -path '*.app/*' -not -path '*.xpc/*' \) \
+                \) -print0 > "$RUNNER_TEMP/nested"
+              xargs -0 -n 1 codesign --force --timestamp --options runtime --keychain "$kc" --sign "$identity" < "$RUNNER_TEMP/nested"
+            done
+          )
           codesign --force --timestamp --options runtime --keychain "$kc" \
             --entitlements "$ent" --sign "$identity" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           printf '%s' "$API_KEY_P8_B64" | base64 -d > "$key"
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarise.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notarise.zip" --key "$key" --key-id "$API_KEY_ID" \
-            --issuer "$API_ISSUER_ID" --team-id "$TEAM_ID" --wait
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/notarise.zip"
+          # An API key names its team by itself: notarytool refuses --team-id
+          # next to it. It may also end well with a rejected app: only the
+          # status counts.
+          notary() { xcrun notarytool "$@" --key "$key" --key-id "$API_KEY_ID" --issuer "$API_ISSUER_ID"; }
+          answer="$RUNNER_TEMP/notarise.json"
+          code=0
+          notary submit "$RUNNER_TEMP/notarise.zip" --wait --timeout 1h --output-format json > "$answer" || code=$?
+          cat "$answer"; echo
+          field() { jq -r --arg f "$1" '.[$f] // empty' "$answer" 2>/dev/null || true; }
+          status=$(field status)
+          if [ "$code" -ne 0 ] || [ "$status" != Accepted ]; then
+            echo "::error::Apple did not notarise the app (status: ${status:-none}, notarytool exit code: $code). Its log, if any, is below."
+            id=$(field id)
+            [ -z "$id" ] || notary log "$id" || true
+            exit 1
+          fi
           xcrun stapler staple "$app"
           spctl --assess --type execute --verbose "$app"
           ditto -c -k --keepParent "$app" "$out/PiumaMail-macos-universal.zip"
@@ -751,10 +822,19 @@ jobs:
           app="$work/Piuma Mail.app"
           test -x "$app/Contents/MacOS/piuma_mail"
           # Inside out, as macos-sign does (Apple deprecates --deep for
-          # signing): frameworks and dylibs first, then the app alone with
-          # its entitlements, which the frameworks must not get.
-          find "$app/Contents/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 |
-            xargs -0 -n 1 codesign --force --sign -
+          # signing): nested code first, then the app alone with its
+          # entitlements, which the nested code must not get.
+          (
+            cd "$app/Contents"
+            for dir in Frameworks PlugIns XPCServices Helpers; do
+              [ -d "$dir" ] || continue
+              find "./$dir" -depth \( \
+                -type d \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' -o -name '*.appex' \) -o \
+                -type f \( -name '*.dylib' -o -path '*/Helpers/*' -perm -100 -not -path '*.app/*' -not -path '*.xpc/*' \) \
+                \) -print0 > "$RUNNER_TEMP/nested"
+              xargs -0 -n 1 codesign --force --sign - < "$RUNNER_TEMP/nested"
+            done
+          )
           codesign --force --sign - --entitlements "$ent" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           # The sandbox must hold: the app carries Release.entitlements.

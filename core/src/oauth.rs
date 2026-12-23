@@ -4,11 +4,11 @@
 //!
 //! The flow is the one RFC 8252 asks of native apps: Authorization Code
 //! with PKCE (RFC 7636), in the system browser, never in a web view the
-//! app controls. On the desktop the browser comes back to a one-time
-//! listener on `127.0.0.1` at a random port ([`Loopback`]); on Android to
-//! the app's own URL scheme, which the app hands back to
-//! [`Request::code_from_redirect`]. Either way the answer must carry the
-//! `state` this request made, or it is refused.
+//! app controls. On Windows and Linux the browser comes back to a one-time
+//! listener on `127.0.0.1` at a random port ([`Loopback`]); on Android,
+//! iOS and macOS ([`APP_REDIRECT`]) to a URL scheme of the app's, and the
+//! app hands the address to [`Request::code_from_redirect`]. Either way
+//! the answer must carry the `state` this request made, or it is refused.
 //!
 //! The providers are data ([`providers`], from `oauth_providers.json`):
 //! another one is a new entry there, not new code in the flow. Their
@@ -85,9 +85,10 @@ pub struct Provider {
     /// Custom domains whose MX hosts end in one of these are hosted here.
     #[serde(default)]
     pub mx: Vec<String>,
-    /// The redirect on Android: `{app_scheme}` is the app's own scheme,
+    /// The redirect where the browser comes back to the app itself
+    /// ([`APP_REDIRECT`]): `{app_scheme}` is the app's own scheme,
     /// `{reversed_client_id}` the client ID backwards (Google).
-    pub android_redirect: String,
+    pub app_redirect: String,
     /// Whether the provider still takes app passwords, the fallback when
     /// this build has no client for it.
     #[serde(default)]
@@ -111,10 +112,34 @@ pub struct Provider {
     pub contacts_scope: Option<String>,
 }
 
-/// The app's own URL scheme on Android: a reverse domain name the project
-/// controls (RFC 8252 section 7.1). Not the application id itself, whose
-/// `_` a URL scheme can't hold.
+/// The app's own URL scheme on Android, iOS and macOS: a reverse domain
+/// name the project controls (RFC 8252 section 7.1). Not the application
+/// id itself, whose `_` a URL scheme can't hold.
 pub const APP_SCHEME: &str = "mail.piuma.app";
+
+/// Whether the browser comes back to a URL scheme of the app's here, not
+/// to a [`Loopback`] listener: Android's intents, and the system's sign-in
+/// sheet on iOS and macOS (`ASWebAuthenticationSession`). The sandboxed
+/// Mac app then never listens on the network.
+pub const APP_REDIRECT: bool = !PLATFORM_KEYS.is_empty();
+
+/// The suffixes of the build's clients made for this platform, the first
+/// found first. Empty where any client works, through the loopback.
+const PLATFORM_KEYS: &[&str] = if cfg!(target_os = "android") {
+    ANDROID_KEYS
+} else if cfg!(target_os = "ios") {
+    IOS_KEYS
+} else if cfg!(target_os = "macos") {
+    MACOS_KEYS
+} else {
+    LOOPBACK_KEYS
+};
+const ANDROID_KEYS: &[&str] = &[".android"];
+const IOS_KEYS: &[&str] = &[".ios"];
+/// Google has one client type for both Apple systems ("iOS"), and the app
+/// the same bundle id on both: the iOS client signs in on the Mac too.
+const MACOS_KEYS: &[&str] = &[".macos", ".ios"];
+const LOOPBACK_KEYS: &[&str] = &[];
 
 impl Provider {
     pub fn imap(&self) -> Server {
@@ -146,11 +171,11 @@ impl Provider {
                 .any(|d| host.ends_with(&format!(".{d}")))
     }
 
-    /// Whether a client of this build's needs one made for Android there
-    /// (Google: the redirect scheme comes from the client ID, and a
-    /// desktop client's can't come back to the app).
-    fn needs_android_client(&self) -> bool {
-        self.android_redirect.contains("{reversed_client_id}")
+    /// Whether coming back to the app takes a client made for the platform
+    /// (Google: the redirect scheme comes from the client ID, and Google
+    /// lets a desktop client come back only to the loopback).
+    fn needs_platform_client(&self) -> bool {
+        self.app_redirect.contains("{reversed_client_id}")
     }
 
     fn with_tenant(&self, url: &str, client: &Client) -> String {
@@ -173,20 +198,21 @@ impl Provider {
 
     /// Whether a client of the person's own can sign in on this device.
     /// Not on Android when the redirect is built from the client ID
-    /// (Google): the app can only open the scheme it was built with.
+    /// (Google): the app can only open the scheme it was built with. On
+    /// iOS and macOS the sign-in sheet takes any scheme.
     pub fn takes_own_client(&self) -> bool {
-        !(cfg!(target_os = "android") && self.android_redirect.contains("{reversed_client_id}"))
+        !(cfg!(target_os = "android") && self.needs_platform_client())
     }
 
-    /// Where the browser comes back to on Android.
-    pub fn android_redirect(&self, client: &Client) -> String {
+    /// Where the browser comes back to with [`APP_REDIRECT`].
+    pub fn app_redirect(&self, client: &Client) -> String {
         let reversed = client
             .client_id
             .split('.')
             .rev()
             .collect::<Vec<_>>()
             .join(".");
-        self.android_redirect
+        self.app_redirect
             .replace("{app_scheme}", APP_SCHEME)
             .replace("{reversed_client_id}", &reversed)
     }
@@ -254,21 +280,20 @@ impl fmt::Debug for Client {
 /// The clients this build was made with: `PIUMA_OAUTH_CLIENTS` at build
 /// time, entries separated by `;` or new lines:
 /// `microsoft=<id>;google=<id>;google.secret=<secret>;google.android=<id>`
-/// (also `<provider>.tenant`). None is needed to build.
+/// (also `<provider>.ios`, `<provider>.macos` and `<provider>.tenant`).
+/// None is needed to build.
 const BUILD_CLIENTS: Option<&str> = option_env!("PIUMA_OAUTH_CLIENTS");
 
 /// The client this build has for a provider, if any.
 pub fn built_in_client(provider: &str) -> Option<Client> {
-    clients_from(
-        BUILD_CLIENTS.unwrap_or(""),
-        provider,
-        cfg!(target_os = "android"),
-    )
+    clients_from(BUILD_CLIENTS.unwrap_or(""), provider, PLATFORM_KEYS)
 }
 
-fn clients_from(config: &str, provider: &str, android: bool) -> Option<Client> {
-    let android_only =
-        android && self::provider(provider).is_some_and(|p| p.needs_android_client());
+/// `platform`: the suffixes of the clients made for the platform, as
+/// [`PLATFORM_KEYS`].
+fn clients_from(config: &str, provider: &str, platform: &[&str]) -> Option<Client> {
+    let platform_only =
+        !platform.is_empty() && self::provider(provider).is_some_and(|p| p.needs_platform_client());
     let mut values = BTreeMap::new();
     for entry in config.split([';', '\n']) {
         if let Some((key, value)) = entry.split_once('=') {
@@ -279,14 +304,14 @@ fn clients_from(config: &str, provider: &str, android: bool) -> Option<Client> {
         }
     }
     let get = |suffix: &str| values.get(&format!("{provider}{suffix}")).cloned();
-    // Android signs in with a client of its own type where there is one;
-    // such clients have no secret.
+    // A client made for the platform first, where there is one; such
+    // clients have no secret.
     // Where only such a client can come back (Google), a desktop one is
     // no client at all: its redirect isn't the app's.
-    let (client_id, client_secret) = match (android, get(".android")) {
-        (true, Some(id)) => (id, None),
-        _ if android_only => return None,
-        _ => (get("")?, get(".secret")),
+    let (client_id, client_secret) = match platform.iter().find_map(|key| get(key)) {
+        Some(id) => (id, None),
+        None if platform_only => return None,
+        None => (get("")?, get(".secret")),
     };
     Some(Client {
         client_id,
@@ -453,8 +478,8 @@ impl Request {
     }
 }
 
-/// The one-time listener on `127.0.0.1` the browser comes back to on the
-/// desktop (RFC 8252 section 7.3). It answers only the redirect, and
+/// The one-time listener on `127.0.0.1` the browser comes back to on
+/// Windows and Linux (RFC 8252 section 7.3). It answers only the redirect, and
 /// stops after the first one or at the timeout.
 pub struct Loopback {
     listener: TcpListener,
@@ -1022,36 +1047,66 @@ mod tests {
     #[test]
     fn build_clients_are_read_per_provider_and_platform() {
         let config = "microsoft=ms-id; google=g-id.apps.googleusercontent.com\ngoogle.secret=not-secret;google.android=a-id.apps.googleusercontent.com";
-        let ms = clients_from(config, "microsoft", false).unwrap();
+        let ms = clients_from(config, "microsoft", LOOPBACK_KEYS).unwrap();
         assert_eq!(ms.client_id, "ms-id");
         assert_eq!(ms.client_secret, None);
-        let desktop = clients_from(config, "google", false).unwrap();
+        let desktop = clients_from(config, "google", LOOPBACK_KEYS).unwrap();
         assert_eq!(desktop.client_secret.as_deref(), Some("not-secret"));
-        let android = clients_from(config, "google", true).unwrap();
+        let android = clients_from(config, "google", ANDROID_KEYS).unwrap();
         assert_eq!(android.client_id, "a-id.apps.googleusercontent.com");
         assert_eq!(android.client_secret, None);
         assert_eq!(
-            provider("google").unwrap().android_redirect(&android),
+            provider("google").unwrap().app_redirect(&android),
             "com.googleusercontent.apps.a-id:/oauth2redirect"
         );
         assert_eq!(
-            provider("microsoft").unwrap().android_redirect(&ms),
+            provider("microsoft").unwrap().app_redirect(&ms),
             "mail.piuma.app://oauth"
         );
-        assert!(clients_from("", "microsoft", false).is_none());
-        // Google on Android without a client made for it: none, not the
-        // desktop one, whose redirect can't come back to the app.
+        assert!(clients_from("", "microsoft", LOOPBACK_KEYS).is_none());
+        // Google without a client made for the platform: none, not the
+        // desktop one, whose redirect can't come back to the app; nor
+        // another platform's.
         let desktop_only = "google=d-id;google.secret=not-secret;microsoft=ms-id";
-        assert!(clients_from(desktop_only, "google", true).is_none());
-        assert!(clients_from(desktop_only, "google", false).is_some());
-        // Microsoft comes back to the app's own scheme with any client.
-        assert_eq!(
-            clients_from(desktop_only, "microsoft", true)
-                .unwrap()
-                .client_id,
-            "ms-id"
-        );
-        assert!(clients_from("microsoft=", "microsoft", false).is_none());
+        assert!(clients_from(desktop_only, "google", LOOPBACK_KEYS).is_some());
+        for platform in [ANDROID_KEYS, IOS_KEYS, MACOS_KEYS] {
+            assert!(clients_from(desktop_only, "google", platform).is_none());
+            // Microsoft comes back to the app's own scheme with any client.
+            let ms = clients_from(desktop_only, "microsoft", platform).unwrap();
+            assert_eq!(ms.client_id, "ms-id");
+        }
+        assert!(clients_from(config, "google", IOS_KEYS).is_none());
+        assert!(clients_from(config, "google", MACOS_KEYS).is_none());
+        assert!(clients_from("microsoft=", "microsoft", LOOPBACK_KEYS).is_none());
+    }
+
+    #[test]
+    fn apple_clients_are_their_own_and_the_mac_falls_back_to_the_ios_one() {
+        let ios = "google=d-id;google.secret=not-secret;google.ios=i-id.apps.googleusercontent.com;microsoft=ms-id;microsoft.tenant=organizations";
+        for platform in [IOS_KEYS, MACOS_KEYS] {
+            let google = clients_from(ios, "google", platform).unwrap();
+            assert_eq!(google.client_id, "i-id.apps.googleusercontent.com");
+            assert_eq!(google.client_secret, None);
+            assert_eq!(
+                provider("google").unwrap().app_redirect(&google),
+                "com.googleusercontent.apps.i-id:/oauth2redirect"
+            );
+            let ms = clients_from(ios, "microsoft", platform).unwrap();
+            assert_eq!(ms.tenant.as_deref(), Some("organizations"));
+            assert_eq!(
+                provider("microsoft").unwrap().app_redirect(&ms),
+                "mail.piuma.app://oauth"
+            );
+        }
+        // One of its own comes first on the Mac, and never reaches iOS.
+        let both = format!("{ios};google.macos=m-id;microsoft.macos=ms-mac");
+        let id = |p: &str, keys| clients_from(&both, p, keys).unwrap().client_id;
+        assert_eq!(id("google", MACOS_KEYS), "m-id");
+        assert_eq!(id("microsoft", MACOS_KEYS), "ms-mac");
+        assert_eq!(id("google", IOS_KEYS), "i-id.apps.googleusercontent.com");
+        assert_eq!(id("microsoft", IOS_KEYS), "ms-id");
+        assert_eq!(id("google", LOOPBACK_KEYS), "d-id");
+        assert!(clients_from("google.macos=m-id", "google", IOS_KEYS).is_none());
     }
 
     #[test]

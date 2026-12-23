@@ -153,7 +153,8 @@ class LockSecret {
 }
 
 /// A clock that counts from the device's boot, through sleep, and that
-/// nobody can set: Android's `elapsedRealtime`, Linux's `CLOCK_BOOTTIME`.
+/// nobody can set: Android's `elapsedRealtime`, Linux's `CLOCK_BOOTTIME`,
+/// Apple's `CLOCK_MONOTONIC_RAW`.
 @immutable
 class BootTime {
   const BootTime(this.id, this.since);
