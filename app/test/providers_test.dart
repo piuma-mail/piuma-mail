@@ -100,7 +100,7 @@ void main() {
   testWidgets('the address step offers four providers', (tester) async {
     await _pump(tester);
     expect(find.text('Or start from'), findsOneWidget);
-    for (final p in ['Gmail', 'iCloud', 'Fastmail', 'PEC']) {
+    for (final p in ['Gmail', 'Outlook', 'iCloud', 'Fastmail']) {
       expect(_tile(p), findsOneWidget);
     }
   });
@@ -183,45 +183,20 @@ void main() {
     expect(source.host, isNull);
   });
 
-  testWidgets('PEC asks for the provider first, and Back returns to it', (
-    tester,
-  ) async {
-    final source = _Recording();
-    await _pump(tester, source: source);
-    await _start(tester, 'PEC');
-    expect(find.text('Who runs your PEC?'), findsOneWidget);
-    expect(find.text('Connect'), findsNothing);
-    for (final p in ['Aruba', 'Legalmail', 'Poste', 'Register']) {
-      expect(_tile(p), findsOneWidget);
-    }
-    await _start(tester, 'Legalmail');
-    expect(find.text('Sign in to Legalmail'), findsOneWidget);
-    expect(find.text('Open App passwords'), findsNothing);
-    await tester.tap(find.text('Back'));
-    await tester.pumpAndSettle();
-    expect(find.text('Who runs your PEC?'), findsOneWidget);
-
-    await _start(tester, 'Aruba');
-    await tester.enterText(_field('Email address'), 'studio@pec.it');
-    await tester.enterText(_field('Password'), 'carta 120');
-    await tester.pump();
-    await tester.tap(find.text('Connect'));
-    await tester.pumpAndSettle();
-    expect(source.host, 'imaps.pec.aruba.it');
-    expect(source.smtp?.host, 'smtps.pec.aruba.it');
-    // A mailbox password is kept as typed.
-    expect(source.password, 'carta 120');
-    expect(source.name, 'PEC');
-  });
-
-  testWidgets('phone: providers under Continue, PEC two by two', (
-    tester,
-  ) async {
+  testWidgets('phone: providers two by two under Continue', (tester) async {
     await _pump(tester, phone: true);
     expect(find.text('Or start from'), findsOneWidget);
-    await _start(tester, 'PEC');
+    // Gmail and Outlook side by side, iCloud and Fastmail below them.
+    Offset at(String p) => tester.getTopLeft(
+      find.ancestor(of: _tile(p), matching: find.byType(AnimatedContainer)),
+    );
+    expect(at('Outlook').dy, at('Gmail').dy);
+    expect(at('Fastmail').dy, at('iCloud').dy);
+    expect(at('iCloud').dy, greaterThan(at('Gmail').dy));
+    expect(at('iCloud').dx, at('Gmail').dx);
+    await _start(tester, 'iCloud');
     expect(find.text('2 of 3'), findsOneWidget);
-    expect(find.text('Who runs your PEC?'), findsOneWidget);
+    expect(find.text('iCloud needs an app password'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('What’s your email?'), findsOneWidget);
@@ -277,15 +252,6 @@ void main() {
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('goldens/phone_add_gmail_light.png'),
-    );
-  }, tags: ['golden']);
-
-  testWidgets('phone_add_pec golden', (tester) async {
-    await _pump(tester, phone: true);
-    await _start(tester, 'PEC');
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/phone_add_pec_light.png'),
     );
   }, tags: ['golden']);
 }

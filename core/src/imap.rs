@@ -27,7 +27,6 @@ use crate::groups;
 use crate::model::{AccountId, Flags, Folder, ListInfo, MessageSummary, ReplyInfo};
 use crate::newsletter;
 use crate::notify::{self, Arrival};
-use crate::pec;
 use crate::store::{Attachment, Body, InlineImage, MailboxState, Store, StoreError};
 
 pub use crate::model::Security;
@@ -3172,10 +3171,7 @@ fn summary_fields(raw: Vec<u8>) -> SummaryFields {
                 m.subject().unwrap_or_default().to_owned(),
                 preview_of(m),
                 reply_info(m, &from_email),
-                ListInfo {
-                    receipt: pec::receipt(m),
-                    ..newsletter::list_info(m)
-                },
+                newsletter::list_info(m),
             )
         }
         None => Default::default(),
@@ -3475,12 +3471,11 @@ async fn fetch_heads(
 ) -> Result<(Vec<Fetch>, HashMap<u32, String>)> {
     let query = |bytes: usize| {
         format!(
-            "(UID FLAGS INTERNALDATE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING {} {} {} {} {} {})] BODY.PEEK[TEXT]<0.{bytes}>)",
+            "(UID FLAGS INTERNALDATE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING {} {} {} {} {})] BODY.PEEK[TEXT]<0.{bytes}>)",
             crate::envelope::HEADER_FIELDS,
             notify::HEADER_FIELDS,
             crate::automation::HEADER_FIELDS,
             newsletter::HEADER_FIELDS,
-            pec::HEADER_FIELDS,
             groups::HEADER_FIELDS
         )
     };
@@ -3780,7 +3775,6 @@ pub(crate) fn parse_body_whole(raw: &[u8]) -> Body {
         inline,
         auth: crate::sender_auth::trail(&m, raw),
         asks: crate::mdn::asks(&m),
-        receipt_signed: pec::signed(&m, raw),
     }
 }
 

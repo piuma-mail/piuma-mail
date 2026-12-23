@@ -13,7 +13,6 @@ use crate::model::{
     MessageSummary, ReplyInfo, Section, Security, Server,
 };
 use crate::outbox::{Outgoing, Waiting};
-use crate::pec;
 use crate::pending::{
     Change, Pending, Refusal, GIVE_UP_AFTER, HIDING, MAX_ATTEMPTS, REFUSED_ATTEMPTS,
 };
@@ -1640,6 +1639,12 @@ const MIGRATIONS: &[&str] = &[
     INSERT OR IGNORE INTO maintenance (job)
     SELECT 'correspondents' WHERE EXISTS (SELECT 1 FROM message);
 "#,
+    r#"
+    -- Certified mail (PEC) is ordinary mail: its receipts have no list or
+    -- table of their own. The ones kept out of the inbox go back to it in
+    -- `Store::migrate`, before this runs.
+    DROP TABLE IF EXISTS pec_receipt;
+"#,
 ];
 
 /// `message.hidden` of a message a server search brought from outside
@@ -1695,6 +1700,10 @@ const OUTBOX_STATES: usize = 62;
 /// Number of the migration that keeps compose's options with outbox
 /// mail; its outbox columns are added before it runs (see `migrate`).
 const COMPOSE_OPTIONS: usize = OUTBOX_STATES + 3;
+
+/// Number of the migration that let go of certified-mail (PEC) receipts;
+/// the ones kept out of the inbox are filed in it first (see `migrate`).
+const RECEIPTS_TO_INBOX: usize = 71;
 
 /// Number of the migration after which stored previews are cleaned again.
 const CLEAN_PREVIEWS: usize = 38;
@@ -2215,9 +2224,6 @@ pub struct Body {
     pub auth: crate::sender_auth::Trail,
     /// What it asks of its reader: a read receipt, its priority.
     pub asks: crate::mdn::Asks,
-    /// It is a PEC receipt signed by its provider (see
-    /// [`crate::pec::signed`]).
-    pub receipt_signed: bool,
 }
 
 /// A picture that travels inside a message, shown by its HTML as
@@ -2634,6 +2640,16 @@ impl Store {
                     ],
                 )?;
             }
+            if i + 1 == RECEIPTS_TO_INBOX {
+                // Found by index, and only certified mailboxes have any.
+                tx.execute(
+                    &format!(
+                        "UPDATE message SET folder = {} WHERE folder = 'receipts'",
+                        inbox_zone("from_email", "newsletter = 1")
+                    ),
+                    [],
+                )?;
+            }
             tx.execute_batch(sql)?;
             tx.pragma_update(None, "user_version", (i + 1) as i64)?;
             tx.commit()?;
@@ -2649,11 +2665,10 @@ impl Store {
         if !bulk {
             tx.execute_batch("ALTER TABLE message ADD COLUMN bulk INTEGER NOT NULL DEFAULT 0")?;
         }
-        // What a kept body proves, and whether a PEC receipt is signed.
+        // What a kept body proves.
         for (table, column) in [
             ("sender_check", "dmarc_pass"),
             ("sender_check", "list_signed"),
-            ("pec_receipt", "verified"),
         ] {
             let has: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
@@ -3289,21 +3304,11 @@ impl Store {
     /// Inserts or updates messages in a single transaction.
     pub fn upsert_messages(&mut self, messages: &[MessageSummary]) -> Result<()> {
         let mut own: HashMap<AccountId, Vec<String>> = HashMap::new();
-        // Receipts count only on certified mailboxes: anywhere else anyone
-        // could write their headers.
-        let mut certified: HashMap<AccountId, bool> = HashMap::new();
         for m in messages {
             if bare_reply(m).is_some() && !own.contains_key(&m.account) {
                 own.insert(m.account, self.own_addresses(m.account)?);
             }
-            if m.list.receipt.is_some() && !certified.contains_key(&m.account) {
-                let pec = self.account(m.account)?.is_some_and(|a| pec::certified(&a));
-                certified.insert(m.account, pec);
-            }
         }
-        let receipt_of = |m: &MessageSummary| -> bool {
-            m.list.receipt.is_some() && certified.get(&m.account).copied().unwrap_or(false)
-        };
         let tx = self.conn.transaction()?;
         {
             let mut stmt = tx.prepare(&format!(
@@ -3313,10 +3318,9 @@ impl Store {
                                       folder, recipients, bulk, envelope)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                          ?17, 1,
-                         CASE WHEN ?2 = 'INBOX' AND ?18 THEN 'receipts'
-                              WHEN ?2 = 'INBOX' THEN {} ELSE COALESCE(
+                         CASE WHEN ?2 = 'INBOX' THEN {} ELSE COALESCE(
                              (SELECT role FROM folder_role WHERE account = ?1 AND mailbox = ?2),
-                             '') END, ?19, ?20, ?21)
+                             '') END, ?18, ?19, ?20)
                  ON CONFLICT (account, mailbox, uid) DO UPDATE SET
                     from_name = excluded.from_name, from_email = excluded.from_email,
                     subject = excluded.subject, preview = excluded.preview,
@@ -3330,16 +3334,6 @@ impl Store {
                     envelope = COALESCE(excluded.envelope, envelope)",
                 inbox_zone("?5", "?15")
             ))?;
-            // An update keeps `verified`: the proof was found in the body,
-            // and a resync or a flag changing doesn't take it away.
-            let mut receipt = tx.prepare(
-                "INSERT INTO pec_receipt
-                    (account, mailbox, uid, kind, refers, recipients, reason)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (account, mailbox, uid) DO UPDATE SET
-                    kind = excluded.kind, refers = excluded.refers,
-                    recipients = excluded.recipients, reason = excluded.reason",
-            )?;
             let mut known = tx.prepare(
                 "SELECT thread FROM message WHERE account = ?1 AND message_id = ?2 LIMIT 1",
             )?;
@@ -3440,7 +3434,6 @@ impl Store {
                     m.list.newsletter,
                     m.list.unsubscribe,
                     m.list.one_click,
-                    receipt_of(m),
                     m.reply.recipients,
                     m.list.bulk,
                     m.reply
@@ -3456,17 +3449,6 @@ impl Store {
                 }
                 if let Some(address) = list_mailto(&m.list.unsubscribe) {
                     mailto.execute([address])?;
-                }
-                if let Some(r) = m.list.receipt.as_ref().filter(|_| receipt_of(m)) {
-                    receipt.execute(params![
-                        m.account.0,
-                        m.mailbox,
-                        m.uid,
-                        r.kind.tag(),
-                        r.refers,
-                        serde_json::to_string(&r.recipients).unwrap_or_default(),
-                        r.reason
-                    ])?;
                 }
             }
         }
@@ -5568,14 +5550,6 @@ impl Store {
                 asks.high_priority,
             ],
         )?;
-        // A receipt is proof only once its provider's signature checks;
-        // checked when first read, so a certificate that expires later
-        // doesn't take the proof away (see smime.rs).
-        tx.execute(
-            "UPDATE pec_receipt SET verified = MAX(verified, ?4)
-             WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
-            params![account.0, mailbox, uid, body.receipt_signed],
-        )?;
         tx.execute(
             "DELETE FROM inline_image WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
             params![account.0, mailbox, uid],
@@ -7501,49 +7475,11 @@ impl Store {
                         unsubscribe: r.get(1)?,
                         one_click: r.get(2)?,
                         bulk: r.get(3)?,
-                        receipt: None,
                     })
                 },
             )
             .optional()?
             .unwrap_or_default())
-    }
-
-    /// The messages sent from PEC mailboxes, with what their receipts say,
-    /// newest first; of one account, or of all.
-    pub fn pec_sent(&self, account: Option<AccountId>) -> Result<Vec<pec::Sent>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT r.account, r.mailbox, r.uid, r.kind, r.refers, r.recipients, r.reason,
-                    m.subject, m.received_at, r.verified
-             FROM pec_receipt r
-             JOIN message m ON m.account = r.account AND m.mailbox = r.mailbox AND m.uid = r.uid
-             WHERE m.hidden = 0 AND (?1 IS NULL OR r.account = ?1)",
-        )?;
-        let rows = stmt.query_map(params![account.map(|a| a.0)], |r| {
-            Ok((
-                pec::Stored {
-                    account: AccountId(r.get(0)?),
-                    mailbox: r.get(1)?,
-                    uid: r.get(2)?,
-                    kind: pec::Kind::Accepted,
-                    refers: r.get(4)?,
-                    recipients: list(&r.get::<_, String>(5)?),
-                    reason: r.get(6)?,
-                    subject: r.get(7)?,
-                    received_at: r.get(8)?,
-                    verified: r.get(9)?,
-                },
-                r.get::<_, String>(3)?,
-            ))
-        })?;
-        let mut receipts = Vec::new();
-        for row in rows {
-            let (stored, kind) = row?;
-            if let Some(kind) = pec::Kind::from_tag(&kind) {
-                receipts.push(pec::Stored { kind, ..stored });
-            }
-        }
-        Ok(pec::gather(receipts))
     }
 
     /// To, Cc, Reply-To and the rest of [`ReplyInfo::envelope`]; None for
@@ -13209,98 +13145,62 @@ From: <help@bank.example>\r\n\r\nHi";
     }
 
     #[test]
-    fn pec_receipts_leave_the_inbox_for_the_vault() {
+    fn receipts_kept_apart_go_back_to_the_inbox() {
+        assert!(MIGRATIONS[RECEIPTS_TO_INBOX - 1].contains("DROP TABLE IF EXISTS pec_receipt"));
         let mut store = Store::open_in_memory().unwrap();
-        let a = store.add_account(&pec_account()).unwrap();
-        let receipt = |uid, at, kind, to: &str| MessageSummary {
-            from_email: "posta-certificata@pec.aruba.it".into(),
+        let a = store
+            .add_account(&imap_account("PEC", "matteo@pec.example", "#E0782F"))
+            .unwrap();
+        let receipt = |uid, from: &str| MessageSummary {
+            from_email: from.into(),
             subject: "CONSEGNA: Lease renewal".into(),
-            list: ListInfo {
-                receipt: Some(pec::Receipt {
-                    kind,
-                    refers: "<lease@pec.it>".into(),
-                    recipients: vec![to.into()],
-                    reason: String::new(),
-                }),
-                ..ListInfo::default()
-            },
-            ..msg(a, uid, at, true)
+            ..msg(a, uid, 100 + i64::from(uid), false)
         };
         store
             .upsert_messages(&[
                 msg(a, 1, 100, false),
-                receipt(2, 200, pec::Kind::Accepted, "x@pec.it"),
-                receipt(3, 210, pec::Kind::Delivered, "x@pec.it"),
+                receipt(2, "posta-certificata@pec.example"),
+                receipt(3, "moved@pec.example"),
             ])
             .unwrap();
-        assert_eq!(store.count(Folder::Inbox).unwrap(), 1);
-        let sent = store.pec_sent(None).unwrap();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].subject, "Lease renewal");
-        assert_eq!(sent[0].stage, pec::Stage::Delivered);
-        assert_eq!(sent[0].proofs, [("INBOX".to_owned(), 3)]);
-        // Headers alone: the stage is not proof yet.
-        assert!(!sent[0].verified);
-        // Once the delivery's body is kept with its provider's signature
-        // checked, it is.
-        let signed = Body {
-            text: "consegnato".into(),
-            receipt_signed: true,
-            ..Body::default()
-        };
-        store.set_full_body(a, "INBOX", 3, &signed).unwrap();
-        assert!(store.pec_sent(None).unwrap()[0].verified);
-        // Listed again (a resync, marked read): still the proof it was.
+        // As the version before left them, receipts table included (without
+        // the clean-up that came with it, which fetched them again).
+        let made = MIGRATIONS
+            .iter()
+            .find(|sql| sql.contains("CREATE TABLE pec_receipt"))
+            .and_then(|sql| sql.split("DELETE FROM message").next())
+            .unwrap();
+        store.conn.execute_batch(made).unwrap();
         store
-            .upsert_messages(&[receipt(3, 210, pec::Kind::Delivered, "x@pec.it")])
+            .conn
+            .execute_batch(&format!(
+                "ALTER TABLE pec_receipt ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;
+                 INSERT INTO pec_receipt
+                     SELECT account, mailbox, uid, 'delivered', '<lease@pec.example>', '[]', '', 1
+                     FROM message WHERE uid > 1;
+                 UPDATE message SET folder = 'receipts' WHERE uid > 1;
+                 INSERT INTO sender_zone (email, zone) VALUES ('moved@pec.example', 'newsletters');
+                 PRAGMA user_version = {};",
+                RECEIPTS_TO_INBOX - 1
+            ))
             .unwrap();
-        assert!(store.pec_sent(None).unwrap()[0].verified);
-        // Read again after its certificate expired: still the proof it was.
-        let later = Body {
-            receipt_signed: false,
-            ..signed
-        };
-        store.set_full_body(a, "INBOX", 3, &later).unwrap();
-        assert!(store.pec_sent(None).unwrap()[0].verified);
-        // A receipt deleted on the server goes from the card too.
-        store.remove_messages(a, "INBOX", &[3]).unwrap();
-        assert_eq!(
-            store.pec_sent(Some(a)).unwrap()[0].stage,
-            pec::Stage::Accepted
-        );
-    }
-
-    fn pec_account() -> Account {
-        let mut a = imap_account("PEC", "matteo@pec.it", "#E0782F");
-        if let AccountKind::Imap { imap, .. } = &mut a.kind {
-            imap.host = "imaps.pec.aruba.it".into();
-        }
-        a
-    }
-
-    #[test]
-    fn receipt_headers_on_an_ordinary_mailbox_stay_in_the_inbox() {
-        let mut store = Store::open_in_memory().unwrap();
-        let a = store
-            .add_account(&imap_account("Work", "matteo@example.org", "#E0782F"))
-            .unwrap();
-        let forged = MessageSummary {
-            from_email: "posta-certificata@pec.aruba.it".into(),
-            subject: "CONSEGNA: Contract".into(),
-            list: ListInfo {
-                receipt: Some(pec::Receipt {
-                    kind: pec::Kind::Delivered,
-                    refers: "<contract@example.org>".into(),
-                    recipients: vec!["x@pec.it".into()],
-                    reason: String::new(),
-                }),
-                ..ListInfo::default()
-            },
-            ..msg(a, 1, 100, false)
-        };
-        store.upsert_messages(&[forged]).unwrap();
         assert_eq!(store.count(Folder::Inbox).unwrap(), 1);
-        assert!(store.pec_sent(None).unwrap().is_empty());
+        for _ in 0..2 {
+            store.migrate().unwrap();
+            assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+            assert_eq!(store.count(Folder::Inbox).unwrap(), 2);
+            // Where the person had moved the sender still counts.
+            assert_eq!(store.count(Folder::Newsletters).unwrap(), 1);
+            let tables: i64 = store
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'pec_receipt%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(tables, 0);
+        }
     }
 
     #[test]
@@ -13367,7 +13267,6 @@ From: <help@bank.example>\r\n\r\nHi";
                 unsubscribe: "https://forma.example/u".into(),
                 one_click: true,
                 bulk: false,
-                receipt: None,
             },
             ..msg(a, uid, at, seen)
         };
@@ -13508,7 +13407,6 @@ From: <help@bank.example>\r\n\r\nHi";
                 unsubscribe: "https://forma.example/u".into(),
                 one_click: true,
                 bulk: false,
-                receipt: None,
             },
             ..msg(a, 2, now - 200, false)
         };
@@ -16480,7 +16378,6 @@ From: <help@bank.example>\r\n\r\nHi";
             inline: Vec::new(),
             auth: Default::default(),
             asks: Default::default(),
-            receipt_signed: false,
         };
         store.set_full_body(a, "INBOX", 1, &body).unwrap();
         assert_eq!(store.full_body(a, "INBOX", 1).unwrap(), Some(body.clone()));
@@ -16833,7 +16730,6 @@ From: <help@bank.example>\r\n\r\nHi";
                 unsubscribe: "https://forma.example/u".into(),
                 one_click: true,
                 bulk: false,
-                receipt: None,
             },
             ..msg(a, uid, at, seen)
         };

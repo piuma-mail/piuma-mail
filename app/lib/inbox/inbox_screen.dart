@@ -200,9 +200,8 @@ class _InboxScreenState extends State<InboxScreen> {
 
   /// The Vault category open over Now, on the phone.
   VaultCategory? _vaultPage;
-  List<PecMessage> _certified = const [];
 
-  bool get _hasVault => _vaultCards.isNotEmpty || _certified.isNotEmpty;
+  bool get _hasVault => _vaultCards.isNotEmpty;
 
   /// Every file received, for the Attachments count and phone tile.
   List<AttachedFile> _files = const [];
@@ -2286,9 +2285,6 @@ class _InboxScreenState extends State<InboxScreen> {
         ],
     };
     final vault = on.vault ? await widget.source.vaultCards() : <VaultCard>[];
-    final certified = on.vault
-        ? await widget.source.pecMessages()
-        : <PecMessage>[];
     final files = on.attachments
         ? await widget.source.attachedFiles()
         : <AttachedFile>[];
@@ -2328,7 +2324,6 @@ class _InboxScreenState extends State<InboxScreen> {
         _waiting = waiting;
         _letters = (letters.length, unreadLetters, minutes);
         _vaultCards = vault;
-        _certified = certified;
         _ownFolders = own;
         // A zone turned off while open shows the inbox again.
         if ((_folder == MailFolder.newsletters && !on.newsletters) ||
@@ -3043,11 +3038,7 @@ class _InboxScreenState extends State<InboxScreen> {
                 ),
                 newsletters: _letters.$1 > 0 ? _letters.$2 : null,
                 vault: _hasVault
-                    ? VaultView(
-                        _vaultCards,
-                        widget.now(),
-                        certified: _certified,
-                      ).waiting
+                    ? VaultView(_vaultCards, widget.now()).waiting
                     : null,
                 attachments: _files.isNotEmpty
                     ? newFiles(_files, widget.now())
@@ -3445,7 +3436,7 @@ class _InboxScreenState extends State<InboxScreen> {
     final l = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
     final now = widget.now();
-    final view = VaultView(_vaultCards, now, certified: _certified);
+    final view = VaultView(_vaultCards, now);
     return VaultTile(
       status: vaultStatus(l, view, now, locale),
       urgent: view.needs.isNotEmpty,
@@ -3769,9 +3760,7 @@ class _InboxScreenState extends State<InboxScreen> {
   Widget _tallSections() => TabletSections(
     folder: _mailbox == null ? _folder : null,
     newsletters: _letters.$1 > 0 ? _letters.$2 : 0,
-    vault: _hasVault
-        ? VaultView(_vaultCards, widget.now(), certified: _certified).waiting
-        : 0,
+    vault: _hasVault ? VaultView(_vaultCards, widget.now()).waiting : 0,
     snoozed: _snoozed,
     onFolder: _showFolder,
   );

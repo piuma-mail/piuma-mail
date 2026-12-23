@@ -326,8 +326,6 @@ pub fn notices(arrivals: &[Arrival], settings: &Settings, now: i64) -> Vec<Notic
         .filter(|a| !a.summary.flags.seen)
         .filter(|a| now - a.summary.received_at <= RECENT_SECS)
         .filter(|a| settings.mode == Mode::All || !a.automated)
-        // Certified-mail receipts go straight to the Vault.
-        .filter(|a| a.summary.list.receipt.is_none())
         .collect();
     picked.sort_by_key(|a| std::cmp::Reverse((a.summary.received_at, a.summary.uid)));
     let mut out: Vec<Notice> = Vec::new();
@@ -560,19 +558,6 @@ mod tests {
             },
             automated,
         }
-    }
-
-    #[test]
-    fn certified_mail_receipts_give_no_notice() {
-        let now = 1_000_000;
-        let mut receipt = arrival(1, "posta-certificata@pec.it", now - 60, false);
-        receipt.summary.list.receipt = Some(crate::pec::Receipt {
-            kind: crate::pec::Kind::Delivered,
-            refers: "<a@pec.it>".into(),
-            recipients: Vec::new(),
-            reason: String::new(),
-        });
-        assert!(notices(&[receipt], &Settings::default(), now).is_empty());
     }
 
     #[test]

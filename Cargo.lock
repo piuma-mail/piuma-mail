@@ -3123,7 +3123,6 @@ version = "0.0.1"
 dependencies = [
  "argon2",
  "async-imap",
- "aws-lc-rs",
  "base64",
  "bip39",
  "chacha20poly1305",

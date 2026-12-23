@@ -152,7 +152,6 @@ This describes implementations in this repository, not a tested-provider list. M
 | Mail connections | IMAP/SMTP, JMAP, account discovery and manual setup | Validate real-provider behavior; do not assume every provider or authentication method works |
 | Everyday mail | Unified inbox, reading, composing, drafts, attachments, search, archive and Undo | Core flows remain in development; test with a disposable mailbox before relying on them |
 | Organization | Newsletters, Vault, labels, snooze and attachment views | Coverage varies by feature and provider |
-| Certified mail (PEC) | Provider presets and receipt handling | Implementation exists; no claim of comprehensive provider validation |
 | Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows, Android, Linux (AppImage) and macOS (not yet signed with a Developer ID); iOS is build-from-source, and iPhone/iPad readiness is not claimed |
 | Updates | The Windows app updates itself from GitHub prereleases | Android updates come from a new APK (by hand or through Obtainium) |
 | Microsoft 365 / Proton | Dedicated Graph and Bridge flows deferred | Not advertised as available integrations |
