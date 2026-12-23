@@ -3119,3 +3119,33 @@ async fn probe_fast_clock_no_server_time() {
     }
     assert!(p[2..].iter().all(|x| !x));
 }
+
+/// Round-3 blocking regression: a JMAP device whose local clock is behind
+/// server time by >= 60 minutes (e.g. +3660s or +86400s server offset)
+/// stamps `last_seen` using `server_now()` in `put()` so `stale_seen` does
+/// not trigger a rewrite on every subsequent round.
+#[tokio::test]
+async fn slow_clock_with_server_time_does_not_rewrite_forever() {
+    for server_offset in [3660_i64, 86400_i64] {
+        let a = dev("SlowMac");
+        a.add(HOME);
+        let (t, _) = space(&[&a]).await;
+        let mut t = Clocked(t, server_offset);
+        let mut pushes = vec![];
+        for _ in 0..6 {
+            tick().await;
+            let Round::Done(r) =
+                space_sync::round(&mut t, &a.store, a.secrets(), &a.me, Some(HOME))
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected Round::Done");
+            };
+            pushes.push(r.pushed);
+        }
+        assert!(
+            pushes[1..].iter().all(|x| !x),
+            "slow clock (server_offset=+{server_offset}s) rewrites every round: {pushes:?}"
+        );
+    }
+}

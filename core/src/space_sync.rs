@@ -671,7 +671,11 @@ async fn put(
     older: &[String],
 ) -> Result<SealedSpace> {
     let members = trust.state().members;
-    space.link(&device(me));
+    let dev = device(me);
+    space.link(&dev);
+    if let Some(now) = t.server_now() {
+        space.content.touch(&dev, now);
+    }
     space
         .content
         .devices
@@ -739,9 +743,7 @@ pub enum Round {
     IdentityLost,
 }
 
-/// How often a device that changes nothing still marks itself as seen,
-/// for "active 2 hours ago".
-/// How often a quiet device marks itself seen, in seconds.
+/// How often a quiet device marks itself seen, in seconds (for "active 2 hours ago").
 pub const TOUCH_EVERY: i64 = 60 * 60;
 
 /// Secrets in `doc` only as digests take the value `remote` has for the
@@ -845,8 +847,29 @@ async fn settle(
             for (gid, row) in rows.iter_mut() {
                 if row.s.t == limit {
                     if let Some(r) = remote_rows.get(gid) {
-                        if r.s.t == limit && (row.del != r.del || row.v != r.v) && row.s.c <= r.s.c
-                        {
+                        let content_differs = if table == SECRETS {
+                            row.del != r.del || {
+                                let local_d = row
+                                    .v
+                                    .get("digest")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::to_owned)
+                                    .or_else(|| {
+                                        row.v
+                                            .get("value")
+                                            .and_then(|v| v.as_str())
+                                            .map(|val| digest(gid, val))
+                                    });
+                                let remote_d =
+                                    r.v.get("value")
+                                        .and_then(|v| v.as_str())
+                                        .map(|val| digest(gid, val));
+                                local_d != remote_d
+                            }
+                        } else {
+                            row.del != r.del || row.v != r.v
+                        };
+                        if r.s.t == limit && content_differs && row.s.c <= r.s.c {
                             row.s.c = r.s.c.saturating_add(1);
                         }
                     }
@@ -1203,12 +1226,17 @@ pub async fn create(
         s.space_forget()?;
         s.space_local()?
     };
+    let now_s = t.server_now().unwrap_or_else(space::now);
+    let now_ms = t
+        .server_now()
+        .map(|s| s.saturating_mul(1000))
+        .unwrap_or_else(space_merge::now_ms);
     lock(store).space_scan(
         &mut local,
         &secrets,
         &digest,
         &me.device.id,
-        space_merge::now_ms(),
+        now_ms,
         None,
         None,
     )?;
@@ -1217,7 +1245,7 @@ pub async fn create(
         &me.secret,
         space::Content {
             generation: 1,
-            updated_at: space::now(),
+            updated_at: now_s,
             updated_by: me.device.id.clone(),
             tables: writable(&local.doc),
             ..Default::default()
@@ -1228,7 +1256,7 @@ pub async fn create(
     let sealed = put(t, &mut space, me, &trust, &older).await?;
     local.started = true;
     local.unpushed = false;
-    local.last_merge = space_merge::now_ms();
+    local.last_merge = now_ms;
     local.trust = trust;
     local.last_copy = b64(&sealed.to_bytes());
     save(store, &local, me)?;
