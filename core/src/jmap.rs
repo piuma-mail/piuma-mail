@@ -1607,7 +1607,7 @@ impl Client {
         let Some(folder) = self.space_folder() else {
             return Ok(Vec::new());
         };
-        let ids = self.query_ids(&folder).await?;
+        let ids = self.query_ids(&folder).await?.ids;
         let mut found: HashMap<String, crate::space::Note> = HashMap::new();
         let header_prop = format!("header:{}:asText", crate::space::HEADER);
         let mut total: u64 = 0;
@@ -1672,11 +1672,11 @@ impl Client {
         let Some(folder) = self.space_folder() else {
             return Ok(None);
         };
-        let ids = self.query_ids(&folder).await?;
-        if ids.is_empty() {
+        let listing = self.query_ids(&folder).await?;
+        if !listing.complete || listing.ids.is_empty() {
             return Ok(None);
         }
-        Ok(Some(ids.join(",")))
+        Ok(Some(listing.ids.join(",")))
     }
 
     /// Adds a note to the sync space's hidden folder, made when missing.
