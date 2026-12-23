@@ -121,7 +121,7 @@ class FilterPill extends StatelessWidget {
                     label,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: FontWeight.w500,
                       color: selected ? c.surface : c.fg,
                     ),
@@ -184,7 +184,7 @@ class _SmallButton extends StatelessWidget {
                 label,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   fontWeight: FontWeight.w500,
                   color: c.fg,
                 ),
@@ -236,7 +236,7 @@ class _CardButton extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: FontWeight.w500,
                       color: c.fg,
                     ),

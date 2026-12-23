@@ -156,7 +156,7 @@ class _RowButton extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
                 color: c.surface,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(PiumaRadius.group),
                 border: Border.all(color: c.line),
               ),
               child: Row(
@@ -211,7 +211,7 @@ class _Rows extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: c.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
         border: Border.all(color: c.line),
       ),
       child: Column(

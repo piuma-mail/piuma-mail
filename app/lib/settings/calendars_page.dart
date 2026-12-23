@@ -10,6 +10,7 @@ import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/switch.dart';
 import '../widgets/text_field.dart';
+import 'saving.dart';
 import 'settings_screen.dart' show SettingsHeader;
 import '../widgets/bidi.dart';
 
@@ -54,6 +55,7 @@ class _CalendarsPageState extends State<CalendarsPage> {
       if (!mounted) return;
       setState(() {
         _sources = sources;
+        _checked.clear();
         _suggestions = [
           ..._suggestions.where((s) => _linked.contains(s.accountId)),
           ...suggestions.where(
@@ -77,20 +79,33 @@ class _CalendarsPageState extends State<CalendarsPage> {
     await _load();
   }
 
-  Future<void> _availability(MailCalendar c, bool on) async {
-    setState(() {
-      _sources = [
-        for (final s in _sources ?? const <CalendarSource>[])
-          s.copyWith(
-            calendars: [
-              for (final x in s.calendars)
-                x.id == c.id ? x.copyWith(availability: on) : x,
-            ],
-          ),
-      ];
-    });
-    await widget.source.setCalendarAvailability(c.id, on);
+  /// Each calendar's switch on its own, for changes that cross on the way.
+  final _checked = <int, SavedSetting<bool>>{};
+
+  Future<void> _availability(MailCalendar c, bool on) {
+    final setting = _checked[c.id] ??= SavedSetting(c.availability);
+    return setting.change(
+      context,
+      on,
+      setState: (change) {
+        change();
+        _showAvailability(c, setting.value);
+      },
+      save: (on) => widget.source.setCalendarAvailability(c.id, on),
+    );
   }
+
+  void _showAvailability(MailCalendar c, bool on) => setState(() {
+    _sources = [
+      for (final s in _sources ?? const <CalendarSource>[])
+        s.copyWith(
+          calendars: [
+            for (final x in s.calendars)
+              x.id == c.id ? x.copyWith(availability: on) : x,
+          ],
+        ),
+    ];
+  });
 
   Future<void> _link(CalendarSuggestion s) async {
     try {
@@ -104,12 +119,22 @@ class _CalendarsPageState extends State<CalendarsPage> {
 
   Future<void> _conflicts(bool on) async {
     setState(() => _prefs = _prefs.copyWith(checkConflicts: on));
-    await widget.source.setCheckConflicts(on);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setCheckConflicts(on),
+    );
+    if (saved || !mounted || _prefs.checkConflicts != on) return;
+    setState(() => _prefs = _prefs.copyWith(checkConflicts: !on));
   }
 
   Future<void> _findDates(bool on) async {
     setState(() => _prefs = _prefs.copyWith(findDates: on));
-    await widget.source.setFindDates(on);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setFindDates(on),
+    );
+    if (saved || !mounted || _prefs.findDates != on) return;
+    setState(() => _prefs = _prefs.copyWith(findDates: !on));
   }
 
   Future<void> _pickDefault(Rect? anchor) async {
@@ -150,8 +175,21 @@ class _CalendarsPageState extends State<CalendarsPage> {
             builder: menu,
           );
     if (picked == null || !mounted) return;
+    final before = _prefs;
     setState(() => _prefs = _prefs.copyWith(defaultCalendar: picked.id));
-    await widget.source.setDefaultCalendar(picked.id);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setDefaultCalendar(picked.id),
+    );
+    if (saved || !mounted || _prefs.defaultCalendar != picked.id) return;
+    // copyWith can't take a default away: there was none before the first.
+    setState(
+      () => _prefs = CalendarPrefs(
+        defaultCalendar: before.defaultCalendar,
+        checkConflicts: _prefs.checkConflicts,
+        findDates: _prefs.findDates,
+      ),
+    );
   }
 
   @override
@@ -226,10 +264,6 @@ class _CalendarsPageState extends State<CalendarsPage> {
                     linked: _linked,
                     accountColors: accountColors,
                     onWay: (w) => setState(() => _way = _way == w ? null : w),
-                    onClose: () => setState(() {
-                      _adding = false;
-                      _way = null;
-                    }),
                     onAdded: _added,
                     onLink: _link,
                   ),
@@ -278,7 +312,6 @@ class _CalendarsPageState extends State<CalendarsPage> {
                       linked: _linked,
                       accountColors: accountColors,
                       onWay: (w) => setSheet(() => _way = _way == w ? null : w),
-                      onClose: () => Navigator.of(sheet).pop(),
                       onAdded: () {
                         Navigator.of(sheet).pop();
                         _added();
@@ -430,7 +463,7 @@ class _AddButton extends StatelessWidget {
                   l.calConnect,
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     fontWeight: FontWeight.w500,
                     color: open ? c.accentText : c.fg,
                   ),
@@ -455,7 +488,6 @@ class _Connect extends StatelessWidget {
     required this.linked,
     required this.accountColors,
     required this.onWay,
-    required this.onClose,
     required this.onAdded,
     required this.onLink,
   });
@@ -467,7 +499,6 @@ class _Connect extends StatelessWidget {
   final Set<int> linked;
   final Map<int, Color> accountColors;
   final ValueChanged<_Way> onWay;
-  final VoidCallback onClose;
   final VoidCallback onAdded;
   final ValueChanged<CalendarSuggestion> onLink;
 
@@ -503,37 +534,15 @@ class _Connect extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                phone ? l.calConnect : l.calChoose,
-                style: phone
-                    ? PiumaType.body.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: c.fg,
-                      )
-                    : PiumaType.small.copyWith(color: c.muted),
-              ),
-            ),
-            if (!phone)
-              PiumaPressable(
-                onTap: onClose,
-                semanticLabel: MaterialLocalizations.of(context)
-                    .closeButtonLabel,
-                child: SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: Center(
-                    child: PiumaIconView(
-                      PiumaIcon.close,
-                      size: 15,
-                      color: c.muted,
-                    ),
-                  ),
-                ),
-              ),
-          ],
+        // On the desktop "+ Connect a calendar", over the panel, closes it.
+        Text(
+          phone ? l.calConnect : l.calChoose,
+          style: phone
+              ? PiumaType.body.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: c.fg,
+                )
+              : PiumaType.small.copyWith(color: c.muted),
         ),
         const SizedBox(height: 14),
         if (phone)
@@ -603,7 +612,7 @@ class _Connect extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: c.bg,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
         border: Border.all(color: c.line),
       ),
       child: body,
@@ -685,7 +694,7 @@ class _Option extends StatelessWidget {
                   ),
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     height: 1.35,
                     color: c.fg,
                   ),
@@ -910,7 +919,10 @@ class _Suggestion extends StatelessWidget {
                   ),
                 ],
               ),
-              style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+              style: PiumaType.body.copyWith(
+                fontSize: PiumaFontSize.medium,
+                color: c.fg,
+              ),
             ),
           ),
           const SizedBox(width: 10),
@@ -968,7 +980,7 @@ class _Box extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         border: Border.all(color: c.line),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1125,12 +1137,12 @@ class _SourceRow extends StatelessWidget {
             Padding(
               padding: EdgeInsetsDirectional.fromSTEB(
                 phone ? 60 : 64,
-                2,
+                0,
                 side,
-                2,
+                0,
               ),
               child: SizedBox(
-                height: 40,
+                height: PiumaTouch.target,
                 child: Row(
                   children: [
                     Container(
@@ -1151,7 +1163,7 @@ class _SourceRow extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PiumaType.body.copyWith(
-                                fontSize: 14,
+                                fontSize: PiumaFontSize.medium,
                                 color: c.fg,
                               ),
                             ),
@@ -1274,7 +1286,10 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: 14 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           Container(
@@ -1289,44 +1304,49 @@ class _Row extends StatelessWidget {
           ),
           const SizedBox(width: 16),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text.rich(
-                  TextSpan(
-                    text: label,
-                    children: [
-                      if (tag case final tag?)
-                        WidgetSpan(
-                          alignment: PlaceholderAlignment.middle,
-                          child: Padding(
-                            padding: const EdgeInsetsDirectional.only(start: 8),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [_Tag(text: tag, soft: false)],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text.rich(
+                    TextSpan(
+                      text: label,
+                      children: [
+                        if (tag case final tag?)
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.middle,
+                            child: Padding(
+                              padding: const EdgeInsetsDirectional.only(
+                                start: 8,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [_Tag(text: tag, soft: false)],
+                              ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
+                    style: TextStyle(
+                      fontFamily: PiumaFonts.sans,
+                      fontSize: 15,
+                      height: 1.35,
+                      fontWeight: FontWeight.w500,
+                      color: c.fg,
+                    ),
                   ),
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 15,
-                    height: 1.35,
-                    fontWeight: FontWeight.w500,
-                    color: c.fg,
+                  Text(
+                    hint,
+                    style: TextStyle(
+                      fontFamily: PiumaFonts.sans,
+                      fontSize: 13,
+                      height: 1.35,
+                      color: c.muted,
+                    ),
                   ),
-                ),
-                Text(
-                  hint,
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
-                    height: 1.35,
-                    color: c.muted,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -1386,7 +1406,10 @@ class _Pill extends StatelessWidget {
                     name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+                    style: PiumaType.body.copyWith(
+                      fontSize: PiumaFontSize.medium,
+                      color: c.fg,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -1445,7 +1468,10 @@ class _MenuOption extends StatelessWidget {
                 Expanded(
                   child: Text(
                     safeBidi(calendar.name),
-                    style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+                    style: PiumaType.body.copyWith(
+                      fontSize: PiumaFontSize.medium,
+                      color: c.fg,
+                    ),
                   ),
                 ),
                 Text(source, style: PiumaType.small.copyWith(color: c.muted)),

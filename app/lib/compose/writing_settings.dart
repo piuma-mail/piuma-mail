@@ -118,7 +118,10 @@ class _SwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: 14 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           if (dot case final color?) ...[
@@ -130,29 +133,32 @@ class _SwitchRow extends StatelessWidget {
             const SizedBox(width: 12),
           ],
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 15,
-                    height: 1.35,
-                    fontWeight: FontWeight.w500,
-                    color: c.fg,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontFamily: PiumaFonts.sans,
+                      fontSize: 15,
+                      height: 1.35,
+                      fontWeight: FontWeight.w500,
+                      color: c.fg,
+                    ),
                   ),
-                ),
-                Text(
-                  hint,
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
-                    height: 1.35,
-                    color: c.muted,
+                  Text(
+                    hint,
+                    style: TextStyle(
+                      fontFamily: PiumaFonts.sans,
+                      fontSize: 13,
+                      height: 1.35,
+                      color: c.muted,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           const SizedBox(width: 16),

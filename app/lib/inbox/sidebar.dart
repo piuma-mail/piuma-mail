@@ -241,7 +241,7 @@ class _SidebarState extends State<Sidebar> {
                   Text(
                     l.compose,
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: FontWeight.w600,
                       color: c.onAccent,
                     ),
@@ -533,59 +533,71 @@ class _SidebarState extends State<Sidebar> {
             child: PiumaIconView(PiumaIcon.compose, color: c.onAccent),
           ),
           const SizedBox(height: 20),
-          for (final (f, icon, label) in [
-            ...widget._folders(l),
-            ...widget._zones(l),
-          ])
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: _RailItem(
-                label: label,
-                current: !own && folder == f,
-                height: 36,
-                onTap: onFolder == null ? null : () => onFolder(f),
-                child: PiumaIconView(icon, size: 17, color: c.fg),
-              ),
-            ),
-          Container(
-            width: 28,
-            height: 1,
-            margin: const EdgeInsets.symmetric(vertical: 12),
-            color: c.line,
-          ),
-          for (final a in widget.accounts)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: Builder(
-                builder: (context) => _RailItem(
-                  label: a.name,
-                  current: account == a.id,
-                  height: 36,
-                  onTap: onAccount == null
-                      ? null
-                      : () {
-                          final picked = account != a.id;
-                          onAccount(picked ? a.id : null);
-                          if (picked) _railFolders(context, a);
-                        },
-                  child: Container(
-                    width: 10,
-                    height: 10,
-                    decoration: BoxDecoration(
-                      color: a.color,
-                      shape: BoxShape.circle,
+          // In a low window these scroll; Settings stays at the foot.
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  for (final (f, icon, label) in [
+                    ...widget._folders(l),
+                    ...widget._zones(l),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: _RailItem(
+                        label: label,
+                        current: !own && folder == f,
+                        height: 36,
+                        onTap: onFolder == null ? null : () => onFolder(f),
+                        child: PiumaIconView(icon, size: 17, color: c.fg),
+                      ),
+                    ),
+                  Container(
+                    width: 28,
+                    height: 1,
+                    margin: const EdgeInsets.symmetric(vertical: 12),
+                    color: c.line,
+                  ),
+                  for (final a in widget.accounts)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: Builder(
+                        builder: (context) => _RailItem(
+                          label: a.name,
+                          current: account == a.id,
+                          height: 36,
+                          onTap: onAccount == null
+                              ? null
+                              : () {
+                                  final picked = account != a.id;
+                                  onAccount(picked ? a.id : null);
+                                  if (picked) _railFolders(context, a);
+                                },
+                          child: Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: a.color,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  _RailItem(
+                    label: l.addAccount,
+                    onTap: widget.onAddAccount,
+                    height: 36,
+                    child: PiumaIconView(
+                      PiumaIcon.plus,
+                      size: 14,
+                      color: c.muted,
                     ),
                   ),
-                ),
+                ],
               ),
             ),
-          _RailItem(
-            label: l.addAccount,
-            onTap: widget.onAddAccount,
-            height: 36,
-            child: PiumaIconView(PiumaIcon.plus, size: 14, color: c.muted),
           ),
-          const Spacer(),
           const _UpdateLine(rail: true),
           _RailItem(
             label: l.settings,
@@ -774,7 +786,7 @@ class _NavItem extends StatelessWidget {
                 child: Text(
                   label,
                   style: TextStyle(
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     color: c.fg,
                     fontWeight: current ? FontWeight.w600 : FontWeight.w400,
                   ),
@@ -857,7 +869,7 @@ class _AccountItem extends StatelessWidget {
                 Text(
                   account.name,
                   style: TextStyle(
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     height: 1.3,
                     color: c.fg,
                     fontWeight: current ? FontWeight.w600 : FontWeight.w400,
@@ -984,7 +996,7 @@ class _FolderItem extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 14,
+                fontSize: PiumaFontSize.medium,
                 color: folder.selectable ? c.fg : c.muted,
                 fontWeight: current ? FontWeight.w600 : FontWeight.w400,
               ),
@@ -1141,7 +1153,7 @@ class _UpdateLine extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         fontWeight: FontWeight.w500,
                         color: c.accentText,
                       ),
@@ -1176,7 +1188,10 @@ class _SettingsItem extends StatelessWidget {
           children: [
             PiumaIconView(PiumaIcon.settings, size: 16, color: c.muted),
             const SizedBox(width: 10),
-            Text(l.settings, style: TextStyle(fontSize: 14, color: c.muted)),
+            Text(
+              l.settings,
+              style: TextStyle(fontSize: PiumaFontSize.medium, color: c.muted),
+            ),
           ],
         ),
       ),

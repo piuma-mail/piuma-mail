@@ -144,7 +144,7 @@ class SearchStartView extends StatelessWidget {
                             child: Text(
                               l.clearRecent,
                               style: PiumaType.body.copyWith(
-                                fontSize: 14,
+                                fontSize: PiumaFontSize.medium,
                                 color: c.accentText,
                               ),
                             ),
@@ -162,7 +162,10 @@ class SearchStartView extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             child: Text(
               l.noRecentSearches,
-              style: PiumaType.body.copyWith(fontSize: 14, color: c.muted),
+              style: PiumaType.body.copyWith(
+                fontSize: PiumaFontSize.medium,
+                color: c.muted,
+              ),
             ),
           ),
         for (final q in start.recent)
@@ -292,7 +295,7 @@ class _TypeChip extends StatelessWidget {
                   Text(
                     label,
                     style: PiumaType.body.copyWith(
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: FontWeight.w500,
                       color: c.fg,
                     ),

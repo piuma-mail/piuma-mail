@@ -2726,6 +2726,10 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   DesktopSettings get desktopSettings => const DesktopSettings();
   set desktopSettings(DesktopSettings settings) {}
 
+  /// Like setting [desktopSettings], failing when it isn't stored.
+  Future<void> saveDesktopSettings(DesktopSettings settings) async =>
+      desktopSettings = settings;
+
   /// The message's original layout, made safe; with [loadImages] its
   /// remote images come in too.
   Future<OriginalDoc> original(MailRow row, {required bool loadImages});

@@ -50,7 +50,7 @@ class WaitingLine extends StatelessWidget {
                   text,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14, color: c.fg),
+                  style: TextStyle(fontSize: PiumaFontSize.medium, color: c.fg),
                 ),
               ),
               PiumaIconView(PiumaIcon.chevronRight, size: 16, color: c.muted),
@@ -95,7 +95,10 @@ class WaitingBack extends StatelessWidget {
                   ExcludeSemantics(
                     child: Text(
                       l.inbox,
-                      style: TextStyle(fontSize: 16, color: c.accentText),
+                      style: TextStyle(
+                        fontSize: PiumaFontSize.large,
+                        color: c.accentText,
+                      ),
                     ),
                   ),
                 ],

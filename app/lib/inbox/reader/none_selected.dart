@@ -36,7 +36,7 @@ class _NoneSelected extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontFamily: PiumaFonts.sans,
-                fontSize: 16,
+                fontSize: PiumaFontSize.large,
                 fontWeight: FontWeight.w600,
                 color: c.fg,
               ),

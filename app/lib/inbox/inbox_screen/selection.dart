@@ -88,7 +88,7 @@ extension _InboxSelection on _InboxScreenState {
     context,
     size: () => _zoom,
     onSize: (z) => _zoomTo(z, toast: false),
-    phone: MediaQuery.sizeOf(context).width < phoneWidth,
+    phone: phoneLayout(MediaQuery.sizeOf(context)),
   );
 
   /// Ctrl + and − (⌘ on Apple), with or without Shift for "+", on the main
@@ -127,7 +127,8 @@ extension _InboxSelection on _InboxScreenState {
   /// A text field keeps them for itself, and compose or search stops
   /// them.
   KeyEventResult _pickedKeys(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    // With the palette up, keys on its lines are not for the emails.
+    if (event is! KeyDownEvent || _palette) return KeyEventResult.ignored;
     final focus = FocusManager.instance.primaryFocus?.context;
     if (focus != null &&
         (focus.widget is EditableText ||

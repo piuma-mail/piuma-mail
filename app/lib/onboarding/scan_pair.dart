@@ -9,6 +9,7 @@ import '../design/motion.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
+import '../mail/account_colors.dart';
 import '../mail/mail_source.dart';
 import '../widgets/button.dart';
 import 'account_errors.dart';
@@ -31,6 +32,7 @@ class ScanPairScreen extends StatefulWidget {
     required this.source,
     required this.onSignIn,
     required this.onJoined,
+    this.onBack,
     this.scanner,
   });
 
@@ -38,6 +40,10 @@ class ScanPairScreen extends StatefulWidget {
 
   /// "Sign in instead": back to the account form, to pair with 6 digits.
   final VoidCallback onSignIn;
+
+  /// Back from the first page, where it was opened from; left out,
+  /// [onSignIn].
+  final VoidCallback? onBack;
 
   /// Linked: the account signed in to, for "Phone paired".
   final ValueChanged<MailAccount> onJoined;
@@ -52,6 +58,9 @@ class ScanPairScreen extends StatefulWidget {
 enum _Scan { intro, camera, password }
 
 class _ScanPairScreenState extends State<ScanPairScreen> {
+  /// Keeps the camera on as the page around it finishes entering, instead
+  /// of starting it a second time.
+  final _cameraKey = GlobalKey();
   _Scan _step = _Scan.intro;
   ScannedPair? _code;
   final _password = TextEditingController();
@@ -111,7 +120,7 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
             provider: provider,
             name: provider == 'google' ? 'Gmail' : 'Outlook',
             email: code.email,
-            color: PiumaAccountColors.all.first,
+            color: freeAccountColor(widget.source.accounts),
           );
       _account = account;
       await widget.source.joinWithInvite(account.id, code);
@@ -143,6 +152,15 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
   void _scanned(ScannedPair code) {
     if (_step != _Scan.camera) return;
     PiumaHaptics.select();
+    // Another mailbox's code: the account signed in to with the first one,
+    // and the password typed for it, have no part in this one. The same
+    // mailbox's new code (the first one expired) keeps both.
+    String mailbox(String address) => address.trim().toLowerCase();
+    if (_code case final last?
+        when mailbox(last.email) != mailbox(code.email)) {
+      _account = null;
+      _password.clear();
+    }
     setState(() {
       _code = code;
       _step = _Scan.password;
@@ -202,7 +220,7 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
   }
 
   VoidCallback? get _back => switch (_step) {
-    _Scan.intro => widget.onSignIn,
+    _Scan.intro => widget.onBack ?? widget.onSignIn,
     _Scan.camera => () => _go(_Scan.intro),
     _Scan.password => _busy ? null : () => _go(_Scan.camera),
   };
@@ -242,7 +260,7 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
                             Text(
                               camera ? l.cancel : l.back,
                               style: PiumaType.body.copyWith(
-                                fontSize: 16,
+                                fontSize: PiumaFontSize.large,
                                 color: c.accentText,
                               ),
                             ),
@@ -319,7 +337,7 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
             height: 56,
             decoration: BoxDecoration(
               color: c.soft,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(PiumaRadius.group),
             ),
             child: Center(
               child: PiumaIconView(
@@ -396,7 +414,7 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
   }
 
   Widget _cameraScanner(BuildContext context, ValueChanged<ScannedPair> on) =>
-      _CameraScanner(source: widget.source, onCode: on);
+      _CameraScanner(key: _cameraKey, source: widget.source, onCode: on);
 
   Widget _passwordStep(BuildContext context) {
     final c = PiumaTheme.of(context);
@@ -473,7 +491,10 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
             liveRegion: true,
             child: Text(
               e,
-              style: PiumaType.body.copyWith(fontSize: 14, color: c.danger),
+              style: PiumaType.body.copyWith(
+                fontSize: PiumaFontSize.medium,
+                color: c.danger,
+              ),
             ),
           ),
         ],
@@ -608,7 +629,7 @@ class _Corners extends CustomPainter {
 
 /// The back camera's picture, read for a code a few times a second.
 class _CameraScanner extends StatefulWidget {
-  const _CameraScanner({required this.source, required this.onCode});
+  const _CameraScanner({super.key, required this.source, required this.onCode});
   final MailSource source;
   final ValueChanged<ScannedPair> onCode;
 
@@ -619,7 +640,9 @@ class _CameraScanner extends StatefulWidget {
 class _CameraScannerState extends State<_CameraScanner> {
   CameraController? _camera;
   bool _denied = false;
+  bool _starting = false;
   bool _reading = false;
+  late final AppLifecycleListener _lifecycle;
   DateTime _last = DateTime(0);
 
   /// Frames are made smaller to about this many pixels a side: enough
@@ -630,9 +653,20 @@ class _CameraScannerState extends State<_CameraScanner> {
   void initState() {
     super.initState();
     _start();
+    // Back from the system's settings, where the camera may be allowed
+    // now. Not on every resume: the system's own question is one.
+    _lifecycle = AppLifecycleListener(
+      onShow: () {
+        if (_denied) _start();
+      },
+    );
   }
 
   Future<void> _start() async {
+    if (_starting) return;
+    _starting = true;
+    if (_denied) setState(() => _denied = false);
+    CameraController? starting;
     try {
       final cameras = await availableCameras();
       final back = cameras
@@ -645,15 +679,20 @@ class _CameraScannerState extends State<_CameraScanner> {
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.yuv420,
       );
+      starting = camera;
       await camera.initialize();
       if (!mounted) {
         await camera.dispose();
         return;
       }
+      starting = null;
       setState(() => _camera = camera);
       await camera.startImageStream(_frame);
     } catch (_) {
+      starting?.dispose().ignore();
       if (mounted) setState(() => _denied = true);
+    } finally {
+      _starting = false;
     }
   }
 
@@ -689,6 +728,7 @@ class _CameraScannerState extends State<_CameraScanner> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     _camera?.dispose();
     super.dispose();
   }
@@ -696,16 +736,40 @@ class _CameraScannerState extends State<_CameraScanner> {
   @override
   Widget build(BuildContext context) {
     final c = PiumaColors.dark;
+    final l = AppLocalizations.of(context);
     final camera = _camera;
     if (_denied) {
       return Container(
         color: c.surface,
-        padding: const EdgeInsets.all(20),
         alignment: Alignment.center,
-        child: Text(
-          AppLocalizations.of(context).pairNoCamera,
-          textAlign: TextAlign.center,
-          style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(PiumaSpace.s16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  l.pairNoCamera,
+                  textAlign: TextAlign.center,
+                  style: PiumaType.body.copyWith(
+                    fontSize: PiumaFontSize.medium,
+                    color: c.fg,
+                  ),
+                ),
+              ),
+              const SizedBox(height: PiumaSpace.s12),
+              // Dark, as everything on the camera's page.
+              Theme(
+                data: buildPiumaTheme(Brightness.dark),
+                child: PiumaButton(
+                  label: l.tryAgain,
+                  kind: PiumaButtonKind.secondary,
+                  onPressed: _start,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }

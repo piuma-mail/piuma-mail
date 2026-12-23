@@ -16,7 +16,7 @@ extension _InboxSearch on _InboxScreenState {
 
   /// ⌘K: the palette on the desktop, search on the phone.
   void _openPalette() {
-    if (MediaQuery.sizeOf(context).width < phoneWidth) {
+    if (phoneLayout(MediaQuery.sizeOf(context))) {
       _openSearch();
       return;
     }
@@ -238,7 +238,7 @@ extension _InboxSearch on _InboxScreenState {
 
   /// Opens a search result in the reading pane.
   void _openFound(MailRow row) {
-    final phone = MediaQuery.sizeOf(context).width < phoneWidth;
+    final phone = phoneLayout(MediaQuery.sizeOf(context));
     setState(() {
       _searching = phone && row.folder != MailFolder.drafts;
       _composing = null;

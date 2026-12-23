@@ -269,7 +269,7 @@ extension _InboxRowActions on _InboxScreenState {
       source: widget.source,
       rows: rows,
       anchor: anchor,
-      phone: MediaQuery.sizeOf(context).width < phoneWidth,
+      phone: phoneLayout(MediaQuery.sizeOf(context)),
       // The rows keep what they carry now: the reader's pills, the next L.
       onToggle: (keyword, add) {
         if (!mounted) return;
@@ -453,7 +453,7 @@ extension _InboxRowActions on _InboxScreenState {
   /// Delete in Trash or spam: asked first, then gone for good. False when
   /// the person said no.
   Future<bool> _deleteForever(List<MailRow> rows) async {
-    final phone = MediaQuery.sizeOf(context).width < phoneWidth;
+    final phone = phoneLayout(MediaQuery.sizeOf(context));
     if (!await confirmDeleteForever(
           context,
           count: rows.length,
@@ -511,7 +511,7 @@ extension _InboxRowActions on _InboxScreenState {
   /// Empties Trash or spam, after saying how many emails go.
   Future<void> _empty(int account, String mailbox) async {
     final l = AppLocalizations.of(context);
-    final phone = MediaQuery.sizeOf(context).width < phoneWidth;
+    final phone = phoneLayout(MediaQuery.sizeOf(context));
     final name = mailbox == widget.source.trashMailbox(account)
         ? l.trashFolder
         : l.spamFolder;

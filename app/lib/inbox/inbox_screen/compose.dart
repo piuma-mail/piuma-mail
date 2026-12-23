@@ -333,7 +333,7 @@ extension _InboxCompose on _InboxScreenState {
     source: widget.source,
     openCompose: _openCompose,
     toast: _toast,
-    phone: MediaQuery.sizeOf(context).width < phoneWidth,
+    phone: phoneLayout(MediaQuery.sizeOf(context)),
     builder: _replyBuilder,
   );
 

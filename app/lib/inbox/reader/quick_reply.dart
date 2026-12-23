@@ -278,10 +278,17 @@ class _QuickReplyState extends State<_QuickReply> {
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _send(),
                       cursorColor: c.accent,
-                      style: TextStyle(fontSize: 16, height: 1.3, color: c.fg),
+                      style: TextStyle(
+                        fontSize: PiumaFontSize.large,
+                        height: 1.3,
+                        color: c.fg,
+                      ),
                       decoration: InputDecoration.collapsed(
                         hintText: hint,
-                        hintStyle: TextStyle(fontSize: 16, color: c.muted),
+                        hintStyle: TextStyle(
+                          fontSize: PiumaFontSize.large,
+                          color: c.muted,
+                        ),
                       ),
                     ),
                   ),

@@ -4,6 +4,7 @@ library;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
+import '../inbox/civil_date.dart';
 import '../mail/mail_source.dart';
 import 'highlight.dart' show fold;
 
@@ -145,8 +146,7 @@ List<SearchSuggestion> searchSuggestions(
     'account' => [for (final v in data.accounts) (v, '')],
     'larger' || 'smaller' => [('1M', ''), ('5M', ''), ('10M', ''), ('25M', '')],
     'after' || 'before' => [
-      for (final days in [7, 30, 365])
-        (day.format(now.subtract(Duration(days: days))), ''),
+      for (final days in [7, 30, 365]) (day.format(civilDay(now, -days)), ''),
     ],
     'from' ||
     'to' ||

@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -93,6 +95,26 @@ Future<void> _softShadows(Future<void> Function() body) async {
 
 void main() {
   setUpAll(() => initializeDateFormatting('en'));
+
+  testWidgets('one × closes the connect panel: the button that opened it', (
+    tester,
+  ) async {
+    await _pump(tester);
+    final button = find.text('Connect a calendar');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Close'), findsNothing);
+    final node = tester.getSemantics(
+      find.bySemanticsLabel('Connect a calendar').first,
+    );
+    expect(node.flagsCollection.isExpanded, Tristate.isTrue);
+    final panel = find.text('Choose where to connect from');
+    expect(panel, findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(node.flagsCollection.isExpanded, isNot(Tristate.isTrue));
+  });
 
   testWidgets('connected calendars show with their switches', (tester) async {
     final source = await _pump(tester);

@@ -5926,6 +5926,24 @@ abstract class AppLocalizations {
   /// **'Not me'**
   String get syncNotMe;
 
+  /// No description provided for @syncAskWrong.
+  ///
+  /// In en, this message translates to:
+  /// **'Those digits don’t match. Check them on the other device and type them again.'**
+  String get syncAskWrong;
+
+  /// No description provided for @syncAskWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Approved. Waiting for the other device to finish…'**
+  String get syncAskWaiting;
+
+  /// No description provided for @syncAskNotJoined.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device hasn’t linked. If the digits were wrong, start again from there.'**
+  String get syncAskNotJoined;
+
   /// No description provided for @syncApprove.
   ///
   /// In en, this message translates to:
@@ -5973,6 +5991,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'I already use Piuma on another device'**
   String get pairAlready;
+
+  /// No description provided for @pairAlreadyShort.
+  ///
+  /// In en, this message translates to:
+  /// **'I already use Piuma'**
+  String get pairAlreadyShort;
 
   /// No description provided for @pairAlreadyOn.
   ///
@@ -7761,6 +7785,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remove'**
   String get translateRemove;
+
+  /// No description provided for @translatePairsFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t read the languages downloaded for translation.'**
+  String get translatePairsFailed;
+
+  /// No description provided for @translateRemoveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t remove {pair}. Try again.'**
+  String translateRemoveFailed(String pair);
 
   /// No description provided for @translateRemovePair.
   ///
@@ -10227,6 +10263,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This device'**
   String get deviceHeading;
+
+  /// No description provided for @deviceLead.
+  ///
+  /// In en, this message translates to:
+  /// **'How Piuma fits in with the rest of this device.'**
+  String get deviceLead;
+
+  /// No description provided for @settingNotSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'That change wasn’t saved, so it’s back as it was. Try again.'**
+  String get settingNotSaved;
 
   /// No description provided for @defaultMailTitle.
   ///

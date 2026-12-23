@@ -186,7 +186,11 @@ class _AllGroups extends StatelessWidget {
                   children: [
                     Text(
                       l.groupsAll,
-                      style: TextStyle(fontSize: 14, height: 1.3, color: c.fg),
+                      style: TextStyle(
+                        fontSize: PiumaFontSize.medium,
+                        height: 1.3,
+                        color: c.fg,
+                      ),
                     ),
                     Text(
                       l.unifiedInbox,
@@ -291,7 +295,7 @@ class _GroupItem extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             color: c.fg,
                             fontWeight: within
                                 ? FontWeight.w600

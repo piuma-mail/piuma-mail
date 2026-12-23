@@ -15,6 +15,7 @@ import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/switch.dart';
 import '../widgets/route.dart';
+import 'saving.dart';
 import 'settings_screen.dart' show PhoneBack, SettingsHeader;
 import '../widgets/bidi.dart';
 import 'transfer_page.dart' show showExportFolder;
@@ -79,12 +80,25 @@ class _OrganizingPageState extends State<OrganizingPage> {
 
   Future<void> _toggleNewsletters(bool on) async {
     setState(() => _archiveNewsletters = on);
-    await widget.source.setArchiveReadNewsletters(on);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setArchiveReadNewsletters(on),
+    );
+    if (saved || !mounted || _archiveNewsletters != on) return;
+    setState(() => _archiveNewsletters = !on);
   }
 
   Future<void> _toggleUnopened(bool on) async {
-    setState(() => _unopened = (on: on, archived: _unopened?.archived ?? 0));
-    await widget.source.setUnopenedNewsletters(on);
+    void show(bool on) => setState(
+      () => _unopened = (on: on, archived: _unopened?.archived ?? 0),
+    );
+    show(on);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setUnopenedNewsletters(on),
+    );
+    if (saved || !mounted || _unopened?.on != on) return;
+    show(!on);
   }
 
   @override
@@ -229,7 +243,7 @@ class _NewsletterCard extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: c.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
         border: Border.all(color: c.line),
       ),
       child: Row(
@@ -289,7 +303,7 @@ class _NewsletterCard extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(8, 18, 18, 0),
+            padding: const EdgeInsetsDirectional.fromSTEB(8, 18 - 11, 18, 0),
             child: PiumaSwitch(
               value: enabled,
               label: '$sentence. $meta',
@@ -566,7 +580,7 @@ class _FoldersRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
           color: c.surface,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(PiumaRadius.group),
           border: Border.all(color: c.line),
         ),
         child: ExcludeSemantics(
@@ -664,14 +678,16 @@ class _AccountFoldersState extends State<_AccountFolders> {
     final list = _preview ?? widget.folders;
     final text = TextStyle(
       fontFamily: PiumaFonts.sans,
-      fontSize: 14,
+      fontSize: PiumaFontSize.medium,
       color: c.fg,
     );
     return Container(
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(16)),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
+      ),
       foregroundDecoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
         border: Border.all(color: c.line),
       ),
       child: Column(
@@ -1070,7 +1086,7 @@ class _LabelsCard extends StatelessWidget {
     final l = AppLocalizations.of(context);
     final text = TextStyle(
       fontFamily: PiumaFonts.sans,
-      fontSize: 14,
+      fontSize: PiumaFontSize.medium,
       color: c.fg,
     );
     Widget line(Widget child) => Container(
@@ -1084,9 +1100,11 @@ class _LabelsCard extends StatelessWidget {
     );
     return Container(
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(borderRadius: BorderRadius.circular(16)),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
+      ),
       foregroundDecoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
         border: Border.all(color: c.line),
       ),
       child: Column(

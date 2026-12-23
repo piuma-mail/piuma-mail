@@ -5,6 +5,7 @@ import '../design/icons.dart';
 import '../design/motion.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
+import '../inbox/civil_date.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/phone_files.dart';
 import '../widgets/date_time_picker.dart';
@@ -79,7 +80,6 @@ class _SendLaterPickerState extends State<SendLaterPicker> {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
-    final today = DateTime(widget.now.year, widget.now.month, widget.now.day);
     final hm = DateFormat('H:mm', locale);
     String label(int i) => [
       l.sendLaterTomorrowMorning,
@@ -87,7 +87,7 @@ class _SendLaterPickerState extends State<SendLaterPicker> {
       l.sendLaterMondayMorning,
     ][i];
     final picked = _picked;
-    final button = picked.difference(today).inDays == 1
+    final button = civilDaysBetween(widget.now, picked) == 1
         ? l.scheduleTomorrow(hm.format(picked))
         : l.scheduleOn(
             DateFormat.EEEE(locale).format(picked),
@@ -144,7 +144,7 @@ class _SendLaterPickerState extends State<SendLaterPicker> {
             l.outboxTo(bidiArg(context, widget.to)),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 14, color: c.muted),
+            style: TextStyle(fontSize: PiumaFontSize.medium, color: c.muted),
           ),
           const SizedBox(height: 14),
           Container(
@@ -292,7 +292,7 @@ class _SendLaterPickerState extends State<SendLaterPicker> {
                 child: Text(
                   button,
                   style: TextStyle(
-                    fontSize: 16,
+                    fontSize: PiumaFontSize.large,
                     fontWeight: FontWeight.w600,
                     color: c.onAccent,
                   ),

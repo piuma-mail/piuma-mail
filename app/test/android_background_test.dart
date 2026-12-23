@@ -86,7 +86,7 @@ void main() {
     expect(source.delivery, isNull);
   });
 
-  testWidgets('Settings › Notifications changes it', (tester) async {
+  testWidgets('Settings › This device changes it', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -99,7 +99,7 @@ void main() {
           source: source,
           onBack: () {},
           onAddAccount: () {},
-          section: SettingsSection.notifications,
+          section: SettingsSection.device,
         ),
       ),
     );
@@ -109,6 +109,32 @@ void main() {
     await tester.tap(find.text('Every 15 minutes'));
     await tester.pumpAndSettle();
     expect(source.delivery, BackgroundDelivery.periodic);
+  });
+
+  testWidgets('on the phone This device is a page of its own', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = DemoMailSource(now: _now)
+      ..android = true
+      ..delivery = BackgroundDelivery.instant;
+    await tester.pumpWidget(
+      PiumaApp(
+        home: (_, _) =>
+            SettingsScreen(source: source, onBack: () {}, onAddAccount: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final row = find.text('This device');
+    await tester.scrollUntilVisible(row, 200);
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.byType(DevicePage), findsOneWidget);
+    expect(find.text('As it arrives'), findsOneWidget);
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DevicePage), findsNothing);
   });
 
   testWidgets('background sheet golden', (tester) async {
@@ -137,7 +163,7 @@ void main() {
           source: source,
           onBack: () {},
           onAddAccount: () {},
-          section: SettingsSection.notifications,
+          section: SettingsSection.device,
         ),
       ),
     );

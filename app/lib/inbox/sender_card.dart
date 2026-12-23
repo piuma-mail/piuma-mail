@@ -419,7 +419,7 @@ class _SenderCardState extends State<SenderCard> {
                         _newsletter ? l.senderNewsletterKind : l.senderKind,
                         textAlign: TextAlign.center,
                         style: PiumaType.label.copyWith(
-                          fontSize: 14,
+                          fontSize: PiumaFontSize.medium,
                           color: c.muted,
                         ),
                       ),
@@ -464,7 +464,7 @@ class _SenderCardState extends State<SenderCard> {
                       _email,
                       textAlign: TextAlign.center,
                       style: PiumaType.body.copyWith(
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         color: c.muted,
                       ),
                     ),
@@ -762,7 +762,10 @@ class _SenderCardState extends State<SenderCard> {
                 TextSpan(text: text),
               ],
             ),
-            style: PiumaType.small.copyWith(fontSize: 14, color: c.fg),
+            style: PiumaType.small.copyWith(
+              fontSize: PiumaFontSize.medium,
+              color: c.fg,
+            ),
           ),
         ),
       ],
@@ -785,7 +788,10 @@ class _SenderCardState extends State<SenderCard> {
                 Expanded(
                   child: Text(
                     '$often · ${l.newsletterOpened(stats.openedPercent)}',
-                    style: PiumaType.small.copyWith(fontSize: 14, color: c.fg),
+                    style: PiumaType.small.copyWith(
+                      fontSize: PiumaFontSize.medium,
+                      color: c.fg,
+                    ),
                   ),
                 ),
               ],
@@ -834,7 +840,7 @@ class _SenderCardState extends State<SenderCard> {
                     child: Text(
                       l.unsubscribe,
                       style: PiumaType.body.copyWith(
-                        fontSize: 16,
+                        fontSize: PiumaFontSize.large,
                         fontWeight: FontWeight.w600,
                         color: c.surface,
                       ),
@@ -906,7 +912,7 @@ class _SenderCardState extends State<SenderCard> {
                             ? l.movedToNewsletters
                             : l.moveToNewsletters,
                         style: PiumaType.small.copyWith(
-                          fontSize: 14,
+                          fontSize: PiumaFontSize.medium,
                           color: c.fg,
                         ),
                       ),
@@ -1340,7 +1346,7 @@ class _Tabs extends StatelessWidget {
               child: Text(
                 label,
                 style: PiumaType.small.copyWith(
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   fontWeight: on ? FontWeight.w600 : FontWeight.w500,
                   color: on ? c.fg : c.muted,
                 ),
@@ -1438,7 +1444,7 @@ class _Addresses extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PiumaType.small.copyWith(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             color: c.fg,
                           ),
                         ),
@@ -1497,7 +1503,10 @@ class _MoreMenu extends StatelessWidget {
             ),
           ),
           leadingIcon: PiumaIconView(icon, size: 18, color: c.fg),
-          child: Text(label, style: TextStyle(fontSize: 16, color: c.fg)),
+          child: Text(
+            label,
+            style: TextStyle(fontSize: PiumaFontSize.large, color: c.fg),
+          ),
         );
     return MenuAnchor(
       controller: controller,
@@ -1509,7 +1518,7 @@ class _MoreMenu extends StatelessWidget {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(4)),
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(PiumaRadius.group),
             side: BorderSide(color: c.line),
           ),
         ),

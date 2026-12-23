@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../inbox/civil_date.dart';
 import '../design/icons.dart';
 import '../design/motion.dart';
 import '../design/theme.dart';
@@ -266,7 +267,10 @@ class _HelpPageState extends State<HelpPage> {
           if (reports.isEmpty)
             Text(
               l.reportNone,
-              style: PiumaType.body.copyWith(fontSize: 14, color: c.muted),
+              style: PiumaType.body.copyWith(
+                fontSize: PiumaFontSize.medium,
+                color: c.muted,
+              ),
             )
           else
             _Box(
@@ -305,7 +309,7 @@ class _Box extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         border: Border.all(color: c.line),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
       ),
       child: Column(
         children: [
@@ -381,7 +385,10 @@ class _ShakeRow extends StatelessWidget {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: 12 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           Container(
@@ -396,22 +403,28 @@ class _ShakeRow extends StatelessWidget {
           ),
           const SizedBox(width: 16),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l.shakeToReport,
-                  style: PiumaType.body.copyWith(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    color: c.fg,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l.shakeToReport,
+                    style: PiumaType.body.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: c.fg,
+                    ),
                   ),
-                ),
-                Text(
-                  l.shakeToReportHint,
-                  style: PiumaType.body.copyWith(fontSize: 13, color: c.muted),
-                ),
-              ],
+                  Text(
+                    l.shakeToReportHint,
+                    style: PiumaType.body.copyWith(
+                      fontSize: 13,
+                      color: c.muted,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -481,9 +494,7 @@ class _ReportRow extends StatelessWidget {
       ReportStatus.failed => l.reportTapRetry,
       _ => null,
     };
-    final day = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(r.created.year, r.created.month, r.created.day))
-        .inDays;
+    final day = civilDaysBetween(r.created, now);
     final when = day == 1
         ? l.yesterdayAt(DateFormat.Hm(locale).format(r.created))
         : rowTime(r.created, now, locale);
@@ -592,7 +603,10 @@ class _MenuItem extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
-                  style: PiumaType.body.copyWith(fontSize: 14, color: ink),
+                  style: PiumaType.body.copyWith(
+                    fontSize: PiumaFontSize.medium,
+                    color: ink,
+                  ),
                 ),
               ),
             ],

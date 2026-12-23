@@ -182,7 +182,7 @@ class _EmlReaderState extends State<EmlReader> {
                                 l.inbox,
                                 style: TextStyle(
                                   fontFamily: PiumaFonts.sans,
-                                  fontSize: 16,
+                                  fontSize: PiumaFontSize.large,
                                   color: c.accentText,
                                 ),
                               ),

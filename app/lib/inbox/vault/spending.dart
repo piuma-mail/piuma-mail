@@ -140,7 +140,7 @@ class _NeedsBox extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
         color: c.warnSoft,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
         border: Border.all(color: c.warnLine),
       ),
       child: Column(
@@ -322,7 +322,7 @@ class _Ledger extends StatelessWidget {
                                           'PDF',
                                           style: TextStyle(
                                             fontFamily: PiumaFonts.sans,
-                                            fontSize: 10,
+                                            fontSize: PiumaFontSize.label,
                                             fontWeight: FontWeight.w600,
                                             letterSpacing: 0.4,
                                             color: c.muted,

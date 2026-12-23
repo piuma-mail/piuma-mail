@@ -234,16 +234,9 @@ void main() {
             source: source,
             onBack: () {},
             onAddAccount: () {},
-            section: SettingsSection.notifications,
+            section: SettingsSection.device,
           ),
         ),
-      );
-      await tester.pumpAndSettle();
-      // To the end: "This device", under "New mail" and the rest.
-      await tester.scrollUntilVisible(
-        find.text(state == 'unavailable' ? 'Due dates' : 'This device'),
-        300,
-        scrollable: find.byType(Scrollable).last,
       );
       await tester.pumpAndSettle();
       return (source, calls);
@@ -253,7 +246,8 @@ void main() {
       'keeps running, starts at sign-in, and asks to be the default',
       (tester) async {
         final (source, calls) = await settings(tester);
-        expect(find.text('This device'), findsOneWidget);
+        // In the list on the left, and the page's name.
+        expect(find.text('This device'), findsNWidgets(2));
         expect(find.text('Make Piuma your default mail app'), findsOneWidget);
         // Under "New mail", as the phone's background delivery.
         expect(find.text('With Piuma closed'), findsOneWidget);
@@ -299,6 +293,29 @@ void main() {
       // The rest is still there.
       expect(find.text('Start when you sign in'), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+    testWidgets('Notifications keeps only what notifies', (tester) async {
+      await settings(tester);
+      await tester.tap(find.text('Notifications'));
+      await tester.pumpAndSettle();
+      expect(find.byType(NotificationsPage), findsOneWidget);
+      expect(find.text('Notify me about'), findsOneWidget);
+      for (final gone in [
+        'With Piuma closed',
+        'Start when you sign in',
+        'Keep running in the background when closed',
+        'Make Piuma your default mail app',
+      ]) {
+        expect(find.text(gone), findsNothing, reason: gone);
+      }
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+    testWidgets('has nothing to offer on an iPhone, so no row', (tester) async {
+      await settings(tester);
+      expect(DevicePage.offered(DemoMailSource(now: _now)), isFalse);
+      // Opened on it anyway, only its name shows; the list leaves it out.
+      expect(find.text('This device'), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
     testWidgets(
       'applying startAtLogin false at startup unregisters autostart cleanly',

@@ -479,7 +479,7 @@ class _SpecialFoldersState extends State<SpecialFolders> {
                             child: Text(
                               name,
                               style: PiumaType.body.copyWith(
-                                fontSize: 14,
+                                fontSize: PiumaFontSize.medium,
                                 color: mailbox == null ? c.muted : c.fg,
                               ),
                             ),
@@ -728,7 +728,7 @@ class PhoneActionList extends StatelessWidget {
                       child: Text(
                         label,
                         style: PiumaType.body.copyWith(
-                          fontSize: 16,
+                          fontSize: PiumaFontSize.large,
                           color: c.fg,
                         ),
                       ),
@@ -866,7 +866,7 @@ class _PhoneFolderTreeState extends State<PhoneFolderTree> {
             child: Text(
               safeBidi(f.name),
               style: PiumaType.body.copyWith(
-                fontSize: 16,
+                fontSize: PiumaFontSize.large,
                 color: f.selectable ? c.fg : c.muted,
                 fontWeight: current ? FontWeight.w600 : FontWeight.w400,
               ),

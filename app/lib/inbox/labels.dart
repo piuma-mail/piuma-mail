@@ -572,14 +572,14 @@ class _LabelPickerState extends State<LabelPicker> {
                               if (_creates) _create();
                             },
                             style: PiumaType.body.copyWith(
-                              fontSize: 16,
+                              fontSize: PiumaFontSize.large,
                               color: c.fg,
                             ),
                             cursorColor: c.accent,
                             decoration: InputDecoration.collapsed(
                               hintText: l.labelName,
                               hintStyle: PiumaType.body.copyWith(
-                                fontSize: 16,
+                                fontSize: PiumaFontSize.large,
                                 color: c.muted,
                               ),
                             ),
@@ -606,7 +606,7 @@ class _LabelPickerState extends State<LabelPicker> {
                             child: Text(
                               l.labelNew,
                               style: PiumaType.body.copyWith(
-                                fontSize: 16,
+                                fontSize: PiumaFontSize.large,
                                 color: c.accentText,
                               ),
                             ),
@@ -1065,7 +1065,7 @@ class SidebarLabels extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             color: c.fg,
                             fontWeight: label.keyword == current
                                 ? FontWeight.w500

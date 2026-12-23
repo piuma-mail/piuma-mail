@@ -441,7 +441,7 @@ class _ReportSheetState extends State<ReportSheet> {
               ),
             ],
           ),
-        const SizedBox(height: PiumaSpace.s12),
+        const SizedBox(height: PiumaSpace.s12 - PiumaChip.room),
         Row(
           children: [
             PiumaChip(
@@ -457,7 +457,7 @@ class _ReportSheetState extends State<ReportSheet> {
             ),
           ],
         ),
-        const SizedBox(height: PiumaSpace.s12),
+        const SizedBox(height: PiumaSpace.s12 - PiumaChip.room),
         _Field(
           controller: _title,
           label: l.reportTitleField,
@@ -738,20 +738,29 @@ class _Line extends StatelessWidget {
       decoration: BoxDecoration(
         border: top ? Border(top: BorderSide(color: c.line)) : null,
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 14,
+        vertical: 10 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           if (leading != null) ...[leading!, const SizedBox(width: 10)],
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: PiumaType.body.copyWith(color: c.fg)),
-                Text(
-                  hint,
-                  style: PiumaType.small.copyWith(fontSize: 12, color: c.muted),
-                ),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: PiumaType.body.copyWith(color: c.fg)),
+                  Text(
+                    hint,
+                    style: PiumaType.small.copyWith(
+                      fontSize: 12,
+                      color: c.muted,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(width: PiumaSpace.s12),

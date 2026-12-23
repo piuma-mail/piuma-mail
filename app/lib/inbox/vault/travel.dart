@@ -107,7 +107,7 @@ class _RideCard extends StatelessWidget {
           value,
           style: TextStyle(
             fontFamily: mono ? PiumaFonts.mono : PiumaFonts.sans,
-            fontSize: 14,
+            fontSize: PiumaFontSize.medium,
             height: 1.3,
             fontWeight: mono ? FontWeight.w500 : FontWeight.w600,
             color: c.fg,
@@ -498,7 +498,7 @@ class _FlightCard extends StatelessWidget {
           value,
           style: TextStyle(
             fontFamily: mono ? PiumaFonts.mono : PiumaFonts.sans,
-            fontSize: 14,
+            fontSize: PiumaFontSize.medium,
             height: 1.3,
             fontWeight: mono ? FontWeight.w500 : FontWeight.w600,
             color: c.fg,
@@ -725,10 +725,10 @@ class _BookingCard extends StatelessWidget {
                         DateFormat.E(locale).format(day).toUpperCase(),
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
-                          fontSize: 9,
+                          fontSize: PiumaFontSize.label,
                           height: 1,
                           fontWeight: FontWeight.w600,
-                          letterSpacing: 0.54,
+                          letterSpacing: 0.24,
                           color: ink.coral,
                         ),
                       ),

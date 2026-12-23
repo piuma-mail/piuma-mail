@@ -101,7 +101,7 @@ class UpdatesGroup extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             border: Border.all(color: c.line),
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(PiumaRadius.group),
           ),
           child: Column(
             children: [
@@ -229,32 +229,38 @@ class _Row extends StatelessWidget {
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 60),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: 12 - PiumaSwitch.room,
+        ),
         child: Row(
           children: [
             Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: PiumaType.body.copyWith(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                      color: c.fg,
-                    ),
-                  ),
-                  if (subtitle case final s?)
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Text(
-                      s,
+                      title,
                       style: PiumaType.body.copyWith(
-                        fontSize: 13,
-                        color: c.muted,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        color: c.fg,
                       ),
                     ),
-                  if (below case final b?) ...[const SizedBox(height: 6), b],
-                ],
+                    if (subtitle case final s?)
+                      Text(
+                        s,
+                        style: PiumaType.body.copyWith(
+                          fontSize: 13,
+                          color: c.muted,
+                        ),
+                      ),
+                    if (below case final b?) ...[const SizedBox(height: 6), b],
+                  ],
+                ),
               ),
             ),
             if (trailing != null) ...[const SizedBox(width: 16), trailing],

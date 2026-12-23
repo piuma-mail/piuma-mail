@@ -3,9 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:piuma_mail/compose/compose_pane.dart';
+import 'package:piuma_mail/design/icons.dart';
 import 'package:piuma_mail/inbox/attachments.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/inbox/reader.dart';
+import 'package:piuma_mail/inbox/sidebar.dart';
+import 'package:piuma_mail/inbox/tablet_parts.dart' show touchDevice;
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/search/command_palette.dart';
@@ -14,8 +17,12 @@ import 'package:piuma_mail/search/search_panel.dart';
 /// A Thursday morning.
 final _now = DateTime(2026, 10, 15, 10, 30);
 
-Future<DemoMailSource> _pump(WidgetTester tester, {bool dark = false}) async {
-  tester.view.physicalSize = const Size(1440, 900);
+Future<DemoMailSource> _pump(
+  WidgetTester tester, {
+  bool dark = false,
+  Size size = const Size(1440, 900),
+}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final source = DemoMailSource(now: _now);
@@ -72,6 +79,47 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(CommandPalette), findsNothing);
+  });
+
+  for (final (name, size, touch, phone) in [
+    ('a phone on its side', const Size(800, 360), true, true),
+    ('a phone', const Size(390, 844), true, true),
+    ('a tablet', const Size(1180, 820), true, false),
+    ('a low window on a computer', const Size(800, 500), false, false),
+  ]) {
+    testWidgets('Ctrl+K on $name opens '
+        '${phone ? 'the phone’s search' : 'the palette'}', (tester) async {
+      touchDevice = touch;
+      addTearDown(() => touchDevice = false);
+      await _pump(tester, size: size);
+      await _palette(tester);
+      expect(
+        find.byType(CommandPalette),
+        phone ? findsNothing : findsOneWidget,
+      );
+      expect(find.byType(SearchPanel), phone ? findsOneWidget : findsNothing);
+      if (phone) {
+        expect(
+          tester.widget<SearchPanel>(find.byType(SearchPanel)).phone,
+          true,
+        );
+      }
+    });
+  }
+
+  testWidgets('in a low window the rail scrolls and Settings stays in reach', (
+    tester,
+  ) async {
+    await _pump(tester, size: const Size(800, 500));
+    expect(tester.takeException(), isNull);
+    final rail = find.byType(Sidebar);
+    final settings = find.descendant(
+      of: rail,
+      matching: find.byWidgetPredicate(
+        (w) => w is PiumaIconView && w.icon == PiumaIcon.settings,
+      ),
+    );
+    expect(tester.getRect(settings).bottom, lessThan(500));
   });
 
   testWidgets('typing narrows the commands, Enter runs the first', (

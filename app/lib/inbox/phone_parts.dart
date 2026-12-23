@@ -928,7 +928,7 @@ class PhoneSelectHeader extends StatelessWidget {
                     label,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 16,
+                      fontSize: PiumaFontSize.large,
                       fontWeight: strong ? FontWeight.w600 : FontWeight.w400,
                       color: c.accentText,
                     ),

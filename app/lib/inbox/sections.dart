@@ -1,6 +1,7 @@
 import 'package:intl/intl.dart';
 
 import '../l10n/app_localizations.dart';
+import 'civil_date.dart';
 
 /// A period of the inbox with its header, e.g. "Today" with 12 messages.
 class InboxSection {
@@ -14,11 +15,9 @@ class InboxSection {
 /// one per month for two years, then everything older.
 class SectionPlan {
   SectionPlan(this.now, this.l, String locale) {
-    final today = DateTime(now.year, now.month, now.day);
-    final yesterday = today.subtract(const Duration(days: 1));
-    final week = today.subtract(
-      Duration(days: today.weekday - DateTime.monday),
-    );
+    final today = civilDay(now);
+    final yesterday = civilDay(now, -1);
+    final week = civilDay(now, DateTime.monday - now.weekday);
     final month = DateTime(now.year, now.month);
     final monthName = DateFormat.yMMMM(locale);
 
@@ -59,9 +58,7 @@ class SectionPlan {
 /// The time shown on a row: 09:42 today and yesterday, the weekday this
 /// week, the date before.
 String rowTime(DateTime t, DateTime now, String locale) {
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(t.year, t.month, t.day);
-  final days = today.difference(day).inDays;
+  final days = civilDaysBetween(t, now);
   if (days <= 1) return DateFormat.Hm(locale).format(t);
   if (days < 7) return DateFormat.E(locale).format(t);
   if (t.year == now.year) return DateFormat.MMMd(locale).format(t);

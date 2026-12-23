@@ -86,16 +86,17 @@ mixin _EngineSettings on _EngineState {
   }
 
   @override
-  set desktopSettings(DesktopSettings settings) {
-    outside
-        .setDesktopSettings(
-          settings: outside.DesktopSettings(
-            keepRunning: settings.keepRunning,
-            startAtLogin: settings.startAtLogin,
-          ),
-        )
-        .ignore();
-  }
+  set desktopSettings(DesktopSettings settings) =>
+      saveDesktopSettings(settings).ignore();
+
+  @override
+  Future<void> saveDesktopSettings(DesktopSettings settings) =>
+      outside.setDesktopSettings(
+        settings: outside.DesktopSettings(
+          keepRunning: settings.keepRunning,
+          startAtLogin: settings.startAtLogin,
+        ),
+      );
 
   @override
   Future<bool> takeSwipeHint() async => engine.takeSwipeHint();

@@ -23,32 +23,42 @@ pub(crate) fn switch(store: &Store, key: &str) -> Result<bool, EngineError> {
 }
 
 pub(crate) fn privacy_settings() -> Result<PrivacySettings, EngineError> {
-    let store = store()?;
+    read_privacy(&*store()?)
+}
+
+fn read_privacy(store: &Store) -> Result<PrivacySettings, EngineError> {
     Ok(PrivacySettings {
-        block_images: switch(&store, BLOCK_IMAGES)?,
-        stop_pixels: switch(&store, STOP_PIXELS)?,
-        clean_links: switch(&store, CLEAN_LINKS)?,
-        warn_links: switch(&store, WARN_LINKS)?,
-        verified_sender: switch(&store, VERIFIED_SENDER)?,
-        sender_pictures: switch(&store, SENDER_PICTURES)?,
-        website_icons: switch(&store, WEBSITE_ICONS)?,
+        block_images: switch(store, BLOCK_IMAGES)?,
+        stop_pixels: switch(store, STOP_PIXELS)?,
+        clean_links: switch(store, CLEAN_LINKS)?,
+        warn_links: switch(store, WARN_LINKS)?,
+        verified_sender: switch(store, VERIFIED_SENDER)?,
+        sender_pictures: switch(store, SENDER_PICTURES)?,
+        website_icons: switch(store, WEBSITE_ICONS)?,
     })
 }
 
 pub(crate) fn set_privacy_settings(settings: PrivacySettings) -> Result<(), EngineError> {
-    let store = store()?;
-    for (key, on) in [
-        (BLOCK_IMAGES, settings.block_images),
-        (STOP_PIXELS, settings.stop_pixels),
-        (CLEAN_LINKS, settings.clean_links),
-        (WARN_LINKS, settings.warn_links),
-        (VERIFIED_SENDER, settings.verified_sender),
-        (SENDER_PICTURES, settings.sender_pictures),
-        (WEBSITE_ICONS, settings.website_icons),
-    ] {
-        store.set_setting(key, if on { "true" } else { "false" })?;
-    }
-    Ok(())
+    write_privacy(&*store()?, &settings)
+}
+
+/// All seven switches in one transaction: a failure half way leaves what
+/// was there, never a mix of old and new.
+fn write_privacy(store: &Store, settings: &PrivacySettings) -> Result<(), EngineError> {
+    store.all_or_nothing(|s| {
+        for (key, on) in [
+            (BLOCK_IMAGES, settings.block_images),
+            (STOP_PIXELS, settings.stop_pixels),
+            (CLEAN_LINKS, settings.clean_links),
+            (WARN_LINKS, settings.warn_links),
+            (VERIFIED_SENDER, settings.verified_sender),
+            (SENDER_PICTURES, settings.sender_pictures),
+            (WEBSITE_ICONS, settings.website_icons),
+        ] {
+            s.set_setting(key, if on { "true" } else { "false" })?;
+        }
+        Ok(())
+    })
 }
 
 const FEATURES: [&str; 6] = [
@@ -185,4 +195,65 @@ pub(crate) fn privacy_stats(days: u32) -> Result<PrivacyStats, EngineError> {
         links_cleaned: t.links,
         suspicious_links: t.suspicious,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(on: bool) -> PrivacySettings {
+        PrivacySettings {
+            block_images: on,
+            stop_pixels: on,
+            clean_links: on,
+            warn_links: on,
+            verified_sender: on,
+            sender_pictures: on,
+            website_icons: on,
+        }
+    }
+
+    fn switches(store: &Store) -> [bool; 7] {
+        let s = read_privacy(store).expect("privacy settings");
+        [
+            s.block_images,
+            s.stop_pixels,
+            s.clean_links,
+            s.warn_links,
+            s.verified_sender,
+            s.sender_pictures,
+            s.website_icons,
+        ]
+    }
+
+    #[test]
+    fn privacy_switches_are_saved_together() {
+        let store = Store::open_in_memory().expect("store");
+        assert!(write_privacy(&store, &all(false)).is_ok());
+        assert_eq!(switches(&store), [false; 7]);
+        assert!(write_privacy(&store, &all(true)).is_ok());
+        assert_eq!(switches(&store), [true; 7]);
+    }
+
+    #[test]
+    fn a_failure_half_way_keeps_every_switch_as_it_was() {
+        let store = Store::open_in_memory().expect("store");
+        assert!(write_privacy(&store, &all(true)).is_ok());
+        // The fifth write is refused, after four have gone through.
+        store
+            .execute_for_tests(&format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON setting
+                 WHEN NEW.key = '{VERIFIED_SENDER}'
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+            ))
+            .expect("trigger");
+        assert!(write_privacy(&store, &all(false)).is_err());
+        assert_eq!(switches(&store), [true; 7]);
+        // The database takes writes again afterwards.
+        store
+            .execute_for_tests("DROP TRIGGER refuse")
+            .expect("drop");
+        assert!(write_privacy(&store, &all(false)).is_ok());
+        assert_eq!(switches(&store), [false; 7]);
+    }
 }

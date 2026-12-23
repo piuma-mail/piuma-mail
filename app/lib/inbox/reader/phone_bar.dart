@@ -84,7 +84,10 @@ class _PhoneBar extends StatelessWidget {
             ),
           ),
           leadingIcon: PiumaIconView(icon, size: 18, color: c.fg),
-          child: Text(label, style: TextStyle(fontSize: 16, color: c.fg)),
+          child: Text(
+            label,
+            style: TextStyle(fontSize: PiumaFontSize.large, color: c.fg),
+          ),
         );
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
@@ -109,7 +112,10 @@ class _PhoneBar extends StatelessWidget {
                     ExcludeSemantics(
                       child: Text(
                         backLabel ?? l.inbox,
-                        style: TextStyle(fontSize: 16, color: c.accentText),
+                        style: TextStyle(
+                          fontSize: PiumaFontSize.large,
+                          color: c.accentText,
+                        ),
                       ),
                     ),
                   ],
@@ -142,7 +148,7 @@ class _PhoneBar extends StatelessWidget {
               padding: const WidgetStatePropertyAll(EdgeInsets.all(4)),
               shape: WidgetStatePropertyAll(
                 RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(PiumaRadius.group),
                   side: BorderSide(color: c.line),
                 ),
               ),

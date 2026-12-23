@@ -8,6 +8,7 @@ import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/bidi.dart';
+import 'civil_date.dart';
 
 /// "Add Friday 10:00 to calendar" under the words that name it, as in
 /// `PhoneInvite`: found on this device, never added without a tap.
@@ -27,10 +28,7 @@ class FoundDateChip extends StatefulWidget {
 
   /// "Friday 10:00" within the week, "Oct 24 10:00" after it.
   static String when(DateTime at, DateTime now, String locale) {
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(at.year, at.month, at.day);
-    final ahead = day.difference(today).inHours / 24;
-    final date = ahead < 7
+    final date = civilDaysBetween(now, at) < 7
         ? DateFormat.EEEE(locale).format(at)
         : DateFormat.MMMd(locale).format(at);
     return '$date ${DateFormat('H:mm', locale).format(at)}';

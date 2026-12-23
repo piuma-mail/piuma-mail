@@ -321,7 +321,7 @@ class _InboxScreenState extends State<InboxScreen> {
       context,
       source: widget.source,
       ask: ask,
-      phone: MediaQuery.sizeOf(context).width < phoneWidth,
+      phone: phoneLayout(MediaQuery.sizeOf(context)),
       now: widget.now,
     );
   }

@@ -126,7 +126,7 @@ class MessageRow extends StatelessWidget {
                             maxLines: 1,
                             overflow: ellipsis,
                             style: TextStyle(
-                              fontSize: 14,
+                              fontSize: PiumaFontSize.medium,
                               height: 1.3,
                               fontWeight: weight,
                               color: c.fg,

@@ -4,7 +4,8 @@ import '../design/motion.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
 
-/// Toggleable filter chip, e.g. "Unread".
+/// Toggleable filter chip, e.g. "Unread": 30 tall, in a touch target of
+/// [PiumaTouch.target].
 class PiumaChip extends StatelessWidget {
   const PiumaChip({
     super.key,
@@ -12,6 +13,10 @@ class PiumaChip extends StatelessWidget {
     required this.selected,
     this.onChanged,
   });
+
+  /// The empty room above and below the chip, inside its touch target.
+  static const room = (PiumaTouch.target - _height) / 2;
+  static const _height = 30.0;
 
   final String label;
   final bool selected;
@@ -26,10 +31,11 @@ class PiumaChip extends StatelessWidget {
       child: PiumaPressable(
         onTap: onChanged == null ? null : () => onChanged!(!selected),
         semanticLabel: label,
+        target: PiumaTouch.target,
         child: AnimatedContainer(
           duration: instant ? Duration.zero : PiumaMotion.press,
           curve: PiumaMotion.curve,
-          height: 30,
+          height: _height,
           padding: const EdgeInsets.symmetric(horizontal: PiumaSpace.s12),
           decoration: BoxDecoration(
             color: selected ? c.soft : const Color(0x00000000),

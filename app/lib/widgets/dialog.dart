@@ -198,7 +198,7 @@ Future<T?> showPiumaPopover<T>(
               padding: const EdgeInsets.all(PiumaSpace.s8),
               decoration: BoxDecoration(
                 color: c.surface,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(PiumaRadius.group),
                 border: Border.all(color: c.line),
                 boxShadow: [
                   BoxShadow(

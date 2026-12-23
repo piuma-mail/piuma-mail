@@ -10,8 +10,10 @@ import '../inbox/sections.dart' show rowTime;
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../mail/translator.dart';
+import '../widgets/button.dart';
 import '../widgets/segments.dart';
 import 'list_options.dart';
+import 'saving.dart';
 import 'settings_screen.dart' show HelperSwitches, SettingsHeader;
 import '../widgets/bidi.dart';
 
@@ -135,13 +137,13 @@ class ReadingPage extends StatelessWidget {
           const SizedBox(height: PiumaSpace.s32),
           Wrap(
             spacing: PiumaSpace.s32,
-            runSpacing: PiumaSpace.s24,
+            runSpacing: PiumaSpace.s24 - PiumaSegments.room,
             children: [
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   heading(l.appearanceDensity),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 10 - PiumaSegments.room),
                   PiumaSegments(
                     label: l.appearanceDensity,
                     items: [
@@ -163,7 +165,7 @@ class ReadingPage extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   heading(l.appearancePreview),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 10 - PiumaSegments.room),
                   PiumaSegments(
                     label: l.appearancePreview,
                     items: [
@@ -182,7 +184,7 @@ class ReadingPage extends StatelessWidget {
           _Example(source: source, phone: phone, now: now),
           const SizedBox(height: PiumaSpace.s32),
           heading(l.readingOpenIn),
-          const SizedBox(height: 10),
+          const SizedBox(height: 10 - PiumaSegments.room),
           PiumaSegments(
             label: l.readingOpenIn,
             items: [
@@ -198,7 +200,7 @@ class ReadingPage extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 8 - PiumaSegments.room),
           Text(
             l.readingOpenInHint,
             style: TextStyle(
@@ -301,7 +303,7 @@ class _ExampleState extends State<_Example> {
           label: l.appearanceExample,
           child: IgnorePointer(
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(PiumaRadius.group),
               child: Container(
                 padding: widget.phone
                     ? EdgeInsets.zero
@@ -309,7 +311,7 @@ class _ExampleState extends State<_Example> {
                 color: c.surface,
                 foregroundDecoration: BoxDecoration(
                   border: Border.all(color: c.line),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(PiumaRadius.group),
                 ),
                 child: Column(
                   children: [
@@ -361,8 +363,11 @@ class _LanguageMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
-    TextStyle style(Color color) =>
-        TextStyle(fontFamily: PiumaFonts.sans, fontSize: 14, color: color);
+    TextStyle style(Color color) => TextStyle(
+      fontFamily: PiumaFonts.sans,
+      fontSize: PiumaFontSize.medium,
+      color: color,
+    );
     final current = items.firstWhere(
       (item) => item.$1 == (selected ?? ''),
       orElse: () => items.first,
@@ -490,6 +495,9 @@ class _DownloadedPairs extends StatefulWidget {
 class _DownloadedPairsState extends State<_DownloadedPairs> {
   List<DownloadedPair> _pairs = const [];
 
+  /// The list couldn't be read: said, with a way to ask again.
+  bool _failed = false;
+
   @override
   void initState() {
     super.initState();
@@ -497,24 +505,63 @@ class _DownloadedPairsState extends State<_DownloadedPairs> {
   }
 
   Future<void> _load() async {
-    final pairs = await Translator.engine.downloaded();
-    if (mounted) setState(() => _pairs = pairs);
+    try {
+      final pairs = await Translator.engine.downloaded();
+      if (!mounted) return;
+      setState(() {
+        _pairs = pairs;
+        _failed = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
   }
 
-  Future<void> _remove(DownloadedPair pair) async {
+  /// The pair leaves the list at once; if it couldn't be deleted it comes
+  /// back, and the person is told.
+  Future<void> _remove(DownloadedPair pair, String name) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final failed = AppLocalizations.of(context).translateRemoveFailed(name);
+    final before = _pairs;
     setState(() => _pairs = [..._pairs]..remove(pair));
     try {
       await Translator.engine.remove(pair);
-    } finally {
-      await _load();
+    } catch (_) {
+      if (mounted) setState(() => _pairs = before);
+      settingsNotice(messenger, failed);
     }
+    if (mounted) await _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_pairs.isEmpty) return const SizedBox.shrink();
+    if (_pairs.isEmpty && !_failed) return const SizedBox.shrink();
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
+    if (_failed) {
+      return Padding(
+        padding: const EdgeInsets.only(top: PiumaSpace.s16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                l.translatePairsFailed,
+                style: PiumaType.small.copyWith(color: c.muted),
+              ),
+            ),
+            const SizedBox(height: PiumaSpace.s8),
+            PiumaButton(
+              label: l.tryAgain,
+              kind: PiumaButtonKind.secondary,
+              size: PiumaButtonSize.compact,
+              onPressed: _load,
+            ),
+          ],
+        ),
+      );
+    }
     final locale = Localizations.localeOf(context).toLanguageTag();
     String name(String code) {
       final n = l.languageName(code);
@@ -523,7 +570,7 @@ class _DownloadedPairsState extends State<_DownloadedPairs> {
 
     final text = TextStyle(
       fontFamily: PiumaFonts.sans,
-      fontSize: 14,
+      fontSize: PiumaFontSize.medium,
       color: c.fg,
     );
     return Padding(
@@ -566,7 +613,13 @@ class _DownloadedPairsState extends State<_DownloadedPairs> {
                       ),
                     ),
                     PiumaPressable(
-                      onTap: () => _remove(pair),
+                      onTap: () => _remove(
+                        pair,
+                        l.translatePair(
+                          bidiArg(context, name(pair.from)),
+                          bidiArg(context, name(pair.to)),
+                        ),
+                      ),
                       semanticLabel: l.translateRemovePair(
                         l.translatePair(
                           bidiArg(context, name(pair.from)),
@@ -639,7 +692,7 @@ class _ThemeCard extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
           decoration: BoxDecoration(
             color: c.surface,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(PiumaRadius.group),
             border: Border.all(color: selected ? c.accent : c.line),
             boxShadow: [
               BoxShadow(
@@ -670,7 +723,7 @@ class _ThemeCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                       color: c.fg,
                     ),

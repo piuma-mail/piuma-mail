@@ -104,7 +104,10 @@ class SelectionPanel extends StatelessWidget {
                 Text(
                   _senders(l),
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 14, color: c.muted),
+                  style: TextStyle(
+                    fontSize: PiumaFontSize.medium,
+                    color: c.muted,
+                  ),
                 ),
                 const SizedBox(height: 28),
                 Wrap(
@@ -259,7 +262,7 @@ class _Stack extends StatelessWidget {
               decoration: BoxDecoration(
                 color: c.surface,
                 border: Border.all(color: c.line),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(PiumaRadius.group),
               ),
             ),
           ),
@@ -283,7 +286,7 @@ class _Stack extends StatelessWidget {
               decoration: BoxDecoration(
                 color: c.surface,
                 border: Border.all(color: c.line),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(PiumaRadius.group),
                 boxShadow: [
                   BoxShadow(
                     color: c.shadow.withValues(alpha: c.shadow.a / 6),
@@ -318,7 +321,7 @@ class _Stack extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             height: 1.45,
                             fontWeight: FontWeight.w600,
                             color: c.fg,
@@ -472,7 +475,7 @@ class _ActionButton extends StatelessWidget {
               child: Text(
                 label,
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   fontWeight: primary ? FontWeight.w600 : FontWeight.w400,
                   color: fg,
                 ),

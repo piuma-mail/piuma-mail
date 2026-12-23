@@ -210,7 +210,7 @@ class SignInCard extends StatelessWidget {
         decoration: BoxDecoration(
           color: c.warnSoft,
           border: Border.all(color: c.warnLine),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(PiumaRadius.group),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -266,7 +266,7 @@ class SignInCard extends StatelessWidget {
                       Text(
                         l.passwordChanged(bidiArg(context, account.email)),
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: PiumaFontSize.medium,
                           height: 1.35,
                           color: c.muted,
                         ),
@@ -316,7 +316,10 @@ class SignInCard extends StatelessWidget {
                         child: ExcludeSemantics(
                           child: Text(
                             l.later,
-                            style: TextStyle(fontSize: 14, color: c.muted),
+                            style: TextStyle(
+                              fontSize: PiumaFontSize.medium,
+                              color: c.muted,
+                            ),
                           ),
                         ),
                       ),
@@ -719,7 +722,11 @@ class _SignInFormState extends State<_SignInForm> {
             if (_oauth case final provider?)
               Text(
                 l.oauthLead(_providerName(provider)),
-                style: TextStyle(fontSize: 14, height: 1.45, color: c.muted),
+                style: TextStyle(
+                  fontSize: PiumaFontSize.medium,
+                  height: 1.45,
+                  color: c.muted,
+                ),
               )
             else
               PiumaTextField(

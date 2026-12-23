@@ -13,6 +13,13 @@ const double railBelow = 1100;
 /// sitting beside it.
 const double stackBelow = 900;
 
+/// Whether a window of [size] takes the phone layout: a narrow one, or a
+/// phone on its side, whose short side is a phone's (too low for the
+/// sidebar). The one place that decides: everything that opens in one
+/// layout or the other asks here.
+bool phoneLayout(Size size) =>
+    size.width < phoneWidth || (touchDevice && size.shortestSide < phoneWidth);
+
 /// What the phone and the desktop layouts share.
 extension _InboxLayout on _InboxScreenState {
   void _toast(
@@ -21,7 +28,7 @@ extension _InboxLayout on _InboxScreenState {
     VoidCallback? onAction,
     Duration? duration,
   }) {
-    final phone = MediaQuery.sizeOf(context).width < phoneWidth;
+    final phone = phoneLayout(MediaQuery.sizeOf(context));
     final messenger = ScaffoldMessenger.of(context)..clearSnackBars();
     final shown = messenger.showSnackBar(
       SnackBar(
@@ -89,13 +96,11 @@ extension _InboxLayout on _InboxScreenState {
 
   Widget _layout(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
-      // A phone on its side keeps the phone layout: its short side is
-      // a phone's, too low for the sidebar.
-      final short = MediaQuery.sizeOf(context).shortestSide < phoneWidth;
-      if (box.maxWidth < phoneWidth || (touchDevice && short)) {
+      if (box.maxWidth < phoneWidth ||
+          phoneLayout(MediaQuery.sizeOf(context))) {
         return _phone(context);
       }
-      final tablet = touchDevice && !short;
+      final tablet = touchDevice;
       _tablet = tablet && box.maxWidth > box.maxHeight;
       _tabletTall = tablet && !_tablet;
       return _desktop(context, box.maxWidth);

@@ -1080,7 +1080,7 @@ class _Note extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
       decoration: BoxDecoration(
         color: c.bg,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1100,7 +1100,10 @@ class _Note extends StatelessWidget {
               children: [
                 Text(
                   text,
-                  style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+                  style: PiumaType.body.copyWith(
+                    fontSize: PiumaFontSize.medium,
+                    color: c.fg,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -1166,7 +1169,7 @@ class _SyncWarning extends StatelessWidget {
         decoration: BoxDecoration(
           color: c.warnSoft,
           border: Border.all(color: urgent ? c.danger : c.warnLine),
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(PiumaRadius.group),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1314,7 +1317,7 @@ Future<void> showExposedPasswords(
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PiumaType.body.copyWith(
-                                fontSize: 14,
+                                fontSize: PiumaFontSize.medium,
                                 color: c.fg,
                               ),
                             ),
@@ -1527,7 +1530,7 @@ class _Rows extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         border: Border.all(color: c.line),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1762,7 +1765,10 @@ class _LinkPanelState extends State<_LinkPanel> {
       invite == null
           ? l.syncLinkBody(bidiArg(context, widget.email))
           : l.syncLinkScan,
-      style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+      style: PiumaType.body.copyWith(
+        fontSize: PiumaFontSize.medium,
+        color: c.fg,
+      ),
     );
     return Container(
       padding: const EdgeInsets.all(24),
@@ -2006,7 +2012,7 @@ class _PhrasePanel extends StatelessWidget {
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontFamily: PiumaFonts.mono,
-                                      fontSize: 14,
+                                      fontSize: PiumaFontSize.medium,
                                       color: c.fg,
                                     ),
                                   ),
@@ -2070,7 +2076,7 @@ class _QuietDanger extends StatelessWidget {
             child: Text(
               label,
               style: PiumaType.body.copyWith(
-                fontSize: 14,
+                fontSize: PiumaFontSize.medium,
                 fontWeight: FontWeight.w500,
                 color: c.danger,
               ),

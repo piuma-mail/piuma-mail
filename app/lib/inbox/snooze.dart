@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import 'civil_date.dart';
 import '../design/icons.dart';
 import '../design/motion.dart';
 import '../design/theme.dart';
@@ -85,11 +86,7 @@ String snoozedRowTime(
   };
 }
 
-int _days(DateTime t, DateTime now) => DateTime(
-  t.year,
-  t.month,
-  t.day,
-).difference(DateTime(now.year, now.month, now.day)).inDays;
+int _days(DateTime t, DateTime now) => civilDaysBetween(now, t);
 
 /// "Snooze until…": the sheet of `FeatureSnooze` on the phone, the same
 /// tiles in a popover under [anchor] on the desktop (`DesktopSnooze`).

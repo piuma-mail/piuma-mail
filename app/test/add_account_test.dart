@@ -131,6 +131,108 @@ Finder _field(String label) => find.descendant(
 );
 
 void main() {
+  group('in a narrow window', () {
+    /// Every step in [width], none of them wider than its page.
+    Future<void> steps(WidgetTester tester, double width, Locale locale) async {
+      final where = 'at $width in $locale';
+      Future<void> fits(String step) async {
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$step $where');
+      }
+
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Future<void> open(AccountPreset? preset) async {
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpWidget(
+          PiumaApp(
+            locale: locale,
+            home: (_, _) => AddAccountScreen(
+              source: _Connecting(),
+              onDone: (_) {},
+              onCancel: () {},
+              now: () => _now,
+              preset: preset,
+            ),
+          ),
+        );
+      }
+
+      await open(null);
+      await fits('the address');
+      await tester.enterText(find.byType(TextField).first, 'matteo@studio.it');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await fits('the settings found');
+      await tester.enterText(find.byType(TextField).at(0), 'carta-120-opaca');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.settleBesideWaves();
+      expect(tester.takeException(), isNull, reason: 'connected $where');
+
+      const imap = AccountPreset(
+        email: 'matteo@studio.it',
+        imapHost: 'imap.studio.it',
+        smtpHost: 'smtp.studio.it',
+      );
+      await open(imap);
+      await fits('manual setup');
+      // The hosts have room to read, not a sliver.
+      for (final host in ['IMAP server', 'SMTP server']) {
+        if (locale.languageCode != 'en') continue;
+        expect(tester.getSize(_field(host)).width, greaterThan(180));
+      }
+      await open(const AccountPreset(email: 'matteo@studio.it', jmap: true));
+      await fits('manual setup with JMAP');
+    }
+
+    for (final width in [600.0, 700.0, 799.0, 800.0, 834.0, 900.0, 1024.0]) {
+      testWidgets('nothing overflows at ${width.round()}', (tester) async {
+        for (final locale in const [Locale('en'), Locale('de'), Locale('fr')]) {
+          await steps(tester, width, locale);
+        }
+      });
+    }
+
+    testWidgets('one column under 800, two from there', (tester) async {
+      for (final (width, beside) in [(799.0, false), (800.0, true)]) {
+        await tester.pumpWidget(const SizedBox());
+        await _pump(tester, size: Size(width, 900));
+        final form = tester.getRect(find.text('What’s your email?'));
+        final accounts = tester.getRect(find.text('YOUR ACCOUNTS'));
+        expect(accounts.left > form.left + 100, beside, reason: '$width');
+        expect(accounts.top > form.bottom + 100, !beside, reason: '$width');
+      }
+    });
+
+    testWidgets('manual setup golden at 600', (tester) async {
+      tester.view.physicalSize = const Size(600, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => AddAccountScreen(
+            source: DemoMailSource(now: _now),
+            onDone: (_) {},
+            now: () => _now,
+            preset: const AccountPreset(
+              email: 'matteo@studio.it',
+              name: 'Studio',
+              imapHost: 'imap.studio.it',
+              smtpHost: 'smtp.studio.it',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/add_account_manual_narrow_light.png'),
+      );
+    }, tags: ['golden']);
+  });
+
   testWidgets('the address comes first', (tester) async {
     await _pump(tester);
     expect(find.text('What’s your email?'), findsOneWidget);

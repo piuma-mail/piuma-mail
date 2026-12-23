@@ -212,7 +212,7 @@ class _PickDateTimeState extends State<PickDateTime> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 16,
+                  fontSize: PiumaFontSize.large,
                   fontWeight: FontWeight.w600,
                   color: ahead ? c.onAccent : c.muted,
                 ),
@@ -576,7 +576,10 @@ class _TimeField extends StatelessWidget {
             keyboardType: TextInputType.datetime,
             textAlign: TextAlign.center,
             cursorColor: c.accent,
-            style: PiumaType.mono.copyWith(fontSize: 14, color: c.fg),
+            style: PiumaType.mono.copyWith(
+              fontSize: PiumaFontSize.medium,
+              color: c.fg,
+            ),
             decoration: const InputDecoration.collapsed(hintText: ''),
           ),
         ),

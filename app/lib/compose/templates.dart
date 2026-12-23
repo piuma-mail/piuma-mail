@@ -159,7 +159,7 @@ class _TemplatePickerState extends State<TemplatePicker> {
                   child: Text(
                     '/',
                     style: PiumaType.mono.copyWith(
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       color: c.muted,
                     ),
                   ),

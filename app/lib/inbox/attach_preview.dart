@@ -568,7 +568,7 @@ class _AttachPreviewState extends State<AttachPreview> {
                 _extension(_file.file.name),
                 style: TextStyle(
                   fontFamily: PiumaFonts.mono,
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w500,
                   color: c.muted,
                 ),
@@ -1001,7 +1001,7 @@ class _CantShow extends StatelessWidget {
           textAlign: TextAlign.center,
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 14,
+            fontSize: PiumaFontSize.medium,
             color: onDark ? PiumaColors.dark.muted : c.muted,
           ),
         ),
