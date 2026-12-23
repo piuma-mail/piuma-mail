@@ -16,6 +16,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, StatusCode};
 use roxmltree::{Document, Node};
 use url::Url;
@@ -613,28 +614,67 @@ impl Dav {
     ) -> Result<Answer> {
         let method =
             Method::from_bytes(method.as_bytes()).map_err(|e| DavError::Protocol(e.to_string()))?;
+        let mut headers = HeaderMap::new();
+        if let Some(depth) = depth {
+            let depth =
+                HeaderValue::from_str(depth).map_err(|e| DavError::Protocol(e.to_string()))?;
+            headers.insert("Depth", depth);
+        }
+        if !body.is_empty() {
+            headers.insert(
+                reqwest::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/xml; charset=utf-8"),
+            );
+        }
+        self.follow(method, url, headers, body).await
+    }
+
+    /// Puts something new at `url`, unless something is there already (the
+    /// answer is then 412). Redirects are followed as [`Self::send`] does,
+    /// each hop with the same method, `Content-Type`, `If-None-Match` and
+    /// body, and never out of the trusted servers.
+    pub async fn put_new(&self, url: &str, content_type: &str, body: &str) -> Result<Answer> {
+        let content_type =
+            HeaderValue::from_str(content_type).map_err(|e| DavError::Protocol(e.to_string()))?;
+        let headers = HeaderMap::from_iter([
+            (reqwest::header::CONTENT_TYPE, content_type),
+            (
+                reqwest::header::IF_NONE_MATCH,
+                HeaderValue::from_static("*"),
+            ),
+        ]);
+        self.follow(Method::PUT, url, headers, body).await
+    }
+
+    /// The request of [`Self::send`] and [`Self::put_new`], signed in and
+    /// made again at each address a redirect gives.
+    async fn follow(
+        &self,
+        method: Method,
+        url: &str,
+        headers: HeaderMap,
+        body: &str,
+    ) -> Result<Answer> {
         let first = Url::parse(url).map_err(|e| DavError::Protocol(e.to_string()))?;
         if !self.allows_url(&first) {
             return Err(DavError::Untrusted(url.to_owned()));
         }
         let mut url = url.to_owned();
         for _ in 0..6 {
-            let mut request = self.http.request(method.clone(), &url);
-            if let Some(depth) = depth {
-                request = request.header("Depth", depth);
-            }
+            let mut request = self
+                .http
+                .request(method.clone(), &url)
+                .headers(headers.clone())
+                .header(reqwest::header::AUTHORIZATION, &self.authorization);
             if !body.is_empty() {
-                request = request
-                    .header(
-                        reqwest::header::CONTENT_TYPE,
-                        "application/xml; charset=utf-8",
-                    )
-                    .body(body.to_owned());
+                request = request.body(body.to_owned());
             }
-            request = request.header(reqwest::header::AUTHORIZATION, &self.authorization);
             let mut response = request.send().await.map_err(|e| self.failed(&url, e))?;
             let status = response.status();
-            if status.is_redirection() {
+            // 303 answers a write that was done with a page to read: not
+            // somewhere to write it again.
+            let elsewhere = status == StatusCode::SEE_OTHER && method == Method::PUT;
+            if status.is_redirection() && !elsewhere {
                 let Some(next) = response
                     .headers()
                     .get(reqwest::header::LOCATION)

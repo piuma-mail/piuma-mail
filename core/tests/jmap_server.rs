@@ -61,6 +61,25 @@ struct Server {
     /// The identities (id, address) when not the usual three; an address
     /// may be a wildcard, `*@domain`.
     identities: Option<Vec<(String, String)>>,
+    /// What is wrong with the listings of a folder's ids.
+    listing: Fault,
+    /// How many pages of ids it gave.
+    pages: usize,
+}
+
+/// How a server's listing of a folder falls short.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    #[default]
+    None,
+    /// No `total`, though asked.
+    NoTotal,
+    /// The first page, then nothing, of the `total` it says.
+    Cut,
+    /// The folder changes state before every page.
+    Restless,
+    /// The folder changes state once, before the second page.
+    MovedOnce,
 }
 
 impl Server {
@@ -320,13 +339,34 @@ impl Server {
                 let position = args["position"].as_u64().unwrap_or(0) as usize;
                 let limit = args["limit"].as_u64().unwrap() as usize;
                 let limit = if search { limit } else { limit.min(QUERY_CAP) };
-                let page: Vec<&String> = ids
+                let mut page: Vec<String> = ids
                     .iter()
                     .skip(position)
                     .take(limit)
-                    .map(|(id, _)| *id)
+                    .map(|(id, _)| (*id).clone())
                     .collect();
-                one(json!({ "ids": page, "total": total, "position": position }))
+                let mut state = ids
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>()
+                    .join("-");
+                if search {
+                    return one(json!({ "ids": page, "total": total, "position": position }));
+                }
+                self.pages += 1;
+                match self.listing {
+                    Fault::Cut if position > 0 => page.clear(),
+                    Fault::Restless => state = format!("{state}.{}", self.pages),
+                    Fault::MovedOnce if self.pages > 1 => state.push('!'),
+                    _ => {}
+                }
+                let mut answer = json!({
+                    "ids": page, "total": total, "position": position, "queryState": state,
+                });
+                if self.listing == Fault::NoTotal {
+                    answer.as_object_mut().unwrap().remove("total");
+                }
+                one(answer)
             }
             "Email/get" => {
                 let properties: Vec<String> =
@@ -566,6 +606,13 @@ async fn serve(state: Arc<Mutex<Server>>, mut tcp: TcpStream, port: u16) {
                         b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /jmap/session\r\nContent-Length: 0\r\n\r\n",
                     )
                     .await;
+            }
+            // A domain whose well-known address leads to another host.
+            ("GET", "/elsewhere/.well-known/jmap") => {
+                let head = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:{port}/jmap/session\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = tcp.write_all(head.as_bytes()).await;
             }
             ("GET", "/jmap/session") => {
                 let mut capabilities = json!({ "urn:ietf:params:jmap:core": { "maxObjectsInGet": 3, "maxSizeUpload": 1_000_000 } });
@@ -1453,6 +1500,60 @@ async fn finds_a_session_from_the_well_known_address() {
     );
     let nothing = cfg.session_url.replace("/jmap/session", "/nothing");
     assert_eq!(discover_at(&nothing).await, None);
+    // Another host is not taken on a redirect's word, though it answers.
+    let elsewhere = cfg
+        .session_url
+        .replace("/jmap/session", "/elsewhere/.well-known/jmap");
+    assert_eq!(discover_at(&elsewhere).await, None);
+}
+
+/// Syncs the inbox whole, then again with a message gone from the server,
+/// one new and listings with this fault. Gives how many messages were
+/// removed and added, and the pages of ids it took.
+async fn synced_with(fault: Fault) -> (usize, usize, usize) {
+    let (server, cfg) = start().await;
+    let (store, account) = store_with_account(&cfg);
+    let mut client = Client::open(&cfg).await.unwrap();
+    client
+        .sync_mailbox(&store, account, "INBOX", |_, _| {})
+        .await
+        .unwrap();
+    {
+        let mut s = server.lock().unwrap();
+        s.emails.remove("M3");
+        s.add("mb-in", "Leo <leo@example.org>", "Tickets", 6, false);
+        s.listing = fault;
+        s.pages = 0;
+    }
+    let report = client
+        .sync_mailbox(&store, account, "INBOX", |_, _| {})
+        .await
+        .unwrap();
+    let kept = subjects(&store, Folder::Inbox);
+    assert!(kept.contains(&"Tickets".to_owned()), "new mail still comes");
+    // The oldest is on the last page: a listing cut short leaves it out.
+    assert!(kept.contains(&"Note 1".to_owned()));
+    assert_eq!(kept.contains(&"Note 3".to_owned()), report.removed == 0);
+    let pages = server.lock().unwrap().pages;
+    (report.removed, report.added, pages)
+}
+
+#[tokio::test]
+async fn a_partial_listing_never_removes_mail() {
+    // Five messages, two ids a page.
+    assert_eq!(synced_with(Fault::None).await, (1, 1, 3));
+    assert_eq!(synced_with(Fault::Cut).await, (0, 1, 2));
+    // Never still: two tries given up at their second page, then one read
+    // to the end, whose gaps mean nothing.
+    assert_eq!(synced_with(Fault::Restless).await, (0, 1, 7));
+}
+
+#[tokio::test]
+async fn a_listing_is_read_to_its_end_without_a_total_and_again_when_it_moves() {
+    // The fourth page is empty, and says the list ended.
+    assert_eq!(synced_with(Fault::NoTotal).await, (1, 1, 4));
+    // Given up at the second page, then whole.
+    assert_eq!(synced_with(Fault::MovedOnce).await, (1, 1, 5));
 }
 
 #[tokio::test]

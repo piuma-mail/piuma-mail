@@ -290,7 +290,11 @@ async fn mx_hosts(domain: &str) -> Vec<String> {
     mx.into_iter().map(|(_, host)| host).collect()
 }
 
-/// Reads a Thunderbird autoconfig file from `url`.
+/// The most an autoconfig file may weigh; real ones take a few kilobytes.
+const CONFIG_MAX: usize = 512 * 1024;
+
+/// Reads a Thunderbird autoconfig file from `url`; None for one larger
+/// than [`CONFIG_MAX`].
 pub async fn from_url(url: &str, email: &str) -> Option<Settings> {
     let client = crate::tls::http_client()
         .timeout(Duration::from_secs(6))
@@ -301,7 +305,9 @@ pub async fn from_url(url: &str, email: &str) -> Option<Settings> {
     if !response.status().is_success() {
         return None;
     }
-    let xml = response.text().await.ok()?;
+    let xml = crate::http_body::text_capped(response, CONFIG_MAX)
+        .await
+        .ok()?;
     parse(&xml, email, Source::Published)
 }
 
