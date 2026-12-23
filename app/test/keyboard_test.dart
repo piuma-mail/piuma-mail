@@ -168,6 +168,89 @@ void main() {
       expect(_rings(tester), isEmpty);
     });
 
+    /// Asks for [ActivateIntent] from a pressable with a focusable child.
+    Future<List<String>> activate(
+      WidgetTester tester, {
+      required bool enabled,
+      required bool child,
+    }) async {
+      final pressed = <String>[];
+      final inside = FocusNode();
+      addTearDown(inside.dispose);
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => Actions(
+            actions: {
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) => pressed.add('around'),
+              ),
+              ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+                onInvoke: (_) => pressed.add('around'),
+              ),
+            },
+            child: Center(
+              child: PiumaPressable(
+                semanticLabel: 'one',
+                onTap: enabled ? () => pressed.add('one') : null,
+                child: Focus(
+                  focusNode: inside,
+                  child: const SizedBox(width: 80, height: 40),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (child) {
+        inside.requestFocus();
+      } else {
+        inside.parent!.requestFocus();
+      }
+      await tester.pumpAndSettle();
+      final at = FocusManager.instance.primaryFocus!;
+      expect(at == inside, child);
+      Actions.maybeInvoke(at.context!, const ActivateIntent());
+      Actions.maybeInvoke(at.context!, const ButtonActivateIntent());
+      return pressed;
+    }
+
+    testWidgets('answers ActivateIntent only for itself', (tester) async {
+      expect(await activate(tester, enabled: true, child: false), [
+        'one',
+        'one',
+      ]);
+      expect(await activate(tester, enabled: true, child: true), [
+        'around',
+        'around',
+      ]);
+      expect(await activate(tester, enabled: false, child: true), [
+        'around',
+        'around',
+      ]);
+    });
+
+    testWidgets('too small for a ring inside it, draws none', (tester) async {
+      _highlight(FocusHighlightStrategy.alwaysTraditional);
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => Center(
+            child: ClipRect(
+              child: PiumaPressable(
+                semanticLabel: 'one',
+                onTap: () {},
+                child: const SizedBox(width: 4, height: 4),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _tabTo(tester, _pressable('one'));
+      expect(_rings(tester), hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('is passed over while it does nothing', (tester) async {
       await two(tester, enabled: false);
       for (var i = 0; i < 4; i++) {

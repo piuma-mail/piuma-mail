@@ -2177,7 +2177,7 @@ class _Connected extends StatelessWidget {
           padding: const EdgeInsets.all(PiumaSpace.s16),
           decoration: BoxDecoration(
             border: Border.all(color: c.line),
-            borderRadius: BorderRadius.circular(PiumaRadius.card + 2),
+            borderRadius: BorderRadius.circular(PiumaRadius.group),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2198,8 +2198,7 @@ class _Connected extends StatelessWidget {
                           style: TextStyle(
                             fontSize: PiumaFontSize.medium,
                             fontWeight: FontWeight.w600,
-                            // White on the account's color in both themes.
-                            color: PiumaColors.light.onAccent,
+                            color: inkOn(account.color),
                           ),
                         ),
                       ),

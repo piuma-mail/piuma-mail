@@ -11,6 +11,8 @@ import 'package:piuma_mail/l10n/app_localizations.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/settings/saving.dart';
 import 'package:piuma_mail/settings/settings_screen.dart';
+import 'package:piuma_mail/settings/signatures_page.dart';
+import 'package:piuma_mail/settings/templates_page.dart';
 import 'package:piuma_mail/widgets/switch.dart';
 
 final _now = DateTime(2026, 10, 15, 10, 30);
@@ -51,9 +53,21 @@ class _Broken extends DemoMailSource {
       _write(() => super.setCheckConflicts(on));
   @override
   Future<void> setFindDates(bool on) => _write(() => super.setFindDates(on));
+
+  /// Holds the calendars' saves until the test ends them, when set.
+  List<Completer<void>>? saves;
+
   @override
-  Future<void> setCalendarAvailability(int id, bool on) =>
-      _write(() => super.setCalendarAvailability(id, on));
+  Future<void> setCalendarAvailability(int id, bool on) async {
+    if (saves case final saves?) {
+      final save = Completer<void>();
+      saves.add(save);
+      await save.future;
+      return super.setCalendarAvailability(id, on);
+    }
+    return _write(() => super.setCalendarAvailability(id, on));
+  }
+
   @override
   Future<void> setReplyAsWritten(bool on) =>
       _write(() => super.setReplyAsWritten(on));
@@ -212,6 +226,46 @@ void main() {
     await _forget(tester);
   });
 
+  testWidgets('a calendar’s crossed changes end as they were kept', (
+    tester,
+  ) async {
+    final source = await _show(tester, SettingsSection.calendars);
+    final calendar = (await source.calendarSources()).first.calendars.first;
+    final before = calendar.availability;
+    final label = tester
+        .widgetList<PiumaSwitch>(find.byType(PiumaSwitch))
+        .map((s) => s.label)
+        .firstWhere((label) => label.contains(calendar.name));
+    void turn(bool on) =>
+        tester.widget<PiumaSwitch>(_switch(label)).onChanged!(on);
+    Future<List<Completer<void>>> twice() async {
+      final saves = source.saves = [];
+      turn(!before);
+      await tester.pump();
+      turn(before);
+      await tester.pump();
+      return saves;
+    }
+
+    // The first fails after the second was kept.
+    var saves = await twice();
+    saves[1].complete();
+    await tester.pump();
+    saves[0].completeError(StateError('disk full'));
+    await tester.pumpAndSettle();
+    expect(_on(tester, label), before);
+    await _forget(tester);
+
+    // Both fail.
+    saves = await twice();
+    saves[0].completeError(StateError('disk full'));
+    await tester.pump();
+    saves[1].completeError(StateError('disk full'));
+    await tester.pumpAndSettle();
+    expect(_on(tester, label), before);
+    await _forget(tester);
+  });
+
   group('downloaded languages', () {
     late _Pairs engine;
     setUp(() => Translator.engine = engine = _Pairs());
@@ -312,6 +366,20 @@ void main() {
       expect(closed, 0);
       expect(find.byType(PrivacyPage), findsNothing);
       expect(first, findsOneWidget);
+      await esc(tester);
+      expect(closed, 1);
+    });
+
+    testWidgets('goes from the templates to Writing first', (tester) async {
+      var closed = 0;
+      await _show(tester, SettingsSection.templates, onBack: () => closed++);
+      expect(find.byType(TemplatesPage), findsOneWidget);
+      await esc(tester);
+      expect(find.byType(TemplatesPage), findsNothing);
+      expect(find.byType(SignaturesPage), findsOneWidget);
+      await esc(tester);
+      expect(find.byType(SignaturesPage), findsNothing);
+      expect((closed, first.evaluate().length), (0, 1));
       await esc(tester);
       expect(closed, 1);
     });

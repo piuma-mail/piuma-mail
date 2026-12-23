@@ -122,6 +122,8 @@ class RenderFocusRing extends RenderProxyBox {
     const width = PiumaFocusRing.width, gap = PiumaFocusRing.gap;
     void line(double out, Color color) {
       final box = (Offset.zero & size).inflate(out - width / 2);
+      // Too small to hold a line inside it.
+      if (box.width <= 0 || box.height <= 0) return;
       final corners = _corners;
       Radius at(Radius r) => Radius.circular(
         (r.x + out - width / 2).clamp(0, box.shortestSide / 2),

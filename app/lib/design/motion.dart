@@ -216,20 +216,23 @@ class _PiumaPressableState extends State<PiumaPressable> {
   final _focus = FocusNode(debugLabel: 'PiumaPressable');
   bool _down = false;
   bool _ring = false;
+  bool _focused = false;
 
   /// What moves the focus around asks for these (a TV remote, a switch
-  /// device); the keys themselves are read in [_key].
+  /// device); the keys themselves are read in [_key]. Like the keys, they
+  /// are for this control alone: with the focus on one inside it, or with
+  /// nothing to do, they go on to whatever is around.
   late final _actions = <Type, Action<Intent>>{
-    ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _press()),
-    ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
-      onInvoke: (_) => _press(),
-    ),
+    ActivateIntent: _PressAction<ActivateIntent>(this),
+    ButtonActivateIntent: _PressAction<ButtonActivateIntent>(this),
   };
+
+  bool get _answers => widget.onTap != null && _focus.hasPrimaryFocus;
 
   @override
   void initState() {
     super.initState();
-    _focus.addListener(_showRing);
+    _focus.addListener(_follow);
     FocusManager.instance.addHighlightModeListener(_modeChanged);
   }
 
@@ -240,28 +243,29 @@ class _PiumaPressableState extends State<PiumaPressable> {
     super.dispose();
   }
 
-  void _modeChanged(FocusHighlightMode _) => _showRing();
+  void _modeChanged(FocusHighlightMode _) => _follow();
 
   /// The ring is for the keyboard, and for this control alone, not for
   /// one inside it.
-  void _showRing() {
+  void _follow() {
+    final focused = _focus.hasPrimaryFocus;
     final ring =
-        _focus.hasPrimaryFocus &&
+        focused &&
         FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
-    if (mounted && ring != _ring) setState(() => _ring = ring);
+    if (!mounted || (ring == _ring && focused == _focused)) return;
+    setState(() {
+      _ring = ring;
+      _focused = focused;
+    });
   }
 
-  Object? _press() {
-    widget.onTap?.call();
-    return null;
-  }
+  void _press() => widget.onTap?.call();
 
   /// Enter and Space, read here so they press this control before any
   /// meaning the page around it gives them (Enter in search, for one).
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     final keys = HardwareKeyboard.instance;
-    if (!node.hasPrimaryFocus ||
-        widget.onTap == null ||
+    if (!_answers ||
         event is KeyUpEvent ||
         keys.isControlPressed ||
         keys.isMetaPressed ||
@@ -326,7 +330,9 @@ class _PiumaPressableState extends State<PiumaPressable> {
         onTapCancel: () => _set(false),
         onTap: widget.onTap,
         child: Actions(
-          actions: _actions,
+          // Not there at all otherwise: an intent stops at the first action it
+          // finds, even one that is disabled.
+          actions: enabled && _focused ? _actions : const {},
           child: Focus(
             focusNode: _focus,
             canRequestFocus: enabled,
@@ -342,4 +348,16 @@ class _PiumaPressableState extends State<PiumaPressable> {
       ),
     );
   }
+}
+
+class _PressAction<T extends Intent> extends Action<T> {
+  _PressAction(this._of);
+
+  final _PiumaPressableState _of;
+
+  @override
+  bool isEnabled(T intent) => _of._answers;
+
+  @override
+  void invoke(T intent) => _of._press();
 }

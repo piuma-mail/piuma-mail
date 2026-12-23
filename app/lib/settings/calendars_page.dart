@@ -55,6 +55,7 @@ class _CalendarsPageState extends State<CalendarsPage> {
       if (!mounted) return;
       setState(() {
         _sources = sources;
+        _checked.clear();
         _suggestions = [
           ..._suggestions.where((s) => _linked.contains(s.accountId)),
           ...suggestions.where(
@@ -78,13 +79,20 @@ class _CalendarsPageState extends State<CalendarsPage> {
     await _load();
   }
 
-  Future<void> _availability(MailCalendar c, bool on) async {
-    _showAvailability(c, on);
-    final saved = await trySaving(
+  /// Each calendar's switch on its own, for changes that cross on the way.
+  final _checked = <int, SavedSetting<bool>>{};
+
+  Future<void> _availability(MailCalendar c, bool on) {
+    final setting = _checked[c.id] ??= SavedSetting(c.availability);
+    return setting.change(
       context,
-      () => widget.source.setCalendarAvailability(c.id, on),
+      on,
+      setState: (change) {
+        change();
+        _showAvailability(c, setting.value);
+      },
+      save: (on) => widget.source.setCalendarAvailability(c.id, on),
     );
-    if (!saved && mounted) _showAvailability(c, !on);
   }
 
   void _showAvailability(MailCalendar c, bool on) => setState(() {

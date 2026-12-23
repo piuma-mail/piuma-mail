@@ -217,11 +217,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadSummary();
   }
 
-  /// Esc on the desktop goes back one page at a time, and closes Settings
-  /// from its first one.
+  /// Esc on the desktop goes back one page at a time (a page inside a
+  /// section to that section first), and closes Settings from its first one.
   void _escape() {
     if (_section != SettingsSection.accounts) {
-      setState(() => _section = SettingsSection.accounts);
+      final parent = _navSection;
+      setState(
+        () => _section = parent == _section ? SettingsSection.accounts : parent,
+      );
     } else if (_account == null) {
       widget.onBack();
     } else {
