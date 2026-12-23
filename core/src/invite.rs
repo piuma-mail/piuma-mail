@@ -422,13 +422,642 @@ pub fn parse(ics: &str) -> Option<Invite> {
 }
 
 /// Every event in a calendar, as a CalDAV server or an .ics feed gives
-/// them; those that can't be read are left out.
+/// them; those that can't be read are left out. Does not expand `RRULE`s;
+/// use [`events_in`] when checking availability across a time window.
 pub fn events(ics: &str) -> Vec<Invite> {
     let all = lines(ics);
     let zones = zones(&all);
     event_lines(&all)
         .iter()
         .filter_map(|e| event(&all, &zones, e))
+        .collect()
+}
+
+/// Every non-cancelled event occurrence in a calendar overlapping
+/// `[from, to)` (Unix seconds), expanding `RRULE`, `RDATE`, `EXDATE`, and
+/// `RECURRENCE-ID` overrides safely within bounded iteration limits.
+pub fn events_in(ics: &str, from: i64, to: i64) -> Vec<Invite> {
+    if to <= from {
+        return Vec::new();
+    }
+    let all = lines(ics);
+    let zones = zones(&all);
+    let raw_events = event_lines(&all);
+
+    // Collect RECURRENCE-ID overrides so master events skip overridden instances.
+    let mut overrides: std::collections::HashMap<String, std::collections::HashSet<i64>> =
+        std::collections::HashMap::new();
+    for ev in &raw_events {
+        let Some(uid) = ev.iter().find(|l| l.name == "UID").map(|l| l.value.trim()) else {
+            continue;
+        };
+        if let Some(rec_line) = ev.iter().find(|l| l.name == "RECURRENCE-ID") {
+            if let Some((start, is_date, _)) = resolve_line_time(rec_line, &zones) {
+                let key = if is_date {
+                    start.div_euclid(86_400) * 86_400
+                } else {
+                    start
+                };
+                overrides.entry(uid.to_owned()).or_default().insert(key);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for ev in &raw_events {
+        let Some(base) = event(&all, &zones, ev) else {
+            continue;
+        };
+        if base.method == Method::Cancel {
+            continue;
+        }
+        let has_recurrence_id = ev.iter().any(|l| l.name == "RECURRENCE-ID");
+        let has_rrule = ev.iter().any(|l| l.name == "RRULE");
+        let has_rdate = ev.iter().any(|l| l.name == "RDATE");
+        if has_recurrence_id || (!has_rrule && !has_rdate) {
+            if overlaps(base.start, base.end, from, to) {
+                out.push(base);
+            }
+            continue;
+        }
+        let excluded = overrides.get(&base.uid);
+        out.extend(expand_event(&base, ev, &zones, excluded, from, to));
+    }
+    out
+}
+
+fn overlaps(start: i64, end: i64, from: i64, to: i64) -> bool {
+    if end > start {
+        start < to && end > from
+    } else {
+        start >= from && start < to
+    }
+}
+
+fn resolve_line_time(l: &Line, zones: &[Zone]) -> Option<(i64, bool, bool)> {
+    resolve_value_time(&l.value, l.param("TZID"), zones)
+}
+
+fn resolve_value_time(
+    value: &str,
+    tzid: Option<&str>,
+    zones: &[Zone],
+) -> Option<(i64, bool, bool)> {
+    let (local, date, utc) = date_time(value)?;
+    if date || utc {
+        return Some((local, date, !utc && !date));
+    }
+    let zone = tzid.and_then(|id| zones.iter().find(|z| z.id == id));
+    match zone.and_then(|z| z.offset_at(local)) {
+        Some(offset) => Some((local - offset, false, false)),
+        None => Some((local, false, true)),
+    }
+}
+
+/// Hard safety bounds for recurrence expansion against pathological `.ics` inputs.
+const MAX_RRULE_STEPS: usize = 20_000;
+const MAX_RRULE_OCCURRENCES: usize = 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Freq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ByDaySpec {
+    ord: Option<i32>,
+    weekday: u32,
+}
+
+#[derive(Debug, Clone)]
+struct RRuleSpec {
+    freq: Freq,
+    interval: i64,
+    count: Option<usize>,
+    until: Option<(i64, bool, bool)>,
+    by_day: Vec<ByDaySpec>,
+    by_month_day: Vec<i32>,
+    by_month: Vec<u32>,
+    wkst: u32,
+}
+
+fn parse_weekday(day: &str) -> Option<u32> {
+    ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+        .iter()
+        .position(|d| d.eq_ignore_ascii_case(day.trim()))
+        .map(|i| i as u32)
+}
+
+fn parse_by_day_spec(value: &str) -> Option<ByDaySpec> {
+    let value = value.trim();
+    let split = value.len().checked_sub(2)?;
+    let (ord_str, day_str) = value.split_at_checked(split)?;
+    let weekday = parse_weekday(day_str)?;
+    let ord = match ord_str.trim_start_matches('+') {
+        "" => None,
+        s => {
+            let n: i32 = s.parse().ok()?;
+            if n == 0 || n.abs() > 53 {
+                return None;
+            }
+            Some(n)
+        }
+    };
+    Some(ByDaySpec { ord, weekday })
+}
+
+fn parse_rrule(value: &str) -> Option<RRuleSpec> {
+    let mut freq = None;
+    let mut interval: i64 = 1;
+    let mut count = None;
+    let mut until = None;
+    let mut by_day = Vec::new();
+    let mut by_month_day = Vec::new();
+    let mut by_month = Vec::new();
+    let mut wkst = 1; // Monday default per RFC 5545.
+
+    for part in value.trim().split(';') {
+        if part.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        match k.trim().to_ascii_uppercase().as_str() {
+            "FREQ" => {
+                freq = match v.trim().to_ascii_uppercase().as_str() {
+                    "DAILY" => Some(Freq::Daily),
+                    "WEEKLY" => Some(Freq::Weekly),
+                    "MONTHLY" => Some(Freq::Monthly),
+                    "YEARLY" => Some(Freq::Yearly),
+                    _ => return None,
+                };
+            }
+            "INTERVAL" => {
+                let n: i64 = v.trim().parse().ok()?;
+                if !(1..=10_000).contains(&n) {
+                    return None;
+                }
+                interval = n;
+            }
+            "COUNT" => {
+                let n: usize = v.trim().parse().ok()?;
+                count = Some(n);
+            }
+            "UNTIL" => {
+                until = date_time(v.trim());
+            }
+            "BYDAY" => {
+                for item in v.split(',') {
+                    if let Some(spec) = parse_by_day_spec(item) {
+                        by_day.push(spec);
+                    }
+                }
+            }
+            "BYMONTHDAY" => {
+                for item in v.split(',') {
+                    if let Ok(d) = item.trim().parse::<i32>() {
+                        if (-31..=31).contains(&d) && d != 0 {
+                            by_month_day.push(d);
+                        }
+                    }
+                }
+            }
+            "BYMONTH" => {
+                for item in v.split(',') {
+                    if let Ok(m) = item.trim().parse::<u32>() {
+                        if (1..=12).contains(&m) {
+                            by_month.push(m);
+                        }
+                    }
+                }
+            }
+            "WKST" => {
+                if let Some(w) = parse_weekday(v) {
+                    wkst = w;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    by_month.sort_unstable();
+    by_month.dedup();
+    Some(RRuleSpec {
+        freq: freq?,
+        interval,
+        count,
+        until,
+        by_day,
+        by_month_day,
+        by_month,
+        wkst,
+    })
+}
+
+fn weekday_of(day: i64) -> u32 {
+    (day + 4).rem_euclid(7) as u32
+}
+
+/// Resolves matching day numbers inside `(year, month)` for BYMONTHDAY / BYDAY.
+fn month_candidate_days(
+    year: i32,
+    month: u32,
+    default_dom: u32,
+    by_month_day: &[i32],
+    by_day: &[ByDaySpec],
+) -> Vec<i64> {
+    let dim = days_in(year, month);
+    let mut out = Vec::new();
+    if !by_month_day.is_empty() {
+        for &md in by_month_day {
+            let dom = if md > 0 {
+                md as u32
+            } else {
+                let target = dim as i32 + 1 + md;
+                if target < 1 {
+                    continue;
+                }
+                target as u32
+            };
+            if dom >= 1 && dom <= dim {
+                let d = days(year, month, dom);
+                if by_day.is_empty() || by_day.iter().any(|bd| bd.weekday == weekday_of(d)) {
+                    out.push(d);
+                }
+            }
+        }
+    } else if !by_day.is_empty() {
+        let first = days(year, month, 1);
+        for bd in by_day {
+            let mut matching = Vec::new();
+            for offset in 0..dim {
+                let d = first + offset as i64;
+                if weekday_of(d) == bd.weekday {
+                    matching.push(d);
+                }
+            }
+            match bd.ord {
+                None => out.extend(matching),
+                Some(n) if n > 0 => {
+                    if let Some(&d) = matching.get((n - 1) as usize) {
+                        out.push(d);
+                    }
+                }
+                Some(n) => {
+                    let from_end = n.unsigned_abs() as usize;
+                    if from_end <= matching.len() {
+                        out.push(matching[matching.len() - from_end]);
+                    }
+                }
+            }
+        }
+    } else if default_dom <= dim {
+        out.push(days(year, month, default_dom));
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn expand_event(
+    base: &Invite,
+    ev: &[Line],
+    zones: &[Zone],
+    overridden: Option<&std::collections::HashSet<i64>>,
+    from: i64,
+    to: i64,
+) -> Vec<Invite> {
+    let Some(dtstart_line) = ev.iter().find(|l| l.name == "DTSTART") else {
+        return Vec::new();
+    };
+    let Some((dtstart_local, is_date, is_utc)) = date_time(&dtstart_line.value) else {
+        return Vec::new();
+    };
+    let tzid = dtstart_line.param("TZID");
+    let zone = if is_date || is_utc {
+        None
+    } else {
+        tzid.and_then(|id| zones.iter().find(|z| z.id == id))
+    };
+    let to_utc = |local: i64| -> i64 {
+        if is_date || is_utc {
+            local
+        } else if let Some(z) = zone {
+            local - z.offset_at(local).unwrap_or(0)
+        } else {
+            local
+        }
+    };
+
+    // Preserve wall-clock duration across DST when DTEND shares DTSTART's zone.
+    let utc_duration = (base.end - base.start).max(0);
+    let local_duration = ev
+        .iter()
+        .find(|l| l.name == "DTEND")
+        .filter(|l| l.param("TZID") == tzid)
+        .and_then(|l| date_time(&l.value))
+        .map(|(end_local, _, _)| (end_local - dtstart_local).max(0));
+
+    // Collect EXDATEs (both exact UTC/local starts and date-level keys for all-day).
+    let mut exdates = std::collections::HashSet::new();
+    for l in ev.iter().filter(|l| l.name == "EXDATE") {
+        let param_tz = l.param("TZID");
+        for part in l.value.split(',') {
+            if let Some((t, d, _)) = resolve_value_time(part, param_tz, zones) {
+                exdates.insert(t);
+                if d || base.all_day {
+                    exdates.insert(t.div_euclid(86_400) * 86_400);
+                }
+            }
+        }
+    }
+    let is_excluded = |occ_start: i64| -> bool {
+        let day_key = occ_start.div_euclid(86_400) * 86_400;
+        let in_ex = exdates.contains(&occ_start) || (base.all_day && exdates.contains(&day_key));
+        let in_ov = overridden.is_some_and(|set| {
+            set.contains(&occ_start) || (base.all_day && set.contains(&day_key))
+        });
+        in_ex || in_ov
+    };
+
+    let start_day = dtstart_local.div_euclid(86_400);
+    let tod = dtstart_local.rem_euclid(86_400);
+    let (start_year, start_month, start_dom) = civil(start_day);
+
+    // Pad the search window by 1 day on each side (plus event duration on the left)
+    // to safely cover time zones, DST shifts, and multi-day events starting before `from`.
+    let window_start_day = (from - 86_400 - utc_duration.max(86_400)).div_euclid(86_400);
+    let window_end_day = (to + 86_400).div_euclid(86_400);
+
+    let mut starts: Vec<(i64, i64)> = Vec::new();
+    let mut seen_starts = std::collections::HashSet::new();
+    let make_end = |occ_local: i64, occ_start: i64| -> i64 {
+        match local_duration {
+            Some(ld) if zone.is_some() => to_utc(occ_local + ld).max(occ_start),
+            _ => occ_start + utc_duration,
+        }
+    };
+
+    if let Some(rule_line) = ev.iter().find(|l| l.name == "RRULE") {
+        if let Some(rule) = parse_rrule(&rule_line.value) {
+            let until_utc = rule.until.map(|(u_local, u_date, u_utc)| {
+                if u_date {
+                    // DATE UNTIL is inclusive through the end of that day.
+                    to_utc(u_local + 86_399)
+                } else if u_utc {
+                    u_local
+                } else {
+                    to_utc(u_local)
+                }
+            });
+
+            let mut count_seen: usize = 0;
+            let mut steps: usize = 0;
+            let mut stopped = false;
+
+            let mut visit_day = |d: i64| -> bool {
+                if d < start_day {
+                    return true;
+                }
+                let occ_local = d * 86_400 + tod;
+                let occ_start = to_utc(occ_local);
+                if until_utc.is_some_and(|u| occ_start > u) {
+                    return false;
+                }
+                count_seen += 1;
+                if rule.count.is_some_and(|c| count_seen > c) {
+                    return false;
+                }
+                if d > window_end_day {
+                    return false;
+                }
+                if !is_excluded(occ_start) {
+                    let occ_end = make_end(occ_local, occ_start);
+                    if overlaps(occ_start, occ_end, from, to) && seen_starts.insert(occ_start) {
+                        starts.push((occ_start, occ_end));
+                        if starts.len() >= MAX_RRULE_OCCURRENCES {
+                            return false;
+                        }
+                    }
+                }
+                true
+            };
+
+            match rule.freq {
+                Freq::Daily => {
+                    let mut day = start_day;
+                    if rule.count.is_none() && window_start_day > start_day {
+                        let jump = (window_start_day - start_day) / rule.interval;
+                        day = start_day + jump * rule.interval;
+                    }
+                    while !stopped && steps < MAX_RRULE_STEPS && day <= window_end_day {
+                        steps += 1;
+                        let (y, m, dom) = civil(day);
+                        let month_ok = rule.by_month.is_empty() || rule.by_month.contains(&m);
+                        let dom_ok = rule.by_month_day.is_empty() || {
+                            let dim = days_in(y, m) as i32;
+                            rule.by_month_day.iter().any(|&md| {
+                                let target = if md > 0 { md } else { dim + 1 + md };
+                                target == dom as i32
+                            })
+                        };
+                        let wd_ok = rule.by_day.is_empty()
+                            || rule.by_day.iter().any(|bd| bd.weekday == weekday_of(day));
+                        if month_ok && dom_ok && wd_ok && !visit_day(day) {
+                            stopped = true;
+                        }
+                        day += rule.interval;
+                    }
+                }
+                Freq::Weekly => {
+                    let start_wd = weekday_of(start_day);
+                    let week_offset = (start_wd + 7 - rule.wkst) % 7;
+                    let base_week = start_day - week_offset as i64;
+                    let mut week = base_week;
+                    let step = 7 * rule.interval;
+                    if rule.count.is_none() && window_start_day > base_week + 7 {
+                        let jump = (window_start_day - base_week) / step;
+                        week = base_week + jump * step;
+                    }
+                    while !stopped && steps < MAX_RRULE_STEPS && week <= window_end_day {
+                        steps += 1;
+                        let candidates: Vec<i64> = if rule.by_day.is_empty() {
+                            vec![week + week_offset as i64]
+                        } else {
+                            (0..7)
+                                .map(|i| week + i)
+                                .filter(|&d| {
+                                    rule.by_day.iter().any(|bd| bd.weekday == weekday_of(d))
+                                })
+                                .collect()
+                        };
+                        for d in candidates {
+                            let (y, m, dom) = civil(d);
+                            if !rule.by_month.is_empty() && !rule.by_month.contains(&m) {
+                                continue;
+                            }
+                            if !rule.by_month_day.is_empty() {
+                                let dim = days_in(y, m) as i32;
+                                let ok = rule.by_month_day.iter().any(|&md| {
+                                    let target = if md > 0 { md } else { dim + 1 + md };
+                                    target == dom as i32
+                                });
+                                if !ok {
+                                    continue;
+                                }
+                            }
+                            if !visit_day(d) {
+                                stopped = true;
+                                break;
+                            }
+                        }
+                        week += step;
+                    }
+                }
+                Freq::Monthly => {
+                    let start_ym = start_year as i64 * 12 + (start_month as i64 - 1);
+                    let mut ym = start_ym;
+                    if rule.count.is_none() && window_start_day > start_day {
+                        let (wy, wm, _) = civil(window_start_day);
+                        let win_ym = wy as i64 * 12 + (wm as i64 - 1);
+                        if win_ym > start_ym {
+                            let jump = (win_ym - start_ym) / rule.interval;
+                            ym = start_ym + jump * rule.interval;
+                        }
+                    }
+                    let (end_y, end_m, _) = civil(window_end_day);
+                    let end_ym = end_y as i64 * 12 + (end_m as i64 - 1);
+                    while !stopped && steps < MAX_RRULE_STEPS && ym <= end_ym {
+                        steps += 1;
+                        let y = ym.div_euclid(12) as i32;
+                        let m = (ym.rem_euclid(12) + 1) as u32;
+                        if rule.by_month.is_empty() || rule.by_month.contains(&m) {
+                            for d in month_candidate_days(
+                                y,
+                                m,
+                                start_dom,
+                                &rule.by_month_day,
+                                &rule.by_day,
+                            ) {
+                                if !visit_day(d) {
+                                    stopped = true;
+                                    break;
+                                }
+                            }
+                        }
+                        ym += rule.interval;
+                    }
+                }
+                Freq::Yearly => {
+                    let mut y = start_year as i64;
+                    let (end_y, _, _) = civil(window_end_day);
+                    if rule.count.is_none() && window_start_day > start_day {
+                        let (wy, _, _) = civil(window_start_day);
+                        if wy as i64 > y {
+                            let jump = (wy as i64 - y) / rule.interval;
+                            y += jump * rule.interval;
+                        }
+                    }
+                    while !stopped && steps < MAX_RRULE_STEPS && y <= end_y as i64 && y <= 9999 {
+                        steps += 1;
+                        let yi = y as i32;
+                        let yearly_byday = rule.by_month.is_empty()
+                            && rule.by_month_day.is_empty()
+                            && !rule.by_day.is_empty();
+                        let candidates: Vec<i64> = if yearly_byday {
+                            let first = days(yi, 1, 1);
+                            let last = days(yi, 12, 31);
+                            let mut ys = Vec::new();
+                            for bd in &rule.by_day {
+                                let matching: Vec<i64> = (first..=last)
+                                    .filter(|&d| weekday_of(d) == bd.weekday)
+                                    .collect();
+                                match bd.ord {
+                                    None => ys.extend(matching),
+                                    Some(n) if n > 0 => {
+                                        if let Some(&d) = matching.get((n - 1) as usize) {
+                                            ys.push(d);
+                                        }
+                                    }
+                                    Some(n) => {
+                                        let from_end = n.unsigned_abs() as usize;
+                                        if from_end <= matching.len() {
+                                            ys.push(matching[matching.len() - from_end]);
+                                        }
+                                    }
+                                }
+                            }
+                            ys.sort_unstable();
+                            ys.dedup();
+                            ys
+                        } else {
+                            let months: Vec<u32> = if !rule.by_month.is_empty() {
+                                rule.by_month.clone()
+                            } else {
+                                vec![start_month]
+                            };
+                            let mut ys = Vec::new();
+                            for m in months {
+                                ys.extend(month_candidate_days(
+                                    yi,
+                                    m,
+                                    start_dom,
+                                    &rule.by_month_day,
+                                    &rule.by_day,
+                                ));
+                            }
+                            ys.sort_unstable();
+                            ys.dedup();
+                            ys
+                        };
+                        for d in candidates {
+                            if !visit_day(d) {
+                                stopped = true;
+                                break;
+                            }
+                        }
+                        y += rule.interval;
+                    }
+                }
+            }
+        }
+    } else if !is_excluded(base.start) && overlaps(base.start, base.end, from, to) {
+        // No RRULE (only RDATE): include DTSTART itself if not excluded.
+        if seen_starts.insert(base.start) {
+            starts.push((base.start, base.end));
+        }
+    }
+
+    // Add any RDATEs (unless excluded or overridden).
+    for l in ev.iter().filter(|l| l.name == "RDATE") {
+        let param_tz = l.param("TZID");
+        for part in l.value.split(',') {
+            if starts.len() >= MAX_RRULE_OCCURRENCES {
+                break;
+            }
+            if let Some((occ_start, _, _)) = resolve_value_time(part, param_tz, zones) {
+                if !is_excluded(occ_start) {
+                    let occ_end = occ_start + utc_duration;
+                    if overlaps(occ_start, occ_end, from, to) && seen_starts.insert(occ_start) {
+                        starts.push((occ_start, occ_end));
+                    }
+                }
+            }
+        }
+    }
+
+    starts.sort_unstable_by_key(|&(s, _)| s);
+    starts
+        .into_iter()
+        .map(|(start, end)| Invite {
+            start,
+            end,
+            ..base.clone()
+        })
         .collect()
 }
 
@@ -927,5 +1556,145 @@ DTSTART;TZID=W. Europe Standard Time:20261023T150000\nEND:VEVENT\nEND:VCALENDAR\
         assert!(!kept.contains("METHOD"));
         assert!(kept.contains("ATTENDEE;CN=Teo;PARTSTAT=ACCEPTED:mailto:Teo@Example.org\r\n"));
         assert!(kept.contains("UID:x\r\n"));
+    }
+
+    #[test]
+    fn expands_daily_weekly_monthly_and_yearly_rrules_with_exdate_and_rdate() {
+        // Weekly standup created years ago (fast-forward path, no COUNT):
+        // Mon/Wed/Fri every 2 weeks starting 2024-01-01, with one EXDATE and one RDATE.
+        let ics = "BEGIN:VCALENDAR\r\n\
+            BEGIN:VEVENT\r\n\
+            UID:standup@google.com\r\n\
+            DTSTART:20240101T090000Z\r\n\
+            DTEND:20240101T093000Z\r\n\
+            SUMMARY:Team standup\r\n\
+            RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR\r\n\
+            EXDATE:20261014T090000Z\r\n\
+            RDATE:20261015T090000Z\r\n\
+            END:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        // Week of 2026-10-12 (Monday): 2024-01-01 -> 2026-10-12 is 1015 days = 145 weeks (odd!),
+        // so the even-interval week is 2026-10-19 (146 weeks).
+        // Let's check 2026-10-12..2026-10-25!
+        let from = at(2026, 10, 12, 0, 0);
+        let to = at(2026, 10, 25, 0, 0);
+        let got = events_in(ics, from, to);
+        let starts: Vec<i64> = got.iter().map(|e| e.start).collect();
+        // RDATE on Thu Oct 15 + Mon Oct 19, Wed Oct 21, Fri Oct 23.
+        assert_eq!(
+            starts,
+            vec![
+                at(2026, 10, 15, 9, 0),
+                at(2026, 10, 19, 9, 0),
+                at(2026, 10, 21, 9, 0),
+                at(2026, 10, 23, 9, 0),
+            ]
+        );
+
+        // EXDATE suppresses an actual occurrence on Wed Oct 21.
+        let ics_ex = ics.replace("EXDATE:20261014T090000Z", "EXDATE:20261021T090000Z");
+        let starts_ex: Vec<i64> = events_in(&ics_ex, from, to)
+            .iter()
+            .map(|e| e.start)
+            .collect();
+        assert_eq!(
+            starts_ex,
+            vec![
+                at(2026, 10, 15, 9, 0),
+                at(2026, 10, 19, 9, 0),
+                at(2026, 10, 23, 9, 0),
+            ]
+        );
+
+        // Monthly by ordinal BYDAY (-1FR = last Friday) + COUNT, and BYMONTHDAY (-1 = last day).
+        let monthly = "BEGIN:VCALENDAR\r\n\
+            BEGIN:VEVENT\r\nUID:m1\r\nDTSTART:20260130T140000Z\r\nDTEND:20260130T150000Z\r\n\
+            SUMMARY:Retro\r\nRRULE:FREQ=MONTHLY;BYDAY=-1FR;COUNT=3\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:m2\r\nDTSTART:20260131T100000Z\r\nDTEND:20260131T110000Z\r\n\
+            SUMMARY:Month end\r\nRRULE:FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20260331T235959Z\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        let got = events_in(monthly, at(2026, 1, 1, 0, 0), at(2026, 5, 1, 0, 0));
+        let m1: Vec<i64> = got
+            .iter()
+            .filter(|e| e.uid == "m1")
+            .map(|e| e.start)
+            .collect();
+        let m2: Vec<i64> = got
+            .iter()
+            .filter(|e| e.uid == "m2")
+            .map(|e| e.start)
+            .collect();
+        // Last Fridays of Jan, Feb, Mar 2026: Jan 30, Feb 27, Mar 27.
+        assert_eq!(
+            m1,
+            vec![
+                at(2026, 1, 30, 14, 0),
+                at(2026, 2, 27, 14, 0),
+                at(2026, 3, 27, 14, 0),
+            ]
+        );
+        // Last days of Jan, Feb, Mar 2026: Jan 31, Feb 28, Mar 31.
+        assert_eq!(
+            m2,
+            vec![
+                at(2026, 1, 31, 10, 0),
+                at(2026, 2, 28, 10, 0),
+                at(2026, 3, 31, 10, 0),
+            ]
+        );
+
+        // Yearly + Daily + RECURRENCE-ID override (moved) and cancellation.
+        let yearly = "BEGIN:VCALENDAR\r\n\
+            BEGIN:VEVENT\r\nUID:y1\r\nDTSTART:20251015T080000Z\r\nDTEND:20251015T090000Z\r\n\
+            SUMMARY:Annual\r\nRRULE:FREQ=YEARLY\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:d1\r\nDTSTART:20261010T100000Z\r\nDTEND:20261010T110000Z\r\n\
+            SUMMARY:Daily\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:d1\r\nRECURRENCE-ID:20261011T100000Z\r\n\
+            DTSTART:20261011T150000Z\r\nDTEND:20261011T160000Z\r\nSUMMARY:Daily moved\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:d1\r\nRECURRENCE-ID:20261012T100000Z\r\n\
+            DTSTART:20261012T100000Z\r\nDTEND:20261012T110000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
+            END:VCALENDAR\r\n";
+        let got = events_in(yearly, at(2026, 10, 1, 0, 0), at(2026, 11, 1, 0, 0));
+        let y1: Vec<i64> = got
+            .iter()
+            .filter(|e| e.uid == "y1")
+            .map(|e| e.start)
+            .collect();
+        let d1: Vec<(i64, &str)> = got
+            .iter()
+            .filter(|e| e.uid == "d1")
+            .map(|e| (e.start, e.summary.as_str()))
+            .collect();
+        assert_eq!(y1, vec![at(2026, 10, 15, 8, 0)]);
+        assert_eq!(
+            d1,
+            vec![
+                (at(2026, 10, 10, 10, 0), "Daily"),
+                (at(2026, 10, 11, 15, 0), "Daily moved"),
+            ]
+        );
+    }
+
+    #[test]
+    fn rrule_expansion_preserves_local_time_across_dst_and_bounds_occurrences() {
+        // Weekly 15:00 Europe/Rome across the Oct 25, 2026 DST switch:
+        // Oct 23 (CEST +0200) -> 13:00 UTC; Oct 30 (CET +0100) -> 14:00 UTC.
+        let ics = GOOGLE.replace(
+            "SUMMARY:Casa Neri project review\r\n",
+            "SUMMARY:Casa Neri project review\r\nRRULE:FREQ=WEEKLY\r\n",
+        );
+        let got = events_in(&ics, at(2026, 10, 20, 0, 0), at(2026, 11, 1, 0, 0));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].start, at(2026, 10, 23, 13, 0));
+        assert_eq!(got[0].end, at(2026, 10, 23, 14, 0));
+        assert_eq!(got[1].start, at(2026, 10, 30, 14, 0));
+        assert_eq!(got[1].end, at(2026, 10, 30, 15, 0));
+
+        // Pathological 100-year daily window is safely capped.
+        let huge = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:big\r\n\
+            DTSTART:20260101T090000Z\r\nDTEND:20260101T100000Z\r\n\
+            RRULE:FREQ=DAILY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let capped = events_in(huge, at(2026, 1, 1, 0, 0), at(2036, 1, 1, 0, 0));
+        assert_eq!(capped.len(), MAX_RRULE_OCCURRENCES);
     }
 }

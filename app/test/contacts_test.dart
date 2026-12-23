@@ -252,6 +252,36 @@ void main() {
       expect(_inCard('Enter its address'), findsNothing);
     });
 
+    testWidgets(
+      '$where: Gmail with an app password shows a calm .vcf / phone contacts note',
+      (tester) async {
+        final demo = DemoMailSource(now: _now)
+          ..contacts[_work] = const ContactsStatus(
+            state: ContactsState.oauthRequired,
+            domain: 'gmail.com',
+            provider: 'Google',
+          );
+        await _account(tester, phone: phone, demo: demo);
+        expect(
+          _inCard('Google Contacts doesn’t work with an app password.'),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: _card, matching: find.textContaining('.vcf')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: _card, matching: find.byType(TextField)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: _card, matching: find.byType(PiumaSwitch)),
+          findsNothing,
+        );
+        await _done(tester);
+      },
+    );
+
     testWidgets('$where: leaving while Google’s page waits cancels it', (
       tester,
     ) async {

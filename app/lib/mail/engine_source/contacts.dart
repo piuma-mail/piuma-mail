@@ -14,6 +14,7 @@ mixin _EngineContacts on _EngineSync {
       ab.ContactsState.unavailable => ContactsState.unavailable,
       ab.ContactsState.needsConsent => ContactsState.needsConsent,
       ab.ContactsState.consentDeclined => ContactsState.consentDeclined,
+      ab.ContactsState.oAuthRequired => ContactsState.oauthRequired,
     },
     count: s.count,
     syncedAt: s.syncedAt == null ? null : _at(s.syncedAt!.toInt()),

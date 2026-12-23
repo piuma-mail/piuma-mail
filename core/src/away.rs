@@ -316,16 +316,66 @@ pub struct Status {
     pub other_filters: bool,
 }
 
+/// Whether two away messages have the same dates and text (ignoring the
+/// active flag and surrounding whitespace in the subject, which JMAP trims).
+pub fn same_message(local: &AwayMessage, live: &AwayMessage) -> bool {
+    local.start == live.start
+        && local.end == live.end
+        && local.subject.trim() == live.subject.trim()
+        && local.body == live.body
+}
+
+/// Merges what the server currently reports into the device's kept copy.
+pub fn merge_status(stored: Option<&Stored>, status: &Status, zone: i32) -> Stored {
+    let mut s = stored.cloned().unwrap_or_else(|| Stored {
+        zone,
+        ..Stored::default()
+    });
+    let waiting = s.device_dates && s.message.on && !s.placed;
+    match &status.message {
+        // What the server has is what answers, whichever device set it.
+        Some(m) if status.placed => {
+            s.message = AwayMessage {
+                on: true,
+                ..m.clone()
+            };
+            s.placed = true;
+        }
+        // Off there: the words set here stay for next time.
+        Some(m) if stored.is_none() => {
+            s.message = AwayMessage {
+                on: false,
+                ..m.clone()
+            };
+            s.placed = false;
+        }
+        _ if waiting => {}
+        _ => {
+            s.message.on = false;
+            s.placed = false;
+        }
+    }
+    s.device_dates = !status.dates;
+    s
+}
+
 /// Whether the server takes an away message, and what it has. None when
 /// it does not (no ManageSieve, no vacation, or JMAP without it).
+/// Transient / offline errors (timeouts, DNS or network unreachable) are
+/// returned as `Err` rather than `Ok(None)` so callers can distinguish
+/// unreachable from unsupported.
 pub async fn status(server: &AwayServer, zone: i32) -> Result<Option<Status>> {
     match server {
         AwayServer::Sieve(cfg) => {
             let mut c = match sieve::Client::open(cfg).await {
                 Ok(c) => c,
                 Err(SieveError::Unsupported(_)) => return Ok(None),
-                // No ManageSieve there: the row is simply not shown.
-                Err(SieveError::Connect { .. } | SieveError::Timeout) => return Ok(None),
+                // Port actively refused: no ManageSieve on this host.
+                Err(SieveError::Connect { ref source, .. })
+                    if source.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
+                    return Ok(None);
+                }
                 Err(e) => return Err(e.into()),
             };
             if !c.capabilities().has("vacation") {
@@ -434,6 +484,119 @@ pub async fn apply(
                 },
                 true,
             ))
+        }
+    }
+}
+
+/// How auto-removing an expired away message went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndOutcome {
+    /// Matched the local copy and was removed (or was already off on the server).
+    Removed,
+    /// The server holds a different active away message (e.g. extended on
+    /// another device): left untouched on the server.
+    Changed(Status),
+    /// The server does not take an away message.
+    Unsupported,
+}
+
+/// Re-reads the server's live away message and removes it ONLY if it still
+/// matches `expected`. Prevents a device with a stale expiry date from
+/// silently turning off an away message that another device extended or edited.
+pub async fn remove_if_matches(
+    server: &AwayServer,
+    expected: &AwayMessage,
+    zone: i32,
+) -> Result<(EndOutcome, bool)> {
+    match server {
+        AwayServer::Sieve(cfg) => {
+            let mut c = match sieve::Client::open(cfg).await {
+                Ok(c) => c,
+                Err(SieveError::Unsupported(_)) => return Ok((EndOutcome::Unsupported, false)),
+                Err(SieveError::Connect { ref source, .. })
+                    if source.kind() == std::io::ErrorKind::ConnectionRefused =>
+                {
+                    return Ok((EndOutcome::Unsupported, false));
+                }
+                Err(e) => return Err(e.into()),
+            };
+            if !c.capabilities().has("vacation") {
+                c.logout().await;
+                return Ok((EndOutcome::Unsupported, false));
+            }
+            let dates = c.capabilities().dates();
+            let outcome: Result<EndOutcome> = async {
+                let scripts = c.list().await?;
+                let ours = scripts.iter().find(|s| s.name == SCRIPT).cloned();
+                let Some(script_entry) = ours.as_ref().filter(|s| s.active) else {
+                    // Already inactive or absent: clean up any leftover inactive script
+                    // only if it matches ours.
+                    if let Some(inactive) = ours.as_ref() {
+                        let live = c.get(SCRIPT).await?.as_deref().and_then(read_script);
+                        if live.as_ref().is_some_and(|m| same_message(expected, m)) {
+                            remove_ours(&mut c, Some(inactive)).await?;
+                        }
+                    }
+                    return Ok(EndOutcome::Removed);
+                };
+                let live = c.get(SCRIPT).await?.as_deref().and_then(read_script);
+                if live.as_ref().is_some_and(|m| same_message(expected, m)) {
+                    remove_ours(&mut c, Some(script_entry)).await?;
+                    Ok(EndOutcome::Removed)
+                } else {
+                    Ok(EndOutcome::Changed(Status {
+                        dates,
+                        message: live,
+                        placed: true,
+                        other_filters: scripts.iter().any(|s| s.active && s.name != SCRIPT),
+                    }))
+                }
+            }
+            .await;
+            c.logout().await;
+            Ok((outcome?, dates))
+        }
+        AwayServer::Jmap(cfg) => {
+            let client = jmap::Client::open(cfg).await?;
+            if !client.has_vacation() {
+                return Ok((EndOutcome::Unsupported, true));
+            }
+            let v = client.vacation().await?;
+            if !v.enabled {
+                return Ok((EndOutcome::Removed, true));
+            }
+            let live = AwayMessage {
+                on: v.enabled,
+                start: v.from.as_deref().and_then(|f| local_day(f, zone)),
+                end: v
+                    .to
+                    .as_deref()
+                    .and_then(|t| local_day(t, zone))
+                    .map(|d| d - 1),
+                subject: v.subject,
+                body: v.text,
+            };
+            if same_message(expected, &live) {
+                let off = Vacation {
+                    enabled: false,
+                    from: expected.start.map(|d| utc_start(d, zone)),
+                    to: expected.end.map(|d| utc_start(d + 1, zone)),
+                    subject: expected.subject.trim().to_owned(),
+                    text: expected.body.clone(),
+                };
+                client.set_vacation(&off).await?;
+                Ok((EndOutcome::Removed, true))
+            } else {
+                Ok((
+                    EndOutcome::Changed(Status {
+                        dates: true,
+                        placed: true,
+                        message: Some(live),
+                        other_filters: false,
+                    }),
+                    true,
+                ))
+            }
         }
     }
 }
@@ -610,5 +773,56 @@ mod tests {
         s.message.end = None;
         s.message.on = true;
         assert_eq!(due(&s, day("2027-01-01")), Due::Nothing);
+    }
+
+    #[test]
+    fn same_message_detects_extended_or_edited_away_messages() {
+        let base = away();
+        let trimmed_subject = AwayMessage {
+            subject: format!("  {}  ", base.subject),
+            ..base.clone()
+        };
+        assert!(same_message(&base, &trimmed_subject));
+
+        let extended = AwayMessage {
+            end: Some(day("2026-11-10")),
+            ..base.clone()
+        };
+        assert!(!same_message(&base, &extended));
+
+        let edited_body = AwayMessage {
+            body: "Extended my trip.".into(),
+            ..base.clone()
+        };
+        assert!(!same_message(&base, &edited_body));
+    }
+
+    #[test]
+    fn merge_status_adopts_away_message_set_on_another_device() {
+        let remote = away();
+        let status = Status {
+            dates: true,
+            message: Some(remote.clone()),
+            placed: true,
+            other_filters: false,
+        };
+        let merged = merge_status(None, &status, 60);
+        assert!(merged.placed);
+        assert!(!merged.device_dates);
+        assert_eq!(merged.message, remote);
+
+        // Device had an older expired copy; server now has an extended one.
+        let older = Stored {
+            message: AwayMessage {
+                end: Some(day("2026-10-30")),
+                ..remote.clone()
+            },
+            zone: 60,
+            placed: true,
+            device_dates: false,
+        };
+        let updated = merge_status(Some(&older), &status, 60);
+        assert_eq!(updated.message.end, Some(day("2026-11-02")));
+        assert!(updated.placed);
     }
 }

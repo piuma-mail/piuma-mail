@@ -77,6 +77,9 @@ pub enum CardDavError {
     /// Writing what was read failed on this device.
     #[error("can't keep the contacts: {0}")]
     Store(String),
+    /// The provider's CardDAV server only accepts OAuth, not an app password.
+    #[error("Google Contacts requires signing in with Google, not an app password")]
+    OAuthRequired,
 }
 
 pub type Result<T> = std::result::Result<T, CardDavError>;
@@ -151,6 +154,26 @@ fn provider(domain: &str) -> Option<(&'static str, &'static str)> {
             "www.googleapis.com",
         ),
         _ => return None,
+    })
+}
+
+/// True when the email address or mail server belongs to Google, whose
+/// CardDAV server requires OAuth and always rejects Basic auth / app passwords.
+pub fn requires_oauth(email: &str, mail_host: Option<&str>) -> bool {
+    let domain = email
+        .rsplit_once('@')
+        .map_or("", |(_, d)| d)
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(domain.as_str(), "gmail.com" | "googlemail.com") {
+        return true;
+    }
+    mail_host.is_some_and(|h| {
+        let h = h.trim().trim_end_matches('.').to_ascii_lowercase();
+        h == "gmail.com"
+            || h == "googlemail.com"
+            || h.ends_with(".gmail.com")
+            || h.ends_with(".googlemail.com")
     })
 }
 
@@ -396,6 +419,11 @@ impl CardDav {
     /// [`Found::trust`] says which, to keep with the books.
     pub async fn discover(&self, address: &str, mail_host: Option<&str>) -> Result<Found> {
         let address = address.trim();
+        // Never probe Google CardDAV with Basic auth / app passwords: Google
+        // requires OAuth and always rejects Basic auth.
+        if !self.strict() && !address.contains("://") && requires_oauth(address, mail_host) {
+            return Err(CardDavError::OAuthRequired);
+        }
         let mut srv = HashMap::new();
         for d in crate::dav::dns_domains(address, mail_host) {
             let found = dns_starts(&d).await;
@@ -2555,5 +2583,30 @@ mod tests {
         assert!(requests
             .iter()
             .all(|r| r.contains("authorization: Bearer ya29.test-token")));
+    }
+
+    #[tokio::test]
+    async fn gmail_with_app_password_skips_carddav_probe() {
+        assert!(requires_oauth("alex@gmail.com", None));
+        assert!(requires_oauth("alex@googlemail.com", None));
+        assert!(requires_oauth(
+            "alex@company.example",
+            Some("imap.gmail.com")
+        ));
+        assert!(!requires_oauth(
+            "alex@fastmail.com",
+            Some("imap.fastmail.com")
+        ));
+
+        let basic = Auth::Basic {
+            username: "alex@gmail.com".into(),
+            password: "app-password-secret".into(),
+        };
+        let dav = CardDav::new(&basic, &[]).unwrap();
+        let err = dav
+            .discover("alex@gmail.com", Some("imap.gmail.com"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CardDavError::OAuthRequired), "{err:?}");
     }
 }

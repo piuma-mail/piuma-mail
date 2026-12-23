@@ -1971,5 +1971,10 @@
   "syncKeychainUnavailableTitle": "System-Schlüsselbund nicht verfügbar",
   "syncKeychainUnavailableBody": "Piuma konnte den System-Schlüsselbund zum Starten der Synchronisierung nicht erreichen. Entsperre deinen Schlüsselbund oder versuche es erneut — Piuma versucht es weiter automatisch.",
   "pairOAuthBody": "Dieses Postfach meldet sich über {provider} an. Fahre im Browser fort, und dein anderes Gerät bestätigt automatisch.",
-  "pairOAuthUnavailable": "Dieser Build kann sich nicht per QR-Code bei {provider} anmelden. Wähle Stattdessen anmelden, um deine eigene Client-ID einzurichten."
+  "pairOAuthUnavailable": "Dieser Build kann sich nicht per QR-Code bei {provider} anmelden. Wähle Stattdessen anmelden, um deine eigene Client-ID einzurichten.",
+  "inviteCalendarError": "Kalender konnte nicht geprüft werden",
+  "inviteAddToGoogleCalendar": "Zu Google Kalender hinzufügen",
+  "contactsGoogleAppPassword": "Google Kontakte funktioniert nicht mit einem App-Passwort.",
+  "contactsGoogleAppPasswordPhone": "Du kannst die Kontakte deines Telefons unter Einstellungen › Datenschutz & Sicherheit nutzen oder eine aus Google Kontakte exportierte .vcf-Datei importieren. Deine E-Mails funktionieren so oder so.",
+  "contactsGoogleAppPasswordDesktop": "Exportiere deine Kontakte aus Google Kontakte als .vcf-Datei oder nutze auf dem Smartphone die Kontakte deines Telefons. Deine E-Mails funktionieren so oder so."
 }

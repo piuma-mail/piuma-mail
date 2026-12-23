@@ -9,6 +9,59 @@ import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import 'message_list.dart' show initials;
 import '../widgets/bidi.dart';
+import '../widgets/links.dart' show openExternalLink;
+
+/// Builds a "Add to Google Calendar" template URL for [invite], properly
+/// URL-encoded with title, UTC (or all-day) dates, location, and details.
+Uri googleCalendarTemplateUrl(MailInvite invite, {String? details}) {
+  String pad2(int n) => n.toString().padLeft(2, '0');
+  String pad4(int n) => n.toString().padLeft(4, '0');
+  String formatUtc(DateTime dt) {
+    final u = dt.toUtc();
+    return '${pad4(u.year)}${pad2(u.month)}${pad2(u.day)}'
+        'T${pad2(u.hour)}${pad2(u.minute)}${pad2(u.second)}Z';
+  }
+
+  String formatDate(DateTime dt) =>
+      '${pad4(dt.year)}${pad2(dt.month)}${pad2(dt.day)}';
+
+  final String dates;
+  if (invite.allDay) {
+    final end = invite.end.isAfter(invite.start)
+        ? invite.end
+        : invite.start.add(const Duration(days: 1));
+    dates = '${formatDate(invite.start)}/${formatDate(end)}';
+  } else {
+    final end = invite.end.isAfter(invite.start) ? invite.end : invite.start;
+    dates = '${formatUtc(invite.start)}/${formatUtc(end)}';
+  }
+
+  final note =
+      details ??
+      (invite.organizer != null && invite.organizer!.label.isNotEmpty
+          ? invite.organizer!.label
+          : '');
+  final params = <String, String>{
+    'action': 'TEMPLATE',
+    'text': invite.summary,
+    'dates': dates,
+    if (invite.location.isNotEmpty) 'location': invite.location,
+    if (note.isNotEmpty) 'details': note,
+  };
+  return Uri.https('calendar.google.com', '/calendar/render', params);
+}
+
+/// True when [accountId] is a Gmail / Google account (either signed in with
+/// Google OAuth or using a `@gmail.com` / `@googlemail.com` address).
+bool isGoogleMailAccount(MailSource source, int accountId) {
+  if (source.accountOAuth(accountId) == 'google') return true;
+  final account = source.accounts.where((a) => a.id == accountId).firstOrNull;
+  if (account == null) return false;
+  final at = account.email.lastIndexOf('@');
+  if (at < 0) return false;
+  final domain = account.email.substring(at + 1).trim().toLowerCase();
+  return domain == 'gmail.com' || domain == 'googlemail.com';
+}
 
 /// The invite a message carries, as in `PhoneInvite`: the date tile, what
 /// and when, who is invited, and Yes, Maybe and No. The answer goes to the
@@ -48,6 +101,13 @@ class _InviteCardState extends State<InviteCard> {
   /// calendars, or with conflict checks off.
   List<BusyTime>? _busy;
 
+  /// True when at least one availability-enabled calendar source failed to
+  /// load or refresh: never claim "Free · no conflicts".
+  bool _calendarUncertain = false;
+
+  /// Whether at least one writable CalDAV calendar is connected.
+  bool _hasWritableCalendar = true;
+
   @override
   void initState() {
     super.initState();
@@ -56,22 +116,44 @@ class _InviteCardState extends State<InviteCard> {
 
   Future<void> _loadBusy() async {
     final i = widget.invite;
-    if (i.allDay || !i.answerable) return;
     try {
+      final sources = await widget.source.calendarSources();
+      final hasWritable = sources.any(
+        (s) => s.calendars.any((c) => !c.readOnly),
+      );
+      if (mounted) {
+        setState(() => _hasWritableCalendar = hasWritable);
+      }
+      if (i.allDay || !i.answerable) return;
       final prefs = await widget.source.calendarPrefs();
       if (!prefs.checkConflicts) return;
-      final sources = await widget.source.calendarSources();
       if (!sources.any((s) => s.calendars.any((c) => c.availability))) return;
       final (from, to) = _Timeline.window(i);
-      final busy = await widget.source.busyBetween(from, to);
-      if (mounted) {
-        setState(
-          () => _busy = [
-            for (final b in busy)
-              if (b.uid.isEmpty || b.uid != i.uid)
-                if (!b.allDay) b,
-          ],
+      try {
+        final busy = await widget.source.busyBetween(from, to);
+        // Re-read sources after busyBetween so any refresh/fetch error
+        // recorded during the check is reflected truthfully.
+        final after = await widget.source.calendarSources();
+        final uncertain = after.any(
+          (s) => s.problem != null && s.calendars.any((c) => c.availability),
         );
+        if (mounted) {
+          setState(() {
+            _calendarUncertain = uncertain;
+            _busy = [
+              for (final b in busy)
+                if (b.uid.isEmpty || b.uid != i.uid)
+                  if (!b.allDay) b,
+            ];
+          });
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _calendarUncertain = true;
+            _busy = const [];
+          });
+        }
       }
     } catch (_) {
       // No availability then: the invite still works by email.
@@ -199,13 +281,48 @@ class _InviteCardState extends State<InviteCard> {
             ),
             if (_busy case final busy?) ...[
               const SizedBox(height: 12),
-              _Timeline(invite: i, busy: busy),
+              _Timeline(invite: i, busy: busy, uncertain: _calendarUncertain),
             ],
             if (i.answerable) ...[
               SizedBox(height: _busy == null ? 14 : 10),
               _Answers(answer: _answer, onPick: _pick),
             ],
             if (status != null) ...[const SizedBox(height: 12), status],
+            if (!cancelled &&
+                i.method != InviteMethod.reply &&
+                _addedTo == null &&
+                (isGoogleMailAccount(widget.source, widget.row.accountId) ||
+                    !_hasWritableCalendar)) ...[
+              const SizedBox(height: 10),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: PiumaPressable(
+                  onTap: () => openExternalLink(googleCalendarTemplateUrl(i)),
+                  semanticLabel: l.inviteAddToGoogleCalendar,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        PiumaIconView(
+                          PiumaIcon.calendar,
+                          size: 14,
+                          color: c.accent,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          l.inviteAddToGoogleCalendar,
+                          style: PiumaType.small.copyWith(
+                            color: c.accent,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -310,13 +427,20 @@ class _InviteCardState extends State<InviteCard> {
 /// calendars as grey blocks, the event in the accent, and whether you are
 /// free then.
 class _Timeline extends StatelessWidget {
-  const _Timeline({required this.invite, required this.busy});
+  const _Timeline({
+    required this.invite,
+    required this.busy,
+    this.uncertain = false,
+  });
 
   final MailInvite invite;
 
   /// Everything around the window; those overlapping the event are
   /// conflicts.
   final List<BusyTime> busy;
+
+  /// True when an enabled calendar source failed to load/refresh.
+  final bool uncertain;
 
   static const _hours = 10;
 
@@ -339,12 +463,15 @@ class _Timeline extends StatelessWidget {
     final clash = busy
         .where((b) => b.overlaps(invite.start, invite.end))
         .firstOrNull;
-    final note = clash == null
-        ? l.inviteFree
-        : l.inviteOverlaps(
+    final note = clash != null
+        ? l.inviteOverlaps(
             bidiArg(context, clash.summary),
             DateFormat('H:mm', locale).format(clash.start),
-          );
+          )
+        : uncertain
+        ? l.inviteCalendarError
+        : l.inviteFree;
+    final statusColor = clash != null || uncertain ? c.warn : c.ok;
     final mono = TextStyle(
       fontFamily: PiumaFonts.mono,
       fontSize: 10,
@@ -461,7 +588,7 @@ class _Timeline extends StatelessWidget {
                         height: 6,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: clash == null ? c.ok : c.warn,
+                          color: statusColor,
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -471,7 +598,7 @@ class _Timeline extends StatelessWidget {
                           style: TextStyle(
                             fontFamily: PiumaFonts.sans,
                             fontSize: 12,
-                            color: clash == null ? c.ok : c.warn,
+                            color: statusColor,
                           ),
                         ),
                       ),

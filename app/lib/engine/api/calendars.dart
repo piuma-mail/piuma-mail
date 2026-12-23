@@ -8,7 +8,7 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `add_invite`, `dav`, `default_calendar`, `disconnect`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `problem_code`, `problem_of`, `read_source`, `record_refresh`, `refresh_source`, `server_name`, `source_info`
+// These functions are ignored because they are not marked as `pub`: `add_invite`, `dav`, `default_calendar`, `disconnect`, `fetch_window`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `problem_code`, `problem_of`, `read_source`, `record_refresh`, `refresh_source`, `server_name`, `source_info`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// Every connected calendar, by where it comes from.
@@ -90,6 +90,9 @@ Future<void> refreshCalendars() =>
 
 /// What makes you busy around a span (Unix seconds), from the calendars
 /// that count for availability, read again first if they are stale.
+/// When the span falls outside a source's cached window (e.g. an invite
+/// more than 90 days ahead), fetches that span directly so far-future
+/// invites are never falsely marked free.
 /// Floating and all-day times are widened by a day: the app narrows them
 /// with your time zone.
 Future<List<BusyInfo>> busyBetween({

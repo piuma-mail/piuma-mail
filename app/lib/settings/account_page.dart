@@ -66,6 +66,11 @@ class _AccountPageState extends State<AccountPage> {
 
   /// The away message, once the server says it takes one.
   AwayMessage? _away;
+
+  /// True when the last away-message check failed because the server was
+  /// unreachable (distinct from unsupported): retried when the account
+  /// reconnects.
+  bool _awayUnreachable = false;
   Timer? _saveTimer;
   Timer? _clock;
 
@@ -99,7 +104,11 @@ class _AccountPageState extends State<AccountPage> {
   }
 
   void _statusChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    if (_awayUnreachable && !widget.source.status.value.offline) {
+      unawaited(_loadAway());
+    }
   }
 
   Future<void> _load() async {
@@ -126,9 +135,17 @@ class _AccountPageState extends State<AccountPage> {
     if (widget.onAway == null) return;
     try {
       final away = await widget.source.awayMessage(_account.id);
-      if (mounted) setState(() => _away = away);
+      if (mounted) {
+        setState(() {
+          _away = away;
+          _awayUnreachable = false;
+        });
+      }
+    } on AwayUnreachableException {
+      // Transient offline error: preserve any cached row and retry on reconnect.
+      if (mounted) setState(() => _awayUnreachable = true);
     } catch (_) {
-      // No row, then.
+      // Preserve any already-loaded away row rather than wiping it.
     }
   }
 

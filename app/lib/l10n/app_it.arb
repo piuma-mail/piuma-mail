@@ -1981,5 +1981,10 @@
   "syncKeychainUnavailableTitle": "Portachiavi di sistema non disponibile",
   "syncKeychainUnavailableBody": "Piuma non è riuscito a raggiungere il portachiavi di sistema per avviare la sincronizzazione. Sblocca il portachiavi o riprova: Piuma continuerà a riprovare in automatico.",
   "pairOAuthBody": "Questa casella accede con {provider}. Continua nel browser e l’altro dispositivo confermerà automaticamente.",
-  "pairOAuthUnavailable": "Questa build non può accedere a {provider} da un codice QR. Scegli Accedi invece per configurarlo con il tuo client ID."
+  "pairOAuthUnavailable": "Questa build non può accedere a {provider} da un codice QR. Scegli Accedi invece per configurarlo con il tuo client ID.",
+  "inviteCalendarError": "Impossibile controllare il calendario",
+  "inviteAddToGoogleCalendar": "Aggiungi a Google Calendar",
+  "contactsGoogleAppPassword": "Contatti Google non funziona con una password per le app.",
+  "contactsGoogleAppPasswordPhone": "Puoi usare i contatti del telefono in Impostazioni › Privacy e sicurezza, oppure importare un file .vcf esportato da Contatti Google. La posta continua comunque a funzionare.",
+  "contactsGoogleAppPasswordDesktop": "Esporta i tuoi contatti da Contatti Google come file .vcf, oppure usa i contatti del telefono su mobile. La posta continua comunque a funzionare."
 }

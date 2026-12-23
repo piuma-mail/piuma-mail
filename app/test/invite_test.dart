@@ -5,8 +5,9 @@ import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/inbox/invite_card.dart';
 import 'package:piuma_mail/inbox/message_list.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
-import 'package:piuma_mail/mail/readable.dart';
+import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
+import 'package:piuma_mail/widgets/links.dart' show openExternalLink;
 
 /// A Thursday morning.
 final _now = DateTime(2026, 10, 15, 10, 30);
@@ -162,6 +163,105 @@ void main() {
     await source.setFindDates(false);
     await _open(tester);
     expect(find.text('Add Saturday 16:00 to calendar'), findsNothing);
+  });
+
+  testWidgets('a failed calendar source never claims free', (tester) async {
+    final source = await _pump(tester);
+    source.connectedCalendars = const [
+      CalendarSource(
+        id: 1,
+        kind: CalendarKind.ics,
+        name: 'Google',
+        detail: 'https://calendar.google.com/calendar/ical/test/basic.ics',
+        server: 'calendar.google.com',
+        problem: CalendarProblem.unreachable,
+        calendars: [
+          MailCalendar(
+            id: 11,
+            name: 'Google',
+            readOnly: true,
+            availability: true,
+          ),
+        ],
+      ),
+    ];
+    await _open(tester);
+    expect(_inCard(find.text('Free · no conflicts')), findsNothing);
+    expect(_inCard(find.text('Couldn’t check your calendar')), findsOneWidget);
+  });
+
+  test(
+    'googleCalendarTemplateUrl encodes title, UTC dates, location and details',
+    () {
+      final timed = MailInvite(
+        method: InviteMethod.request,
+        summary: 'Design & Sync + Q&A',
+        location: 'Via Solferino 12, Milano',
+        start: DateTime.utc(2026, 10, 23, 18, 30),
+        end: DateTime.utc(2026, 10, 23, 20, 30),
+        organizer: const InvitePerson(name: 'Giulia', email: 'g@example.org'),
+      );
+      final url = googleCalendarTemplateUrl(timed);
+      expect(url.scheme, 'https');
+      expect(url.host, 'calendar.google.com');
+      expect(url.path, '/calendar/render');
+      expect(url.queryParameters['action'], 'TEMPLATE');
+      expect(url.queryParameters['text'], 'Design & Sync + Q&A');
+      expect(url.queryParameters['dates'], '20261023T183000Z/20261023T203000Z');
+      expect(url.queryParameters['location'], 'Via Solferino 12, Milano');
+      expect(url.queryParameters['details'], 'Giulia');
+
+      final allDay = MailInvite(
+        method: InviteMethod.request,
+        summary: 'Studio Retreat',
+        start: DateTime(2026, 11, 5),
+        end: DateTime(2026, 11, 7),
+        allDay: true,
+      );
+      final allDayUrl = googleCalendarTemplateUrl(allDay);
+      expect(allDayUrl.queryParameters['dates'], '20261105/20261107');
+      expect(allDayUrl.queryParameters.containsKey('location'), isFalse);
+    },
+  );
+
+  testWidgets('without a writable calendar, offers Add to Google Calendar', (
+    tester,
+  ) async {
+    final prevOpener = openExternalLink;
+    Uri? opened;
+    openExternalLink = (uri) async => opened = uri;
+    addTearDown(() => openExternalLink = prevOpener);
+
+    final source = await _pump(tester);
+    source.connectedCalendars = const [
+      CalendarSource(
+        id: 2,
+        kind: CalendarKind.ics,
+        name: 'Google',
+        detail: 'https://calendar.google.com/calendar/ical/x/basic.ics',
+        calendars: [
+          MailCalendar(
+            id: 21,
+            name: 'Google',
+            readOnly: true,
+            availability: true,
+          ),
+        ],
+      ),
+    ];
+    await _open(tester);
+    final link = _inCard(find.text('Add to Google Calendar'));
+    expect(link, findsOneWidget);
+    await tester.tap(link);
+    await tester.pump();
+    expect(opened, isNotNull);
+    expect(opened!.host, 'calendar.google.com');
+    expect(opened!.queryParameters['action'], 'TEMPLATE');
+    expect(opened!.queryParameters['text'], 'Dinner at Osteria del Ponte');
+    expect(
+      opened!.queryParameters['location'],
+      'Osteria del Ponte, via Garibaldi 8',
+    );
   });
 
   for (final dark in [false, true]) {

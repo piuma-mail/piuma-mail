@@ -538,6 +538,9 @@ pub fn apply_settings_file(path: String, appearance: bool) -> Result<AppliedSett
     }
     let (signatures_added, signatures_waiting) =
         settings_file::apply_signatures(&mut store, &file)?;
+    settings_file::apply_groups(&mut store, &file)?;
+    settings_file::apply_templates(&store, &file)?;
+    settings_file::apply_labels(&store, &file)?;
     Ok(AppliedSettings {
         signatures_added,
         signatures_waiting,

@@ -77,6 +77,9 @@ pub enum ContactsState {
     NeedsConsent,
     /// Google, the contacts box left unticked on Google's page.
     ConsentDeclined,
+    /// Gmail / Google Workspace signed in with an app password (no OAuth):
+    /// Google CardDAV rejects app passwords, so no probe is made.
+    OAuthRequired,
 }
 
 /// How the address book signs in.
@@ -425,6 +428,16 @@ fn status_of(
     status_with(account, books, choice, now, None)
 }
 
+/// True when an account is a Gmail / Google account signed in with a
+/// password (app password) rather than Google OAuth.
+fn google_app_password(account: &Account, provider: Option<&str>) -> bool {
+    if provider.is_some() {
+        return false;
+    }
+    let (_, mail_host) = account_sign_in(account);
+    piuma_core::carddav::requires_oauth(&account.email, mail_host.as_deref())
+}
+
 /// Where contacts stand; `provider` names the provider an account that
 /// signs in with its page reads them from.
 fn status_with(
@@ -484,6 +497,10 @@ fn status_with(
         _ if choice == "off" => ContactsState::Off,
         _ if choice == "oauth" => ContactsState::Unavailable,
         _ if choice == "consent" => ContactsState::NeedsConsent,
+        _ if choice != "manual" && google_app_password(account, provider) => {
+            s.provider = "Google".to_owned();
+            ContactsState::OAuthRequired
+        }
         _ if choice.starts_with("none") => ContactsState::NotFound,
         _ => ContactsState::Unknown,
     };
@@ -541,13 +558,18 @@ async fn look(account: Account, login: Login) {
         }
         return;
     }
+    let (_, mail_host) = account_sign_in(&account);
+    // Gmail CardDAV requires OAuth and always rejects app passwords: skip
+    // the doomed probe cleanly without sending the app password to Google.
+    if piuma_core::carddav::requires_oauth(&account.email, mail_host.as_deref()) {
+        return;
+    }
     let Some(auth) = auth(&account, &login, None) else {
         return;
     };
     let Some(busy) = start(id, Activity::Looking) else {
         return;
     };
-    let (_, mail_host) = account_sign_in(&account);
     let found = match CardDav::new(&auth, &login.pins) {
         Ok(dav) => dav.discover(&account.email, mail_host.as_deref()).await,
         Err(e) => Err(e),
@@ -1150,6 +1172,14 @@ pub(crate) fn after_mail_check(account: Account, login: Login) {
     match due_after(&books, &choice, now_secs(), look_again) {
         Due::Nothing => {}
         Due::Look => {
+            if !login.is_oauth()
+                && piuma_core::carddav::requires_oauth(
+                    &account.email,
+                    account_sign_in(&account).1.as_deref(),
+                )
+            {
+                return;
+            }
             let Ok(engine) = engine() else { return };
             engine.runtime.spawn(look(account, login));
         }
@@ -2688,5 +2718,40 @@ mod tests {
         // A sync again still sends it nothing.
         sync_now(&a, &login);
         assert!(evil_seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gmail_app_password_reports_oauth_required_and_skips_probe() {
+        let gmail = Account {
+            id: AccountId(99),
+            name: "Gmail".into(),
+            email: "alex@gmail.com".into(),
+            sender_name: String::new(),
+            color: String::new(),
+            kind: AccountKind::Imap {
+                imap: piuma_core::Server {
+                    host: "imap.gmail.com".into(),
+                    port: 993,
+                    security: piuma_core::Security::Tls,
+                },
+                smtp: piuma_core::Server {
+                    host: "smtp.gmail.com".into(),
+                    port: 465,
+                    security: piuma_core::Security::Tls,
+                },
+                username: "alex@gmail.com".into(),
+            },
+        };
+        // Without OAuth provider -> OAuthRequired immediately, even when choice is empty or "none".
+        let s = status_with(&gmail, &[], "", None, None);
+        assert_eq!(s.state, ContactsState::OAuthRequired);
+        assert_eq!(s.provider, "Google");
+
+        let s_none = status_with(&gmail, &[], "none 12345", None, None);
+        assert_eq!(s_none.state, ContactsState::OAuthRequired);
+
+        // With Google OAuth provider -> still normal OAuth flow (Unknown / NeedsConsent).
+        let s_oauth = status_with(&gmail, &[], "consent", None, Some("Google"));
+        assert_eq!(s_oauth.state, ContactsState::NeedsConsent);
     }
 }

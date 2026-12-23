@@ -297,6 +297,12 @@ mixin _EngineSync on _EngineState {
     } catch (_) {}
   }
 
+  String _awaySnapshot = '';
+
+  String _currentAwaySnapshot() => awayLines()
+      .map((l) => '${l.accountId}:${l.end?.toIso8601String() ?? ''}')
+      .join(',');
+
   void _onEvent(engine.SyncEvent e) {
     if (_disposed) return;
     final id = e.accountId;
@@ -307,7 +313,10 @@ mixin _EngineSync on _EngineState {
       case engine.SyncEventKind.synced:
         refreshAndroidNotices(e);
         _progress.remove(id);
-        if (e.added > 0 || e.removed > 0) _changes.add(null);
+        final awayNow = _currentAwaySnapshot();
+        final awayChanged = awayNow != _awaySnapshot;
+        _awaySnapshot = awayNow;
+        if (e.added > 0 || e.removed > 0 || awayChanged) _changes.add(null);
         if (e.notices.isNotEmpty) {
           _notices.add([for (final n in e.notices) _notice(n)]);
         }

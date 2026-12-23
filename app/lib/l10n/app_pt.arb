@@ -1971,5 +1971,10 @@
   "syncKeychainUnavailableTitle": "Chaveiro do sistema indisponível",
   "syncKeychainUnavailableBody": "O Piuma não conseguiu acessar o chaveiro do sistema para iniciar a sincronização. Desbloqueie o chaveiro ou tente novamente — o Piuma continuará tentando automaticamente.",
   "pairOAuthBody": "Esta caixa entra com {provider}. Continue no navegador e seu outro dispositivo confirmará automaticamente.",
-  "pairOAuthUnavailable": "Esta compilação não pode entrar no {provider} por um código QR. Escolha Entrar em vez disso para configurar com seu próprio ID de cliente."
+  "pairOAuthUnavailable": "Esta compilação não pode entrar no {provider} por um código QR. Escolha Entrar em vez disso para configurar com seu próprio ID de cliente.",
+  "inviteCalendarError": "Não foi possível verificar o seu calendário",
+  "inviteAddToGoogleCalendar": "Adicionar ao Google Agenda",
+  "contactsGoogleAppPassword": "O Contatos do Google não funciona com uma senha de app.",
+  "contactsGoogleAppPasswordPhone": "Você pode usar os contatos do telefone em Configurações › Privacidade e segurança ou importar um arquivo .vcf exportado do Contatos do Google. Seu e-mail continua funcionando de qualquer forma.",
+  "contactsGoogleAppPasswordDesktop": "Exporte seus contatos do Contatos do Google como arquivo .vcf ou use os contatos do telefone no celular. Seu e-mail continua funcionando de qualquer forma."
 }

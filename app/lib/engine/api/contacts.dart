@@ -8,7 +8,7 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account_provider`, `account_sign_in`, `activities`, `activity`, `after_consent`, `after_mail_check`, `auth`, `books_to_read`, `choice_and_books`, `choice_for`, `choice_key`, `contacts_key`, `contacts_provider`, `current`, `domain_of`, `due_after`, `forget_account`, `forget_contacts`, `found_or_not`, `host_of`, `keep_books`, `keep_connected`, `keep_found`, `keep_looked`, `login_provider`, `look_provider`, `look`, `move_on`, `problem_code`, `problem_of`, `provider_renewed`, `provider_sign_in`, `readable`, `renewed_dav`, `same_collection`, `set`, `signed_in`, `skipped`, `spawn_sync`, `start`, `status_now`, `status_with`, `store`, `sync_account`, `token_code`, `typed_address`, `typed_sign_in`, `with_keychain`, `with_password`, `write`
+// These functions are ignored because they are not marked as `pub`: `account_provider`, `account_sign_in`, `activities`, `activity`, `after_consent`, `after_mail_check`, `auth`, `books_to_read`, `choice_and_books`, `choice_for`, `choice_key`, `contacts_key`, `contacts_provider`, `current`, `domain_of`, `due_after`, `forget_account`, `forget_contacts`, `found_or_not`, `google_app_password`, `host_of`, `keep_books`, `keep_connected`, `keep_found`, `keep_looked`, `login_provider`, `look_provider`, `look`, `move_on`, `problem_code`, `problem_of`, `provider_renewed`, `provider_sign_in`, `readable`, `renewed_dav`, `same_collection`, `set`, `signed_in`, `skipped`, `spawn_sync`, `start`, `status_now`, `status_with`, `store`, `sync_account`, `token_code`, `typed_address`, `typed_sign_in`, `with_keychain`, `with_password`, `write`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Activities`, `Activity`, `Busy`, `Due`, `ProviderSignIn`, `Ticket`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
@@ -131,6 +131,10 @@ enum ContactsState {
 
   /// Google, the contacts box left unticked on Google's page.
   consentDeclined,
+
+  /// Gmail / Google Workspace signed in with an app password (no OAuth):
+  /// Google CardDAV rejects app passwords, so no probe is made.
+  oAuthRequired,
 }
 
 class ContactsStatus {

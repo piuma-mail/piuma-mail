@@ -433,6 +433,20 @@ class _ContactsCardState extends State<ContactsCard> {
             ),
           ]);
         }
+      case ContactsState.oauthRequired:
+        children.addAll([
+          Text(
+            l.contactsGoogleAppPassword,
+            style: PiumaType.body.copyWith(color: c.fg),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            phone
+                ? l.contactsGoogleAppPasswordPhone
+                : l.contactsGoogleAppPasswordDesktop,
+            style: PiumaType.small.copyWith(color: c.muted),
+          ),
+        ]);
       case ContactsState.off || ContactsState.unavailable:
         break;
     }

@@ -95,17 +95,26 @@ class _AwayPageState extends State<AwayPage> {
   }
 
   Future<void> _load() async {
-    final m = await widget.source.awayMessage(widget.account.id);
+    final AwayMessage? m;
+    try {
+      m = await widget.source.awayMessage(widget.account.id);
+    } on AwayUnreachableException {
+      if (mounted) setState(() => _problem = _l.awayOffline);
+      return;
+    } catch (_) {
+      return;
+    }
     if (!mounted || m == null) return;
+    final msg = m;
     setState(() {
       _loaded = true;
-      _on = m.on;
-      _start = m.start;
-      _end = m.end;
-      _subject.text = m.subject;
-      _body.text = m.body;
-      _madeSubject = m.subject.isEmpty;
-      _madeBody = m.body.isEmpty;
+      _on = msg.on;
+      _start = msg.start;
+      _end = msg.end;
+      _subject.text = msg.subject;
+      _body.text = msg.body;
+      _madeSubject = msg.subject.isEmpty;
+      _madeBody = msg.body.isEmpty;
     });
     _fillIn();
     _subject.addListener(_typedSubject);

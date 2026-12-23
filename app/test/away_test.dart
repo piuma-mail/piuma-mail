@@ -4,6 +4,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:piuma_mail/inbox/away_line.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
+import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/settings/account_page.dart';
 import 'package:piuma_mail/settings/away_page.dart';
@@ -253,6 +254,30 @@ void main() {
       find.text('Away message on for Work until Mon 2 Nov'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('unreachable away server retries and shows row on reconnect', (
+    tester,
+  ) async {
+    final source = DemoMailSource(now: _before, away: true)
+      ..awayOffline.add(_work)
+      ..status.value = const SyncStatus(SyncPhase.idle, offline: true);
+    await _settings(tester, source: source);
+    // Offline with no cache yet: row is absent until reconnect.
+    expect(find.text('Away message'), findsNothing);
+
+    // Account comes back online: AccountPage retries awayMessage and shows it.
+    source.awayOffline.remove(_work);
+    source.status.value = SyncStatus.idle;
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AccountPage),
+        matching: find.text('Away message'),
+      ),
+      findsOneWidget,
+    );
+    await _leave(tester);
   });
 
   for (final dark in [false, true]) {

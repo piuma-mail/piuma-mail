@@ -12,9 +12,10 @@ use crate::credentials;
 
 /// How long events read from a server are trusted before reading again.
 const FRESH: i64 = 15 * 60;
-/// How far back and ahead events are kept.
+/// How far back and ahead events are kept for CalDAV and .ics feeds.
 const BEHIND: i64 = 86_400;
 const AHEAD: i64 = 90 * 86_400;
+const FEED_AHEAD: i64 = 365 * 86_400;
 /// A feed that doesn't say how often to read it is read daily, and none
 /// more often than FRESH or less often than weekly.
 const FEED_DEFAULT: i64 = 86_400;
@@ -292,11 +293,12 @@ fn mail_host(kind: &AccountKind) -> Option<String> {
 /// Subscribes to an .ics feed, read-only.
 pub async fn subscribe_calendar(url: String) -> Result<CalendarSourceInfo, EngineError> {
     let url = calendar::feed_url(&url);
+    let now = now_secs();
     let calendar::Feed {
         name,
         events,
         refresh,
-    } = calendar::feed(&url).await?;
+    } = calendar::feed_in(&url, now - BEHIND, now + FEED_AHEAD).await?;
     let name = name
         .or_else(|| calendar::host(&url))
         .unwrap_or_else(|| url.clone());
@@ -475,7 +477,7 @@ async fn read_source(id: i64) -> Result<(), EngineError> {
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "no such calendar"))?;
     let now = now_secs();
     if source.kind == "ics" {
-        let feed = calendar::feed(&source.url).await?;
+        let feed = calendar::feed_in(&source.url, now - BEHIND, now + FEED_AHEAD).await?;
         let mut store = store()?;
         for c in store.calendars()?.iter().filter(|c| c.source == id) {
             store.set_calendar_events(c.id, &feed.events)?;
@@ -584,11 +586,14 @@ pub async fn refresh_calendars() -> Result<(), EngineError> {
 
 /// What makes you busy around a span (Unix seconds), from the calendars
 /// that count for availability, read again first if they are stale.
+/// When the span falls outside a source's cached window (e.g. an invite
+/// more than 90 days ahead), fetches that span directly so far-future
+/// invites are never falsely marked free.
 /// Floating and all-day times are widened by a day: the app narrows them
 /// with your time zone.
 pub async fn busy_between(start: i64, end: i64) -> Result<Vec<BusyInfo>, EngineError> {
     refresh_calendars().await?;
-    Ok(store()?
+    let mut out: Vec<BusyInfo> = store()?
         .busy(start, end)?
         .into_iter()
         .map(|b| BusyInfo {
@@ -601,7 +606,111 @@ pub async fn busy_between(start: i64, end: i64) -> Result<Vec<BusyInfo>, EngineE
             calendar: b.calendar,
             color: b.color,
         })
-        .collect())
+        .collect();
+
+    // Check whether any availability-enabled source's cached window doesn't cover [start, end].
+    let (sources, calendars) = {
+        let db = store()?;
+        (db.calendar_sources()?, db.calendars()?)
+    };
+    let query_from = start - 86_400;
+    let query_to = end + 86_400;
+    for source in sources {
+        let enabled: Vec<CalendarRow> = calendars
+            .iter()
+            .filter(|c| c.source == source.id && c.availability)
+            .cloned()
+            .collect();
+        if enabled.is_empty() {
+            continue;
+        }
+        let ahead = if source.kind == "ics" {
+            FEED_AHEAD
+        } else {
+            AHEAD
+        };
+        let covered = source
+            .synced
+            .is_some_and(|at| start >= at - BEHIND && end <= at + ahead);
+        if covered {
+            continue;
+        }
+        match fetch_window(&source, &enabled, query_from, query_to).await {
+            Ok(extra) => {
+                for b in extra {
+                    let dup = out.iter().any(|o| {
+                        o.uid == b.uid
+                            && o.start == b.start
+                            && o.end == b.end
+                            && o.calendar == b.calendar
+                    });
+                    if !dup {
+                        out.push(b);
+                    }
+                }
+            }
+            Err(e) => {
+                // Record the error so the UI shows "Couldn't check your calendar"
+                // instead of falsely claiming free.
+                record_refresh(source.id, Some(&e));
+            }
+        }
+    }
+    out.sort_by_key(|b| b.start);
+    Ok(out)
+}
+
+async fn fetch_window(
+    source: &CalendarSource,
+    calendars: &[CalendarRow],
+    from: i64,
+    to: i64,
+) -> Result<Vec<BusyInfo>, EngineError> {
+    let mut out = Vec::new();
+    if source.kind == "ics" {
+        let feed = calendar::feed_in(&source.url, from, to).await?;
+        for c in calendars {
+            for e in feed.events.iter().filter(|e| !e.transparent) {
+                out.push(BusyInfo {
+                    uid: e.uid.clone(),
+                    summary: e.summary.clone(),
+                    start: e.start,
+                    end: e.end,
+                    all_day: e.all_day,
+                    floating: e.floating,
+                    calendar: c.name.clone(),
+                    color: c.color.clone(),
+                });
+            }
+        }
+        return Ok(out);
+    }
+    let dav = dav(source)?;
+    let email = source.account.map(|_| source.username.as_str());
+    let mail_host = match source.account {
+        Some(account) => store()?.account(account)?.and_then(|a| mail_host(&a.kind)),
+        None => None,
+    };
+    dav.trust_saved(&source.url, &source.trust, email, mail_host.as_deref());
+    for c in calendars {
+        dav.trust_kept(&c.url);
+    }
+    for c in calendars {
+        let events = dav.events(&c.url, from, to).await?;
+        for e in events.into_iter().filter(|e| !e.transparent) {
+            out.push(BusyInfo {
+                uid: e.uid,
+                summary: e.summary,
+                start: e.start,
+                end: e.end,
+                all_day: e.all_day,
+                floating: e.floating,
+                calendar: c.name.clone(),
+                color: c.color.clone(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Puts an accepted invite in the calendar chosen for invites. Gives that
@@ -724,6 +833,9 @@ pub(crate) async fn add_invite(
 mod tests {
     use super::*;
 
+    /// Tests in this module share the process-wide in-memory engine store.
+    static ENGINE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_calendar_left_out_as_untrusted_is_never_forgotten() {
         let row = |id, url: &str| CalendarRow {
@@ -798,6 +910,7 @@ mod tests {
 
     #[test]
     fn a_source_is_up_to_date_only_once_its_list_was_read() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
         super::super::engine::open_engine(":memory:".into()).unwrap();
         // Neither source has a calendar; reading it says when it was read
@@ -862,6 +975,7 @@ mod tests {
 
     #[test]
     fn the_store_is_free_while_the_keychain_forgets_a_calendar() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
         super::super::engine::open_engine(":memory:".into()).unwrap();
         let id = store()
@@ -883,5 +997,70 @@ mod tests {
         })
         .unwrap();
         assert_eq!(asked, Some(credentials::calendar_key(id)));
+    }
+
+    #[test]
+    fn busy_between_fetches_events_beyond_90_days_and_expands_ics_rrule() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        use std::io::{Read, Write};
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+
+        // An .ics feed with a weekly recurring event created in 2024.
+        let ics_body = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Google\r\n\
+            BEGIN:VEVENT\r\nUID:weekly-sync@google.com\r\n\
+            DTSTART:20240101T100000Z\r\nDTEND:20240101T110000Z\r\n\
+            SUMMARY:Weekly sync\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let feed_url = format!("http://{}/cal.ics", listener.local_addr().unwrap());
+        let body = ics_body.to_owned();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let src = rt.block_on(subscribe_calendar(feed_url)).unwrap();
+        set_calendar_availability(src.calendars[0].id, true).unwrap();
+
+        // Check a Monday ~200 days in the future (well beyond 90d, inside 365d).
+        // 2024-01-01T00:00:00Z (Monday) = 1_704_067_200.
+        let base_monday: i64 = 1_704_067_200;
+        let now = now_secs();
+        let weeks_ahead = ((now + 200 * 86_400) - base_monday) / (7 * 86_400) + 1;
+        let future_start = base_monday + weeks_ahead * 7 * 86_400 + 10 * 3600;
+        let busy = rt
+            .block_on(busy_between(future_start - 3600, future_start + 7200))
+            .unwrap();
+        assert!(
+            busy.iter()
+                .any(|b| b.summary == "Weekly sync" && b.start == future_start),
+            "expected Weekly sync at {future_start}, got {busy:?}"
+        );
+
+        // Also check a Monday 500 days in the future (beyond FEED_AHEAD -> live fetch!).
+        let far_weeks = ((now + 500 * 86_400) - base_monday) / (7 * 86_400) + 1;
+        let far_start = base_monday + far_weeks * 7 * 86_400 + 10 * 3600;
+        let far_busy = rt
+            .block_on(busy_between(far_start - 3600, far_start + 7200))
+            .unwrap();
+        assert!(
+            far_busy
+                .iter()
+                .any(|b| b.summary == "Weekly sync" && b.start == far_start),
+            "expected far-future Weekly sync at {far_start}, got {far_busy:?}"
+        );
+        disconnect_calendar(src.id).unwrap();
     }
 }

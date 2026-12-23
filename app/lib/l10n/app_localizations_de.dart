@@ -8289,4 +8289,22 @@ class AppLocalizationsDe extends AppLocalizations {
   String pairOAuthUnavailable(String provider) {
     return 'Dieser Build kann sich nicht per QR-Code bei $provider anmelden. Wähle Stattdessen anmelden, um deine eigene Client-ID einzurichten.';
   }
+
+  @override
+  String get inviteCalendarError => 'Kalender konnte nicht geprüft werden';
+
+  @override
+  String get inviteAddToGoogleCalendar => 'Zu Google Kalender hinzufügen';
+
+  @override
+  String get contactsGoogleAppPassword =>
+      'Google Kontakte funktioniert nicht mit einem App-Passwort.';
+
+  @override
+  String get contactsGoogleAppPasswordPhone =>
+      'Du kannst die Kontakte deines Telefons unter Einstellungen › Datenschutz & Sicherheit nutzen oder eine aus Google Kontakte exportierte .vcf-Datei importieren. Deine E-Mails funktionieren so oder so.';
+
+  @override
+  String get contactsGoogleAppPasswordDesktop =>
+      'Exportiere deine Kontakte aus Google Kontakte als .vcf-Datei oder nutze auf dem Smartphone die Kontakte deines Telefons. Deine E-Mails funktionieren so oder so.';
 }

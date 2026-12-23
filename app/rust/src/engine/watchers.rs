@@ -15,7 +15,7 @@ use crate::credentials;
 use crate::frb_generated::StreamSink;
 
 impl SyncEvent {
-    pub(super) fn new(kind: SyncEventKind, account_id: i64) -> Self {
+    pub(crate) fn new(kind: SyncEventKind, account_id: i64) -> Self {
         SyncEvent {
             kind,
             account_id,
@@ -87,7 +87,7 @@ pub(crate) fn changes_dropped(id: AccountId, changes: usize) {
     }
 }
 
-pub(super) fn emit(event: SyncEvent) {
+pub(crate) fn emit(event: SyncEvent) {
     let sink = SYNC_SINK.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(sink) = sink {
         let _ = sink.add(event);
@@ -275,10 +275,13 @@ async fn follow(
                     ..SyncEvent::new(SyncEventKind::Synced, id.0)
                 }
             }
-            WatchEvent::Offline { reason, .. } => SyncEvent {
-                reason,
-                ..SyncEvent::new(SyncEventKind::Offline, id.0)
-            },
+            WatchEvent::Offline { reason, .. } => {
+                crate::api::away::mark_offline(id.0);
+                SyncEvent {
+                    reason,
+                    ..SyncEvent::new(SyncEventKind::Offline, id.0)
+                }
+            }
             WatchEvent::Dropped { changes, .. } => SyncEvent {
                 removed: changes as u32,
                 ..SyncEvent::new(SyncEventKind::ChangesDropped, id.0)

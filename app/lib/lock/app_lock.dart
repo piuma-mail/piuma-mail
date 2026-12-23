@@ -296,6 +296,10 @@ class AppLock extends ChangeNotifier {
   Duration? _leftElapsed;
   Timer? _away;
 
+  /// On desktop, locks after inactivity while still on screen.
+  bool _idleTracking = false;
+  Timer? _idle;
+
   /// Set while the system's own unlock sheet is up: Android pauses the
   /// app for the screen lock, which must not lock it again.
   bool _prompting = false;
@@ -393,16 +397,39 @@ class AppLock extends ChangeNotifier {
     _lockedCount += value ? 1 : -1;
     if (value) {
       _cancelAway();
+      _cancelIdle();
       onLocked?.call();
     } else {
+      _resetIdle();
       onUnlocked?.call();
     }
     notifyListeners();
   }
 
+  /// Re-reads the PIN secret from the keychain (e.g. after a locked Linux
+  /// keyring is unlocked). Returns true once the PIN is readable.
+  Future<bool> retrySecret() async {
+    if (!_locked || !_unreadable) return !_unreadable;
+    try {
+      final raw = await store.loadSecret();
+      _secret = LockSecret.parse(raw);
+      _missing = _secret == null;
+    } on Object {
+      _secret = null;
+      _missing = false;
+    }
+    _unreadable = _secret == null;
+    if (_secret case final s?) {
+      _startWait(s.waitAt(await _boot()));
+    }
+    notifyListeners();
+    return !_unreadable;
+  }
+
   @override
   void dispose() {
     _cancelAway();
+    _cancelIdle();
     if (_locked) _lockedCount--;
     _locked = false;
     super.dispose();
@@ -419,7 +446,50 @@ class AppLock extends ChangeNotifier {
   void back() {
     _mainAway = false;
     _followAway();
+    if (_locked && _unreadable) retrySecret().ignore();
     if (_locked && _waitEnds != null) refreshWait().ignore();
+    if (!_locked) _resetIdle();
+  }
+
+  /// Turns on-screen idle locking on or off (desktop).
+  void setIdleTracking(bool on) {
+    if (_idleTracking == on) return;
+    _idleTracking = on;
+    if (on) {
+      _resetIdle();
+    } else {
+      _cancelIdle();
+    }
+  }
+
+  /// Pointer or keyboard activity: restarts the on-screen idle timer.
+  void activity() {
+    if (!_idleTracking || !enabled || _locked || _prompting) return;
+    _resetIdle();
+  }
+
+  Duration get _idleAfter {
+    final d = _settings?.after.duration ?? const Duration(minutes: 1);
+    // "At once" applies when leaving the app; on screen, wait at least 1 min
+    // so the app never locks instantaneously while in view.
+    return d == Duration.zero ? const Duration(minutes: 1) : d;
+  }
+
+  void _resetIdle() {
+    _idle?.cancel();
+    _idle = null;
+    if (!_idleTracking || !enabled || _locked || _prompting) return;
+    _idle = _timer(_idleAfter, () {
+      _idle = null;
+      if (_idleTracking && enabled && !_locked && !_prompting) {
+        _setLocked(true);
+      }
+    });
+  }
+
+  void _cancelIdle() {
+    _idle?.cancel();
+    _idle = null;
   }
 
   /// Catches the wait up with the boot clock, which counts the time the
@@ -598,6 +668,7 @@ class AppLock extends ChangeNotifier {
     _notKept = false;
     _waitEnds = null;
     _cancelAway();
+    _resetIdle();
     onSettings?.call();
     notifyListeners();
   }
@@ -619,6 +690,7 @@ class AppLock extends ChangeNotifier {
     if (!enabled || settings == _settings) return;
     _settings = settings;
     await store.saveSettings(settings);
+    _resetIdle();
     onSettings?.call();
     notifyListeners();
   }
@@ -638,6 +710,7 @@ class AppLock extends ChangeNotifier {
     _notKept = false;
     _waitEnds = null;
     _cancelAway();
+    _cancelIdle();
     _setLocked(false);
     onSettings?.call();
     notifyListeners();

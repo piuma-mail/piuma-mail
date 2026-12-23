@@ -1971,5 +1971,10 @@
   "syncKeychainUnavailableTitle": "El llavero del sistema no está disponible",
   "syncKeychainUnavailableBody": "Piuma no pudo acceder al llavero del sistema para iniciar la sincronización. Desbloquea el llavero o inténtalo de nuevo — Piuma seguirá reintentándolo automáticamente.",
   "pairOAuthBody": "Este buzón inicia sesión con {provider}. Continúa en tu navegador y tu otro dispositivo confirmará automáticamente.",
-  "pairOAuthUnavailable": "Esta compilación no puede iniciar sesión en {provider} desde un código QR. Elige Iniciar sesión en su lugar para configurarlo con tu propio ID de cliente."
+  "pairOAuthUnavailable": "Esta compilación no puede iniciar sesión en {provider} desde un código QR. Elige Iniciar sesión en su lugar para configurarlo con tu propio ID de cliente.",
+  "inviteCalendarError": "No se pudo comprobar tu calendario",
+  "inviteAddToGoogleCalendar": "Añadir a Google Calendar",
+  "contactsGoogleAppPassword": "Contactos de Google no funciona con una contraseña de aplicación.",
+  "contactsGoogleAppPasswordPhone": "Puedes usar los contactos de tu teléfono en Ajustes › Privacidad y seguridad, o importar un archivo .vcf exportado desde Contactos de Google. Tu correo sigue funcionando de todos modos.",
+  "contactsGoogleAppPasswordDesktop": "Exporta tus contactos desde Contactos de Google como archivo .vcf o usa los contactos de tu teléfono en el móvil. Tu correo sigue funcionando de todos modos."
 }

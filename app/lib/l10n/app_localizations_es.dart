@@ -8276,4 +8276,22 @@ class AppLocalizationsEs extends AppLocalizations {
   String pairOAuthUnavailable(String provider) {
     return 'Esta compilación no puede iniciar sesión en $provider desde un código QR. Elige Iniciar sesión en su lugar para configurarlo con tu propio ID de cliente.';
   }
+
+  @override
+  String get inviteCalendarError => 'No se pudo comprobar tu calendario';
+
+  @override
+  String get inviteAddToGoogleCalendar => 'Añadir a Google Calendar';
+
+  @override
+  String get contactsGoogleAppPassword =>
+      'Contactos de Google no funciona con una contraseña de aplicación.';
+
+  @override
+  String get contactsGoogleAppPasswordPhone =>
+      'Puedes usar los contactos de tu teléfono en Ajustes › Privacidad y seguridad, o importar un archivo .vcf exportado desde Contactos de Google. Tu correo sigue funcionando de todos modos.';
+
+  @override
+  String get contactsGoogleAppPasswordDesktop =>
+      'Exporta tus contactos desde Contactos de Google como archivo .vcf o usa los contactos de tu teléfono en el móvil. Tu correo sigue funcionando de todos modos.';
 }

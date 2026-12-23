@@ -11955,6 +11955,7 @@ impl SseDecode for crate::api::contacts::ContactsState {
             7 => crate::api::contacts::ContactsState::Unavailable,
             8 => crate::api::contacts::ContactsState::NeedsConsent,
             9 => crate::api::contacts::ContactsState::ConsentDeclined,
+            10 => crate::api::contacts::ContactsState::OAuthRequired,
             _ => unreachable!("Invalid variant for ContactsState: {}", inner),
         };
     }
@@ -16866,6 +16867,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::contacts::ContactsState {
             Self::Unavailable => 7.into_dart(),
             Self::NeedsConsent => 8.into_dart(),
             Self::ConsentDeclined => 9.into_dart(),
+            Self::OAuthRequired => 10.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -20457,6 +20459,7 @@ impl SseEncode for crate::api::contacts::ContactsState {
                 crate::api::contacts::ContactsState::Unavailable => 7,
                 crate::api::contacts::ContactsState::NeedsConsent => 8,
                 crate::api::contacts::ContactsState::ConsentDeclined => 9,
+                crate::api::contacts::ContactsState::OAuthRequired => 10,
                 _ => {
                     unimplemented!("");
                 }

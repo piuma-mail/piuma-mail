@@ -8222,4 +8222,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String pairOAuthUnavailable(String provider) {
     return 'This build can’t sign in to $provider from a QR code. Choose Sign in instead to set it up with your own client ID.';
   }
+
+  @override
+  String get inviteCalendarError => 'Couldn’t check your calendar';
+
+  @override
+  String get inviteAddToGoogleCalendar => 'Add to Google Calendar';
+
+  @override
+  String get contactsGoogleAppPassword =>
+      'Google Contacts doesn’t work with an app password.';
+
+  @override
+  String get contactsGoogleAppPasswordPhone =>
+      'You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.';
+
+  @override
+  String get contactsGoogleAppPasswordDesktop =>
+      'Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way.';
 }

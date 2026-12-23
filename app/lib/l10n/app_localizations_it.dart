@@ -8289,4 +8289,22 @@ class AppLocalizationsIt extends AppLocalizations {
   String pairOAuthUnavailable(String provider) {
     return 'Questa build non può accedere a $provider da un codice QR. Scegli Accedi invece per configurarlo con il tuo client ID.';
   }
+
+  @override
+  String get inviteCalendarError => 'Impossibile controllare il calendario';
+
+  @override
+  String get inviteAddToGoogleCalendar => 'Aggiungi a Google Calendar';
+
+  @override
+  String get contactsGoogleAppPassword =>
+      'Contatti Google non funziona con una password per le app.';
+
+  @override
+  String get contactsGoogleAppPasswordPhone =>
+      'Puoi usare i contatti del telefono in Impostazioni › Privacy e sicurezza, oppure importare un file .vcf esportato da Contatti Google. La posta continua comunque a funzionare.';
+
+  @override
+  String get contactsGoogleAppPasswordDesktop =>
+      'Esporta i tuoi contatti da Contatti Google come file .vcf, oppure usa i contatti del telefono su mobile. La posta continua comunque a funzionare.';
 }
