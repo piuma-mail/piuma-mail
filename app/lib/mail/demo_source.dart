@@ -875,11 +875,19 @@ class DemoMailSource extends MailSource {
   /// Accounts whose server has filters of the person's own active.
   final awayFilters = <int>{};
 
+  /// Accounts whose away server is temporarily unreachable, for tests.
+  final awayOffline = <int>{};
+
   /// Every away message set, in order, for tests.
   final awaySets = <(int, AwayMessage)>[];
 
   @override
-  Future<AwayMessage?> awayMessage(int accountId) async => _away[accountId];
+  Future<AwayMessage?> awayMessage(int accountId) async {
+    if (awayOffline.contains(accountId)) {
+      throw const AwayUnreachableException();
+    }
+    return _away[accountId];
+  }
 
   @override
   Future<AwaySaved> setAwayMessage(int accountId, AwayMessage message) async {

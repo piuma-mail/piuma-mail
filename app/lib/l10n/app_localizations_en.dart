@@ -7699,6 +7699,67 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String transferGroupsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString groups added',
+      one: '1 group added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferTemplatesAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString templates added',
+      one: '1 template added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferLabelsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString labels added',
+      one: '1 label added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferGroupsWaiting(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString groups wait for their accounts: apply again once they are added.',
+      one: '1 group waits for its accounts: apply again once they are added.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferSettingsNotFile => 'This isn’t a Piuma settings file.';
 
   @override
@@ -8222,4 +8283,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String pairOAuthUnavailable(String provider) {
     return 'This build can’t sign in to $provider from a QR code. Choose Sign in instead to set it up with your own client ID.';
   }
+
+  @override
+  String get inviteCalendarError => 'Couldn’t check your calendar';
+
+  @override
+  String get inviteAddToGoogleCalendar => 'Add to Google Calendar';
+
+  @override
+  String get contactsGoogleAppPassword =>
+      'Google Contacts doesn’t work with an app password.';
+
+  @override
+  String get contactsGoogleAppPasswordPhone =>
+      'You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.';
+
+  @override
+  String get contactsGoogleAppPasswordDesktop =>
+      'Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way.';
 }

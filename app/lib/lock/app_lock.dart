@@ -296,6 +296,16 @@ class AppLock extends ChangeNotifier {
   Duration? _leftElapsed;
   Timer? _away;
 
+  /// On desktop, locks after inactivity while still on screen.
+  bool _idleTracking = false;
+  Timer? _idle;
+
+  /// Guards Linux locked-keyring retries: never overlap reads, and auto-retry
+  /// on window focus/resume at most once per lock cycle so cancelling the
+  /// system keyring prompt never loops forever.
+  bool _retryingSecret = false;
+  bool _autoRetriedThisLock = false;
+
   /// Set while the system's own unlock sheet is up: Android pauses the
   /// app for the screen lock, which must not lock it again.
   bool _prompting = false;
@@ -392,17 +402,54 @@ class AppLock extends ChangeNotifier {
     _locked = value;
     _lockedCount += value ? 1 : -1;
     if (value) {
+      _autoRetriedThisLock = false;
       _cancelAway();
+      _cancelIdle();
       onLocked?.call();
     } else {
+      _autoRetriedThisLock = false;
+      _resetIdle();
       onUnlocked?.call();
     }
     notifyListeners();
   }
 
+  /// Re-reads the PIN secret from the keychain (e.g. after a locked Linux
+  /// keyring is unlocked). Returns true once the PIN is readable.
+  ///
+  /// When [auto] is true (called on `AppLifecycleState.resumed`), runs at most
+  /// once per lock cycle so dismissing a system keyring unlock dialog cannot
+  /// trigger an infinite focus-resume prompt loop. Explicit button taps pass
+  /// `auto: false`.
+  Future<bool> retrySecret({bool auto = false}) async {
+    if (!_locked || !_unreadable || _retryingSecret) return !_unreadable;
+    if (auto && _autoRetriedThisLock) return false;
+    if (auto) _autoRetriedThisLock = true;
+    _retryingSecret = true;
+    try {
+      try {
+        final raw = await store.loadSecret();
+        _secret = LockSecret.parse(raw);
+        _missing = _secret == null;
+      } on Object {
+        _secret = null;
+        _missing = false;
+      }
+      _unreadable = _secret == null;
+      if (_secret case final s?) {
+        _startWait(s.waitAt(await _boot()));
+      }
+      notifyListeners();
+      return !_unreadable;
+    } finally {
+      _retryingSecret = false;
+    }
+  }
+
   @override
   void dispose() {
     _cancelAway();
+    _cancelIdle();
     if (_locked) _lockedCount--;
     _locked = false;
     super.dispose();
@@ -419,7 +466,50 @@ class AppLock extends ChangeNotifier {
   void back() {
     _mainAway = false;
     _followAway();
+    if (_locked && _unreadable) retrySecret(auto: true).ignore();
     if (_locked && _waitEnds != null) refreshWait().ignore();
+    if (!_locked) _resetIdle();
+  }
+
+  /// Turns on-screen idle locking on or off (desktop).
+  void setIdleTracking(bool on) {
+    if (_idleTracking == on) return;
+    _idleTracking = on;
+    if (on) {
+      _resetIdle();
+    } else {
+      _cancelIdle();
+    }
+  }
+
+  /// Pointer or keyboard activity: restarts the on-screen idle timer.
+  void activity() {
+    if (!_idleTracking || !enabled || _locked || _prompting) return;
+    _resetIdle();
+  }
+
+  Duration get _idleAfter {
+    final d = _settings?.after.duration ?? const Duration(minutes: 1);
+    // "At once" applies when leaving the app; on screen, wait at least 1 min
+    // so the app never locks instantaneously while in view.
+    return d == Duration.zero ? const Duration(minutes: 1) : d;
+  }
+
+  void _resetIdle() {
+    _idle?.cancel();
+    _idle = null;
+    if (!_idleTracking || !enabled || _locked || _prompting) return;
+    _idle = _timer(_idleAfter, () {
+      _idle = null;
+      if (_idleTracking && enabled && !_locked && !_prompting) {
+        _setLocked(true);
+      }
+    });
+  }
+
+  void _cancelIdle() {
+    _idle?.cancel();
+    _idle = null;
   }
 
   /// Catches the wait up with the boot clock, which counts the time the
@@ -446,6 +536,7 @@ class AppLock extends ChangeNotifier {
       _inFront.remove(id);
     }
     _followAway();
+    if (front && !_locked) activity();
   }
 
   bool get _isAway => _mainAway && _inFront.isEmpty;
@@ -598,6 +689,7 @@ class AppLock extends ChangeNotifier {
     _notKept = false;
     _waitEnds = null;
     _cancelAway();
+    _resetIdle();
     onSettings?.call();
     notifyListeners();
   }
@@ -619,6 +711,7 @@ class AppLock extends ChangeNotifier {
     if (!enabled || settings == _settings) return;
     _settings = settings;
     await store.saveSettings(settings);
+    _resetIdle();
     onSettings?.call();
     notifyListeners();
   }
@@ -638,6 +731,7 @@ class AppLock extends ChangeNotifier {
     _notKept = false;
     _waitEnds = null;
     _cancelAway();
+    _cancelIdle();
     _setLocked(false);
     onSettings?.call();
     notifyListeners();

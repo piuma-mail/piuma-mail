@@ -411,6 +411,11 @@ pub struct AppliedSettings {
     /// Signatures of accounts not added yet: applying the file again after
     /// adding them brings them in.
     pub signatures_waiting: u32,
+    pub groups_added: u32,
+    /// Account groups still missing one or more accounts not added yet.
+    pub groups_waiting: u32,
+    pub templates_added: u32,
+    pub labels_added: u32,
 }
 
 fn settings_error(e: SettingsFileError) -> EngineError {
@@ -538,9 +543,16 @@ pub fn apply_settings_file(path: String, appearance: bool) -> Result<AppliedSett
     }
     let (signatures_added, signatures_waiting) =
         settings_file::apply_signatures(&mut store, &file)?;
+    let (groups_added, groups_waiting) = settings_file::apply_groups(&mut store, &file)?;
+    let templates_added = settings_file::apply_templates(&store, &file)?;
+    let labels_added = settings_file::apply_labels(&store, &file)?;
     Ok(AppliedSettings {
         signatures_added,
         signatures_waiting,
+        groups_added,
+        groups_waiting,
+        templates_added,
+        labels_added,
     })
 }
 

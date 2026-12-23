@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'design/theme.dart';
 import 'inbox/mailbox_actions.dart';
@@ -110,6 +111,8 @@ Future<void> listenToReaderWindows({
         windows?.inFront(id, front);
       case 'done' when id != null:
         windows?.done(id);
+      case 'activity':
+        windows?.onActivity?.call();
     }
     return null;
   });
@@ -126,6 +129,7 @@ class ReaderWindows {
     required this.hide,
     required this.all,
     this.onFront,
+    this.onActivity,
   });
 
   final bool Function() isLocked;
@@ -135,6 +139,10 @@ class ReaderWindows {
   /// Every window but the inbox's, as the system has them now.
   final Future<List<String>> Function() all;
   final void Function(String id, bool front)? onFront;
+
+  /// User activity (pointer/trackpad/keyboard) inside a reader window, to
+  /// reset the desktop App Lock idle timer.
+  final VoidCallback? onActivity;
 
   final _onScreen = <String>{};
   final _back = <String>{};
@@ -262,22 +270,74 @@ class ReaderWindow extends StatelessWidget {
     final row = this.row;
     final archived = row?.folder == MailFolder.archive;
     final sent = row?.folder == MailFolder.sent;
-    return Material(
-      color: c.surface,
-      child: Reader(
-        source: source,
-        row: row,
-        now: now,
-        onArchive: archived || row?.folder == MailFolder.drafts
-            ? null
-            : (row) => _apply(row, MessageAction.archive),
-        onDelete: (row) => _delete(context, row),
-        onReply: sent || onReply == null
-            ? null
-            : (row, _, [text = '']) => onReply!(row),
+    return _ReaderActivity(
+      child: Material(
+        color: c.surface,
+        child: Reader(
+          source: source,
+          row: row,
+          now: now,
+          onArchive: archived || row?.folder == MailFolder.drafts
+              ? null
+              : (row) => _apply(row, MessageAction.archive),
+          onDelete: (row) => _delete(context, row),
+          onReply: sent || onReply == null
+              ? null
+              : (row, _, [text = '']) => onReply!(row),
+        ),
       ),
     );
   }
+}
+
+/// Forwards throttled pointer, trackpad and keyboard activity from a
+/// secondary reader window to the inbox window so the desktop App Lock idle
+/// timer does not fire while the user is actively reading there.
+class _ReaderActivity extends StatefulWidget {
+  const _ReaderActivity({required this.child});
+  final Widget child;
+
+  @override
+  State<_ReaderActivity> createState() => _ReaderActivityState();
+}
+
+class _ReaderActivityState extends State<_ReaderActivity> {
+  final Stopwatch _throttle = Stopwatch()..start();
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    super.dispose();
+  }
+
+  void _ping() {
+    if (_throttle.elapsedMilliseconds < 2000) return;
+    _throttle.reset();
+    InboxWindow.activity().ignore();
+  }
+
+  bool _onKey(KeyEvent event) {
+    if (event is KeyDownEvent) _ping();
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (_) => _ping(),
+    onPointerSignal: (_) => _ping(),
+    onPointerPanZoomStart: (_) => _ping(),
+    onPointerPanZoomUpdate: (_) => _ping(),
+    onPointerMove: (_) => _ping(),
+    onPointerHover: (_) => _ping(),
+    child: widget.child,
+  );
 }
 
 /// The reader window's side of [listenToReaderWindows].
@@ -318,6 +378,13 @@ class InboxWindow {
   static Future<void> done(String id) async {
     try {
       await _inbox.invokeMethod<void>('done', {'id': id});
+    } catch (_) {}
+  }
+
+  /// Tells the inbox window that the user interacted with this reader window.
+  static Future<void> activity() async {
+    try {
+      await _inbox.invokeMethod<void>('activity');
     } catch (_) {}
   }
 }

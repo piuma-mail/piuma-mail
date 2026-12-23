@@ -1340,9 +1340,28 @@ class _TransferPageState extends State<TransferPage> {
                       l.transferSettingsApplied(applied.signaturesAdded),
                       style: hint,
                     ),
+                    if (applied.groupsAdded > 0 ||
+                        applied.templatesAdded > 0 ||
+                        applied.labelsAdded > 0)
+                      Text(
+                        [
+                          if (applied.groupsAdded > 0)
+                            l.transferGroupsAdded(applied.groupsAdded),
+                          if (applied.templatesAdded > 0)
+                            l.transferTemplatesAdded(applied.templatesAdded),
+                          if (applied.labelsAdded > 0)
+                            l.transferLabelsAdded(applied.labelsAdded),
+                        ].join(' · '),
+                        style: hint,
+                      ),
                     if (applied.signaturesWaiting > 0)
                       Text(
                         l.transferSignaturesWaiting(applied.signaturesWaiting),
+                        style: hint,
+                      ),
+                    if (applied.groupsWaiting > 0)
+                      Text(
+                        l.transferGroupsWaiting(applied.groupsWaiting),
                         style: hint,
                       ),
                   ],

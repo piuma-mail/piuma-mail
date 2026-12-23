@@ -117,8 +117,15 @@ mixin _EngineCalendars on MailSource {
   );
 
   @override
-  Future<List<BusyTime>> busyBetween(DateTime start, DateTime end) async {
-    final busy = await cal.busyBetween(
+  Future<List<BusyTime>> busyBetween(DateTime start, DateTime end) async =>
+      (await busyWindow(start, end)).events;
+
+  @override
+  Future<({List<BusyTime> events, bool uncertain})> busyWindow(
+    DateTime start,
+    DateTime end,
+  ) async {
+    final res = await cal.busyBetween(
       start: start.millisecondsSinceEpoch ~/ 1000,
       end: end.millisecondsSinceEpoch ~/ 1000,
     );
@@ -130,8 +137,8 @@ mixin _EngineCalendars on MailSource {
           : t.toLocal();
     }
 
-    return [
-      for (final b in busy)
+    final events = [
+      for (final b in res.events)
         BusyTime(
           uid: b.uid,
           summary: b.summary,
@@ -142,5 +149,6 @@ mixin _EngineCalendars on MailSource {
           color: b.color == null ? null : _parseColor(b.color!),
         ),
     ].where((b) => b.overlaps(start, end)).toList();
+    return (events: events, uncertain: res.uncertain);
   }
 }

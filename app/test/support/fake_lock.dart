@@ -16,6 +16,9 @@ class MemoryLockStore implements LockStore {
   /// The settings file is there but can't be read.
   bool fileUnreadable = false;
 
+  /// How many times [loadSecret] was called, for testing retry limits.
+  int secretLoads = 0;
+
   @override
   Future<LockSettings?> loadSettings() async {
     if (fileUnreadable) throw StateError('file');
@@ -27,6 +30,7 @@ class MemoryLockStore implements LockStore {
 
   @override
   Future<String?> loadSecret() async {
+    secretLoads++;
     if (keychainDown) throw StateError('keychain');
     return secret;
   }

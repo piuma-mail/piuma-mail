@@ -2469,6 +2469,14 @@
   "@transferSettingsApplied": {"placeholders": {"count": {"type": "int", "format": "decimalPattern"}}},
   "transferSignaturesWaiting": "{count, plural, =1{1 signature waits for its account: apply again once it is added.} other{{count} signatures wait for their accounts: apply again once they are added.}}",
   "@transferSignaturesWaiting": {"placeholders": {"count": {"type": "int", "format": "decimalPattern"}}},
+  "transferGroupsAdded": "{count, plural, =1{1 group added} other{{count} groups added}}",
+  "@transferGroupsAdded": {"placeholders": {"count": {"type": "int", "format": "decimalPattern"}}},
+  "transferTemplatesAdded": "{count, plural, =1{1 template added} other{{count} templates added}}",
+  "@transferTemplatesAdded": {"placeholders": {"count": {"type": "int", "format": "decimalPattern"}}},
+  "transferLabelsAdded": "{count, plural, =1{1 label added} other{{count} labels added}}",
+  "@transferLabelsAdded": {"placeholders": {"count": {"type": "int", "format": "decimalPattern"}}},
+  "transferGroupsWaiting": "{count, plural, =1{1 group waits for its accounts: apply again once they are added.} other{{count} groups wait for their accounts: apply again once they are added.}}",
+  "@transferGroupsWaiting": {"placeholders": {"count": {"type": "int", "format": "decimalPattern"}}},
   "transferSettingsNotFile": "This isn’t a Piuma settings file.",
   "transferSettingsNewer": "This file comes from a newer Piuma. Update the app to read it.",
   "transferSettingsSaved": "Settings saved as {name}",
@@ -2636,5 +2644,10 @@
   "pairOAuthBody": "This mailbox signs in with {provider}. Continue in your browser, and your other device will confirm automatically.",
   "@pairOAuthBody": {"placeholders": {"provider": {"type": "String"}}},
   "pairOAuthUnavailable": "This build can’t sign in to {provider} from a QR code. Choose Sign in instead to set it up with your own client ID.",
-  "@pairOAuthUnavailable": {"placeholders": {"provider": {"type": "String"}}}
+  "@pairOAuthUnavailable": {"placeholders": {"provider": {"type": "String"}}},
+  "inviteCalendarError": "Couldn’t check your calendar",
+  "inviteAddToGoogleCalendar": "Add to Google Calendar",
+  "contactsGoogleAppPassword": "Google Contacts doesn’t work with an app password.",
+  "contactsGoogleAppPasswordPhone": "You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.",
+  "contactsGoogleAppPasswordDesktop": "Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way."
 }

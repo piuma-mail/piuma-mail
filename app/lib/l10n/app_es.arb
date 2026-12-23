@@ -1842,6 +1842,10 @@
   "transferSettingsSignatures": "{count, plural, =0{Sin firmas} =1{1 firma} other{{count} firmas}}",
   "transferSettingsApplied": "{count, plural, =0{Ninguna firma nueva.} =1{1 firma añadida.} other{{count} firmas añadidas.}}",
   "transferSignaturesWaiting": "{count, plural, =1{1 firma espera a su cuenta: aplica de nuevo cuando la añadas.} other{{count} firmas esperan a sus cuentas: aplica de nuevo cuando las añadas.}}",
+  "transferGroupsAdded": "{count, plural, =1{1 grupo añadido} other{{count} grupos añadidos}}",
+  "transferTemplatesAdded": "{count, plural, =1{1 plantilla añadida} other{{count} plantillas añadidas}}",
+  "transferLabelsAdded": "{count, plural, =1{1 etiqueta añadida} other{{count} etiquetas añadidas}}",
+  "transferGroupsWaiting": "{count, plural, =1{1 grupo espera a sus cuentas: aplica de nuevo cuando las añadas.} other{{count} grupos esperan a sus cuentas: aplica de nuevo cuando las añadas.}}",
   "transferSettingsNotFile": "Este no es un archivo de ajustes de Piuma.",
   "transferSettingsNewer": "Este archivo viene de una versión más reciente de Piuma. Actualiza la app para leerlo.",
   "transferSettingsSaved": "Ajustes guardados como {name}",
@@ -1971,5 +1975,10 @@
   "syncKeychainUnavailableTitle": "El llavero del sistema no está disponible",
   "syncKeychainUnavailableBody": "Piuma no pudo acceder al llavero del sistema para iniciar la sincronización. Desbloquea el llavero o inténtalo de nuevo — Piuma seguirá reintentándolo automáticamente.",
   "pairOAuthBody": "Este buzón inicia sesión con {provider}. Continúa en tu navegador y tu otro dispositivo confirmará automáticamente.",
-  "pairOAuthUnavailable": "Esta compilación no puede iniciar sesión en {provider} desde un código QR. Elige Iniciar sesión en su lugar para configurarlo con tu propio ID de cliente."
+  "pairOAuthUnavailable": "Esta compilación no puede iniciar sesión en {provider} desde un código QR. Elige Iniciar sesión en su lugar para configurarlo con tu propio ID de cliente.",
+  "inviteCalendarError": "No se pudo comprobar tu calendario",
+  "inviteAddToGoogleCalendar": "Añadir a Google Calendar",
+  "contactsGoogleAppPassword": "Contactos de Google no funciona con una contraseña de aplicación.",
+  "contactsGoogleAppPasswordPhone": "Puedes usar los contactos de tu teléfono en Ajustes › Privacidad y seguridad, o importar un archivo .vcf exportado desde Contactos de Google. Tu correo sigue funcionando de todos modos.",
+  "contactsGoogleAppPasswordDesktop": "Exporta tus contactos desde Contactos de Google como archivo .vcf o usa los contactos de tu teléfono en el móvil. Tu correo sigue funcionando de todos modos."
 }

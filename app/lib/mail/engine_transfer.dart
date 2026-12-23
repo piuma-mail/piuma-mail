@@ -206,6 +206,10 @@ mixin EngineTransfer on MailSource {
     return SettingsApplied(
       signaturesAdded: a.signaturesAdded,
       signaturesWaiting: a.signaturesWaiting,
+      groupsAdded: a.groupsAdded,
+      groupsWaiting: a.groupsWaiting,
+      templatesAdded: a.templatesAdded,
+      labelsAdded: a.labelsAdded,
       appearance: appearance ? _storedAppearance() : null,
     );
   }

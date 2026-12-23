@@ -11152,6 +11152,30 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 signature waits for its account: apply again once it is added.} other{{count} signatures wait for their accounts: apply again once they are added.}}'**
   String transferSignaturesWaiting(int count);
 
+  /// No description provided for @transferGroupsAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 group added} other{{count} groups added}}'**
+  String transferGroupsAdded(int count);
+
+  /// No description provided for @transferTemplatesAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 template added} other{{count} templates added}}'**
+  String transferTemplatesAdded(int count);
+
+  /// No description provided for @transferLabelsAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 label added} other{{count} labels added}}'**
+  String transferLabelsAdded(int count);
+
+  /// No description provided for @transferGroupsWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 group waits for its accounts: apply again once they are added.} other{{count} groups wait for their accounts: apply again once they are added.}}'**
+  String transferGroupsWaiting(int count);
+
   /// No description provided for @transferSettingsNotFile.
   ///
   /// In en, this message translates to:
@@ -11931,6 +11955,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This build can’t sign in to {provider} from a QR code. Choose Sign in instead to set it up with your own client ID.'**
   String pairOAuthUnavailable(String provider);
+
+  /// No description provided for @inviteCalendarError.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t check your calendar'**
+  String get inviteCalendarError;
+
+  /// No description provided for @inviteAddToGoogleCalendar.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to Google Calendar'**
+  String get inviteAddToGoogleCalendar;
+
+  /// No description provided for @contactsGoogleAppPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Google Contacts doesn’t work with an app password.'**
+  String get contactsGoogleAppPassword;
+
+  /// No description provided for @contactsGoogleAppPasswordPhone.
+  ///
+  /// In en, this message translates to:
+  /// **'You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.'**
+  String get contactsGoogleAppPasswordPhone;
+
+  /// No description provided for @contactsGoogleAppPasswordDesktop.
+  ///
+  /// In en, this message translates to:
+  /// **'Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way.'**
+  String get contactsGoogleAppPasswordDesktop;
 }
 
 class _AppLocalizationsDelegate

@@ -105,6 +105,9 @@ class EngineMailSource extends MailSource
         _EngineSending,
         _EngineReports {
   EngineMailSource() {
+    away.setAwayTimezone(
+      utcOffsetMinutes: DateTime.now().timeZoneOffset.inMinutes,
+    );
     _reloadAccounts();
     _readFeatures();
   }

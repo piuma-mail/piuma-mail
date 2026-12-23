@@ -8,12 +8,20 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account`, `keep_on_time`, `now`, `on_runtime`, `place`
+// These functions are ignored because they are not marked as `pub`: `account`, `bump_generation`, `commit_if_current`, `generation_of`, `is_cached_unsupported`, `is_online`, `is_sieve_timeout`, `keep_on_time`, `known_zone`, `mark_offline`, `mark_online`, `now`, `on_runtime_raw`, `on_runtime`, `place`, `record_check`, `should_refresh`, `sync_away`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
+
+/// Tells the engine the device's current local UTC offset in minutes east of
+/// UTC (called at app startup so background away sync never assumes UTC).
+void setAwayTimezone({required int utcOffsetMinutes}) => RustLib.instance.api
+    .crateApiAwaySetAwayTimezone(utcOffsetMinutes: utcOffsetMinutes);
 
 /// The account's away message, as its server has it; None when the
 /// server takes none (no ManageSieve with vacation, or JMAP without
 /// `vacationresponse`), and the Settings row is not shown.
+/// When the server is temporarily unreachable, returns the last known local
+/// copy if one exists (so the Away row does not vanish offline), or returns
+/// `ErrorKind::Unreachable` rather than `None`.
 Future<AwayMessageInfo?> awayMessage({
   required PlatformInt64 accountId,
   required int utcOffsetMinutes,

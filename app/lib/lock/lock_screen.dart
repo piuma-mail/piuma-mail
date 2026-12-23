@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../design/icons.dart';
 import '../design/motion.dart';
@@ -32,6 +34,7 @@ class AppLockGate extends StatefulWidget {
     required this.lock,
     required this.child,
     this.autoPrompt = true,
+    this.idleLock,
   });
 
   final AppLock lock;
@@ -40,15 +43,26 @@ class AppLockGate extends StatefulWidget {
   /// Asks for the device's unlock as soon as the lock screen is in front.
   final bool autoPrompt;
 
+  /// Locks after on-screen inactivity; defaults to true on desktop
+  /// (Linux, macOS, Windows).
+  final bool? idleLock;
+
   @override
   State<AppLockGate> createState() => _AppLockGateState();
 }
 
 class _AppLockGateState extends State<AppLockGate> {
   late final AppLifecycleListener _life;
+  final Stopwatch _hoverThrottle = Stopwatch()..start();
 
   /// Bumped to ask the lock screen for the device's unlock.
   int _prompt = 0;
+
+  bool get _idleEnabled =>
+      widget.idleLock ??
+      (defaultTargetPlatform == TargetPlatform.linux ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.windows);
 
   @override
   void initState() {
@@ -60,10 +74,27 @@ class _AppLockGateState extends State<AppLockGate> {
       onResume: _back,
     );
     widget.lock.addListener(_changed);
+    if (_idleEnabled) {
+      widget.lock.setIdleTracking(true);
+      HardwareKeyboard.instance.addHandler(_onKey);
+    }
     _cover();
     if (widget.lock.locked && widget.autoPrompt) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _askDevice());
     }
+  }
+
+  bool _onKey(KeyEvent event) {
+    if (event is KeyDownEvent) widget.lock.activity();
+    return false;
+  }
+
+  void _onPointerImmediate(PointerEvent _) => widget.lock.activity();
+
+  void _onPointerThrottled(PointerEvent _) {
+    if (_hoverThrottle.elapsedMilliseconds < 500) return;
+    _hoverThrottle.reset();
+    widget.lock.activity();
   }
 
   void _back() {
@@ -108,6 +139,10 @@ class _AppLockGateState extends State<AppLockGate> {
 
   @override
   void dispose() {
+    if (_idleEnabled) {
+      HardwareKeyboard.instance.removeHandler(_onKey);
+      widget.lock.setIdleTracking(false);
+    }
     widget.lock.removeListener(_changed);
     _life.dispose();
     super.dispose();
@@ -116,33 +151,44 @@ class _AppLockGateState extends State<AppLockGate> {
   @override
   Widget build(BuildContext context) {
     final locked = widget.lock.locked;
-    return AppLockScope(
-      lock: widget.lock,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Offstage(
-            offstage: locked,
-            child: TickerMode(
-              enabled: !locked,
-              child: ExcludeFocus(
-                excluding: locked,
-                child: ExcludeSemantics(excluding: locked, child: widget.child),
-              ),
+    final content = Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(
+          offstage: locked,
+          child: TickerMode(
+            enabled: !locked,
+            child: ExcludeFocus(
+              excluding: locked,
+              child: ExcludeSemantics(excluding: locked, child: widget.child),
             ),
           ),
-          if (locked)
-            // An overlay of its own: the app's navigator is underneath.
-            Overlay(
-              initialEntries: [
-                OverlayEntry(
-                  builder: (_) =>
-                      LockScreen(lock: widget.lock, prompt: _prompt),
-                ),
-              ],
-            ),
-        ],
-      ),
+        ),
+        if (locked)
+          // An overlay of its own: the app's navigator is underneath.
+          Overlay(
+            initialEntries: [
+              OverlayEntry(
+                builder: (_) => LockScreen(lock: widget.lock, prompt: _prompt),
+              ),
+            ],
+          ),
+      ],
+    );
+    return AppLockScope(
+      lock: widget.lock,
+      child: _idleEnabled
+          ? Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: _onPointerImmediate,
+              onPointerSignal: _onPointerImmediate,
+              onPointerPanZoomStart: _onPointerImmediate,
+              onPointerPanZoomUpdate: _onPointerThrottled,
+              onPointerMove: _onPointerThrottled,
+              onPointerHover: _onPointerThrottled,
+              child: content,
+            )
+          : content,
     );
   }
 }
@@ -207,6 +253,18 @@ class _LockScreenState extends State<LockScreen> {
     setState(() => _busy = true);
     await widget.lock.tryDevice(l.lockReason);
     if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _retryKeychain() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final recovered = await widget.lock.retrySecret();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (recovered && !widget.lock.deviceUnlock) _usePin = true;
+    });
+    if (recovered) _watchWait();
   }
 
   Future<void> _submit() async {
@@ -312,6 +370,12 @@ class _LockScreenState extends State<LockScreen> {
             label: l.lockUnlock,
             size: size,
             onPressed: _busy || wait > Duration.zero ? null : _submit,
+          )
+        else if (lock.pinUnreadable && !lock.deviceUnlock)
+          PiumaButton(
+            label: l.lockUnlock,
+            size: size,
+            onPressed: _busy ? null : _retryKeychain,
           )
         else
           PiumaButton(

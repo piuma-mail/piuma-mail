@@ -1842,6 +1842,10 @@
   "transferSettingsSignatures": "{count, plural, =0{Aucune signature} =1{1 signature} other{{count} signatures}}",
   "transferSettingsApplied": "{count, plural, =0{Aucune nouvelle signature.} =1{1 signature ajoutée.} other{{count} signatures ajoutées.}}",
   "transferSignaturesWaiting": "{count, plural, =1{1 signature attend son compte : appliquez à nouveau une fois ajouté.} other{{count} signatures attendent leurs comptes : appliquez à nouveau une fois ajoutés.}}",
+  "transferGroupsAdded": "{count, plural, =1{1 groupe ajouté} other{{count} groupes ajoutés}}",
+  "transferTemplatesAdded": "{count, plural, =1{1 modèle ajouté} other{{count} modèles ajoutés}}",
+  "transferLabelsAdded": "{count, plural, =1{1 libellé ajouté} other{{count} libellés ajoutés}}",
+  "transferGroupsWaiting": "{count, plural, =1{1 groupe attend ses comptes : appliquez à nouveau une fois ajoutés.} other{{count} groupes attendent leurs comptes : appliquez à nouveau une fois ajoutés.}}",
   "transferSettingsNotFile": "Ce n’est pas un fichier de réglages Piuma.",
   "transferSettingsNewer": "Ce fichier vient d’une version plus récente de Piuma. Mettez l’app à jour pour le lire.",
   "transferSettingsSaved": "Réglages enregistrés sous {name}",
@@ -1971,5 +1975,10 @@
   "syncKeychainUnavailableTitle": "Le trousseau système n’est pas disponible",
   "syncKeychainUnavailableBody": "Piuma n’a pas pu joindre le trousseau système pour démarrer la synchronisation. Déverrouillez votre trousseau ou réessayez — Piuma continuera de réessayer automatiquement.",
   "pairOAuthBody": "Cette boîte se connecte avec {provider}. Continuez dans votre navigateur et votre autre appareil confirmera automatiquement.",
-  "pairOAuthUnavailable": "Cette version ne peut pas se connecter à {provider} depuis un code QR. Choisissez Se connecter à la place pour utiliser votre propre ID client."
+  "pairOAuthUnavailable": "Cette version ne peut pas se connecter à {provider} depuis un code QR. Choisissez Se connecter à la place pour utiliser votre propre ID client.",
+  "inviteCalendarError": "Impossible de vérifier votre calendrier",
+  "inviteAddToGoogleCalendar": "Ajouter à Google Agenda",
+  "contactsGoogleAppPassword": "Google Contacts ne fonctionne pas avec un mot de passe d’application.",
+  "contactsGoogleAppPasswordPhone": "Vous pouvez utiliser les contacts du téléphone dans Paramètres › Confidentialité et sécurité, ou importer un fichier .vcf exporté depuis Google Contacts. Vos e-mails fonctionnent dans tous les cas.",
+  "contactsGoogleAppPasswordDesktop": "Exportez vos contacts depuis Google Contacts au format .vcf, ou utilisez les contacts de votre téléphone sur mobile. Vos e-mails fonctionnent dans tous les cas."
 }

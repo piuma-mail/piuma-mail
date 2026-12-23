@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use piuma_core::away::{self, AwayMessage, AwayServer, Outcome, SCRIPT};
+use piuma_core::away::{self, AwayMessage, AwayServer, EndOutcome, Outcome, SCRIPT};
 use piuma_core::sieve::{self, SieveConfig, SieveError};
 use piuma_core::Security;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -391,10 +391,108 @@ async fn a_server_without_vacation_or_sieve_has_no_away_message() {
         .unwrap();
     assert_eq!(outcome, Outcome::Unsupported);
 
-    // Nothing listening on the port: simply not there.
+    // Nothing listening on the port (ConnectionRefused): simply not there.
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = closed.local_addr().unwrap().port();
     drop(closed);
-    let nowhere = AwayServer::Sieve(SieveConfig { port, ..cfg });
+    let nowhere = AwayServer::Sieve(SieveConfig {
+        port,
+        ..cfg.clone()
+    });
     assert_eq!(away::status(&nowhere, 0).await.unwrap(), None);
+
+    // Unreachable host (DNS failure / offline): Err with is_offline(), NOT Ok(None).
+    let offline = AwayServer::Sieve(SieveConfig {
+        host: "nonexistent.invalid".into(),
+        ..cfg
+    });
+    let err = away::status(&offline, 0).await.unwrap_err();
+    assert!(err.is_offline(), "expected offline error, got {err:?}");
+}
+
+#[tokio::test]
+async fn auto_remove_preserves_away_message_extended_on_another_device() {
+    let (state, cfg) = start("fileinto vacation date relational").await;
+    let server = AwayServer::Sieve(cfg);
+    let original = message();
+    let extended = AwayMessage {
+        end: Some(day("2026-11-10")),
+        ..original.clone()
+    };
+
+    // Device A extends the away message on the server to Nov 10.
+    let (outcome, _) = away::apply(&server, &extended, &addresses(), 60, day("2026-11-01"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, Outcome::Placed);
+
+    // Device B still thinks it ended Nov 2 and tries to auto-remove on Nov 3.
+    let nov3 = day("2026-11-03") * 86_400 + 3600;
+    let (end_outcome, _) = away::remove_if_matches(&server, &original, 60, nov3)
+        .await
+        .unwrap();
+    match end_outcome {
+        EndOutcome::Changed(live) => {
+            assert!(live.placed);
+            assert_eq!(live.message, Some(extended.clone()));
+        }
+        other => panic!("expected Changed, got {other:?}"),
+    }
+    // The server's extended script MUST still be active and intact.
+    assert_eq!(state.lock().unwrap().active.as_deref(), Some(SCRIPT));
+
+    // When the extended message actually expires, a matching device DOES remove it.
+    let nov11 = day("2026-11-11") * 86_400 + 3600;
+    let (end_outcome, _) = away::remove_if_matches(&server, &extended, 60, nov11)
+        .await
+        .unwrap();
+    assert_eq!(end_outcome, EndOutcome::Removed);
+    assert_eq!(state.lock().unwrap().active, None);
+    assert!(state.lock().unwrap().scripts.is_empty());
+}
+
+#[tokio::test]
+async fn cross_timezone_adoption_never_deletes_active_sieve_away_message_early() {
+    let (state, cfg) = start("fileinto vacation date relational").await;
+    let server = AwayServer::Sieve(cfg);
+    let m = message(); // ends 2026-11-02
+
+    // Device A (UTC+1, +60) sets away message through Nov 2.
+    let (outcome, _) = away::apply(&server, &m, &addresses(), 60, day("2026-10-27"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, Outcome::Placed);
+
+    // Device B (UTC+9, +540) adopts it: stored zone must be Device A's +60.
+    let live = away::status(&server, 540).await.unwrap().unwrap();
+    assert_eq!(live.zone, Some(60));
+    let adopted = away::merge_status(None, &live, 540);
+    assert_eq!(adopted.zone, 60);
+
+    // At 2026-11-02T15:30:00Z it is already Nov 3 00:30 in UTC+9,
+    // but still Nov 2 16:30 in UTC+1 -> must NOT be due and must NOT be removed!
+    let nov2_1530 = day("2026-11-02") * 86_400 + 15 * 3600 + 30 * 60;
+    assert_eq!(
+        away::due(&adopted, away::today(nov2_1530, adopted.zone)),
+        away::Due::Nothing
+    );
+    let (end_outcome, _) = away::remove_if_matches(&server, &m, 540, nov2_1530)
+        .await
+        .unwrap();
+    match end_outcome {
+        EndOutcome::Changed(st) => {
+            assert!(st.placed);
+            assert_eq!(st.zone, Some(60));
+        }
+        other => panic!("expected Changed (not early removal), got {other:?}"),
+    }
+    assert_eq!(state.lock().unwrap().active.as_deref(), Some(SCRIPT));
+
+    // At 2026-11-02T23:30:00Z it is Nov 3 00:30 in UTC+1 -> now safely removed!
+    let nov2_2330 = day("2026-11-02") * 86_400 + 23 * 3600 + 30 * 60;
+    let (end_outcome, _) = away::remove_if_matches(&server, &m, 540, nov2_2330)
+        .await
+        .unwrap();
+    assert_eq!(end_outcome, EndOutcome::Removed);
+    assert_eq!(state.lock().unwrap().active, None);
 }

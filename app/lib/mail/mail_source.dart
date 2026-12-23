@@ -795,6 +795,13 @@ class AccountHealth {
   final bool certificate;
 }
 
+/// Thrown by [MailSource.awayMessage] when the server is temporarily
+/// unreachable (distinct from a server that does not support away messages,
+/// which returns null).
+class AwayUnreachableException implements Exception {
+  const AwayUnreachableException();
+}
+
 /// An account's away message (`RemindAwayPrintToApprove`, section 2): an
 /// automatic reply the mail server sends while the person is away. Days
 /// are local dates at midnight.
@@ -2830,6 +2837,13 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   /// for availability.
   Future<List<BusyTime>> busyBetween(DateTime start, DateTime end);
 
+  /// Like [busyBetween], also reporting [uncertain] when any enabled source
+  /// failed to load/refresh or contained unexpandable recurrences.
+  Future<({List<BusyTime> events, bool uncertain})> busyWindow(
+    DateTime start,
+    DateTime end,
+  ) async => (events: await busyBetween(start, end), uncertain: false);
+
   /// Whether a sender's new mail makes no notification.
   Future<bool> isMuted(String email);
 
@@ -2988,7 +3002,10 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   Future<bool> signInAlert(int accountId);
 
   /// The account's away message as its server has it; null when the
-  /// server takes none, and Settings shows no row for it.
+  /// server takes none, and Settings shows no row for it. Throws
+  /// [AwayUnreachableException] when the server is temporarily unreachable
+  /// (and no local copy exists) so callers distinguish offline from
+  /// unsupported.
   Future<AwayMessage?> awayMessage(int accountId) async => null;
 
   /// Puts the away message on the server (or takes it off), as [message]

@@ -7738,6 +7738,67 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
+  String transferGroupsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString grupos adicionados',
+      one: '1 grupo adicionado',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferTemplatesAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString modelos adicionados',
+      one: '1 modelo adicionado',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferLabelsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString etiquetas adicionadas',
+      one: '1 etiqueta adicionada',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferGroupsWaiting(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString grupos aguardam as suas contas: aplique de novo depois de as adicionar.',
+      one: '1 grupo aguarda as suas contas: aplique de novo depois de as adicionar.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferSettingsNotFile =>
       'Este não é um ficheiro de definições do Piuma.';
 
@@ -8269,4 +8330,23 @@ class AppLocalizationsPt extends AppLocalizations {
   String pairOAuthUnavailable(String provider) {
     return 'Esta compilação não pode entrar no $provider por um código QR. Escolha Entrar em vez disso para configurar com seu próprio ID de cliente.';
   }
+
+  @override
+  String get inviteCalendarError =>
+      'Não foi possível verificar o seu calendário';
+
+  @override
+  String get inviteAddToGoogleCalendar => 'Adicionar ao Google Agenda';
+
+  @override
+  String get contactsGoogleAppPassword =>
+      'O Contatos do Google não funciona com uma senha de app.';
+
+  @override
+  String get contactsGoogleAppPasswordPhone =>
+      'Você pode usar os contatos do telefone em Configurações › Privacidade e segurança ou importar um arquivo .vcf exportado do Contatos do Google. Seu e-mail continua funcionando de qualquer forma.';
+
+  @override
+  String get contactsGoogleAppPasswordDesktop =>
+      'Exporte seus contatos do Contatos do Google como arquivo .vcf ou use os contatos do telefone no celular. Seu e-mail continua funcionando de qualquer forma.';
 }

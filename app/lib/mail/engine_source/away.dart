@@ -28,8 +28,10 @@ mixin _EngineAway on _EngineState {
         subject: m.subject,
         body: m.body,
       );
-    } on engine.EngineError {
-      // Not reachable now: the row waits for a server that answers.
+    } on engine.EngineError catch (e) {
+      if (e.kind == engine.ErrorKind.unreachable) {
+        throw const AwayUnreachableException();
+      }
       return null;
     }
   }

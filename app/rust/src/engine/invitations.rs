@@ -58,6 +58,7 @@ pub(super) fn invite_info(
         all_day: i.all_day,
         floating: i.floating,
         repeats: i.repeats,
+        rrule: i.rrule,
         organizer: i.organizer.map(person_info),
         attendees: i.attendees.into_iter().map(person_info).collect(),
         answer: answer.map(answer_info),

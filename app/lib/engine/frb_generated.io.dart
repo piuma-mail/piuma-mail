@@ -276,6 +276,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BusyInfo dco_decode_busy_info(dynamic raw);
 
   @protected
+  BusyResult dco_decode_busy_result(dynamic raw);
+
+  @protected
   CalendarInfo dco_decode_calendar_info(dynamic raw);
 
   @protected
@@ -1351,6 +1354,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BusyInfo sse_decode_busy_info(SseDeserializer deserializer);
+
+  @protected
+  BusyResult sse_decode_busy_result(SseDeserializer deserializer);
 
   @protected
   CalendarInfo sse_decode_calendar_info(SseDeserializer deserializer);
@@ -2673,6 +2679,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_busy_info(BusyInfo self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_busy_result(BusyResult self, SseSerializer serializer);
 
   @protected
   void sse_encode_calendar_info(CalendarInfo self, SseSerializer serializer);

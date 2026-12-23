@@ -36,6 +36,10 @@ enum ContactsState {
 
   /// Google, the contacts box left unticked on its page (state 6).
   consentDeclined,
+
+  /// Gmail / Google Workspace signed in with an app password (no OAuth):
+  /// Google CardDAV rejects app passwords.
+  oauthRequired,
 }
 
 /// How the address book signs in.

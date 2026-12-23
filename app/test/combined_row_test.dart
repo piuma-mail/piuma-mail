@@ -11,6 +11,8 @@ class _Api implements RustLibApi {
   final seenCalls = <List<engine.MessageRef>>[];
   final pushedCalls = <List<engine.MessageRef>>[];
   @override
+  void crateApiAwaySetAwayTimezone({required int utcOffsetMinutes}) {}
+  @override
   List<engine.AccountInfo> crateApiEngineAccounts() => [];
   @override
   engine.FeatureSettings crateApiEngineFeatureSettings() =>

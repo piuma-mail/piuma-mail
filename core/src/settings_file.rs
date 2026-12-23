@@ -12,9 +12,10 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+use crate::groups::{AddressGroup, GroupAddress};
 use crate::model::{AccountId, AccountKind, Security, Server};
 use crate::signature::{Accent, Signature, Template};
-use crate::store::{Store, StoreError};
+use crate::store::{MessageTemplate, Store, StoreError};
 
 /// What the file says it is.
 pub const FORMAT: &str = "piuma-settings";
@@ -22,10 +23,12 @@ pub const FORMAT: &str = "piuma-settings";
 pub const VERSION: u32 = 1;
 /// The largest settings file read.
 pub const FILE_MAX: u64 = 4 * 1024 * 1024;
-/// Most accounts or signatures read from one file.
+/// Most accounts, signatures, groups, templates or labels read from one file.
 const ITEMS_MAX: usize = 100;
-/// Longest text value kept.
+/// Longest single-line text value kept.
 const TEXT_MAX: usize = 2_000;
+/// Longest multi-line template body kept.
+const BODY_MAX: usize = 20_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsFileError {
@@ -50,6 +53,62 @@ pub struct SettingsFile {
     pub signatures: Vec<SignatureSettings>,
     #[serde(default)]
     pub appearance: Option<Appearance>,
+    #[serde(default)]
+    pub groups: Vec<GroupSettings>,
+    #[serde(default)]
+    pub templates: Vec<TemplateSettings>,
+    #[serde(default)]
+    pub labels: Vec<LabelSettings>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// One address belonging to an account group.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupAddressSettings {
+    /// The email address of the account this address belongs to.
+    pub account: String,
+    /// The address itself (the account's own address or an alias).
+    pub email: String,
+}
+
+/// An account group (`AddressGroup`), referencing accounts by email and
+/// optional default signature by label.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupSettings {
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default)]
+    pub send_from: String,
+    #[serde(default)]
+    pub separate_inbox: bool,
+    #[serde(default = "default_true")]
+    pub notify: bool,
+    #[serde(default)]
+    pub addresses: Vec<GroupAddressSettings>,
+}
+
+/// A compose message template (`MessageTemplate`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateSettings {
+    pub name: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// A label (`Label`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelSettings {
+    pub name: String,
+    #[serde(default)]
+    pub color: String,
 }
 
 /// One account, without its password.
@@ -137,26 +196,43 @@ const TRANSLATE_INTO: &str = "appearance.translate_into";
 const LANGUAGE: &str = "appearance.language";
 const OPEN_IN: &str = "appearance.open_in";
 
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
 /// A value cleaned for showing: no control characters and no marks that
 /// turn the direction of the text around it (embeddings, overrides,
 /// isolates, and the left-to-right, right-to-left and Arabic letter marks).
 fn text(s: &str) -> String {
     s.chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{200E}'
-                        | '\u{200F}'
-                        | '\u{061C}'
-                )
-        })
+        .filter(|&c| !c.is_control() && !is_bidi_control(c))
         .take(TEXT_MAX)
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+/// Like [`text`], preserving newlines and tabs for multi-line template bodies.
+fn multiline_text(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| (c == '\n' || c == '\t' || !c.is_control()) && !is_bidi_control(c))
+        .take(BODY_MAX)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn hex_color(s: &str) -> String {
+    Some(text(s))
+        .filter(|c| {
+            c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .unwrap_or_default()
 }
 
 /// A signature's website: a bare name (`studio.example`, linked as
@@ -217,11 +293,18 @@ fn server(s: &Server) -> ServerSettings {
 /// Everything there is to write, from the store.
 pub fn collect(store: &Store) -> Result<SettingsFile, StoreError> {
     let accounts = store.accounts()?;
+    let signatures = store.signatures()?;
     let email_of = |id: AccountId| {
         accounts
             .iter()
             .find(|a| a.id == id)
             .map(|a| a.email.clone())
+    };
+    let sig_label_of = |id: i64| {
+        signatures
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.label.clone())
     };
     let setting = |k: &str| store.setting(k).ok().flatten().filter(|v| !v.is_empty());
     Ok(SettingsFile {
@@ -261,23 +344,23 @@ pub fn collect(store: &Store) -> Result<SettingsFile, StoreError> {
                 },
             })
             .collect(),
-        signatures: store
-            .signatures()?
-            .into_iter()
+        signatures: signatures
+            .iter()
             .filter_map(|s| {
                 Some(SignatureSettings {
                     account: email_of(s.account)?,
-                    label: s.label,
+                    label: s.label.clone(),
                     template: s.template.tag().into(),
-                    name: s.name,
-                    role: s.role,
-                    company: s.company,
-                    phone: s.phone,
-                    website: s.website,
+                    name: s.name.clone(),
+                    role: s.role.clone(),
+                    company: s.company.clone(),
+                    phone: s.phone.clone(),
+                    website: s.website.clone(),
                     accent: s.accent.tag().into(),
                     logo: s
                         .logo
-                        .map(|l| base64::engine::general_purpose::STANDARD.encode(l.data)),
+                        .as_ref()
+                        .map(|l| base64::engine::general_purpose::STANDARD.encode(&l.data)),
                     for_new: s.for_new,
                     for_replies: s.for_replies,
                 })
@@ -291,6 +374,45 @@ pub fn collect(store: &Store) -> Result<SettingsFile, StoreError> {
             language: setting(LANGUAGE),
             open_original: setting(OPEN_IN).map(|v| v == "original"),
         }),
+        groups: store
+            .address_groups()?
+            .into_iter()
+            .map(|g| GroupSettings {
+                name: g.name,
+                color: g.color,
+                signature: g.signature.and_then(sig_label_of),
+                send_from: g.send_from,
+                separate_inbox: g.separate_inbox,
+                notify: g.notify,
+                addresses: g
+                    .addresses
+                    .into_iter()
+                    .filter_map(|a| {
+                        Some(GroupAddressSettings {
+                            account: email_of(a.account)?,
+                            email: a.email,
+                        })
+                    })
+                    .collect(),
+            })
+            .collect(),
+        templates: store
+            .message_templates()?
+            .into_iter()
+            .map(|t| TemplateSettings {
+                name: t.name,
+                subject: t.subject,
+                body: t.body,
+            })
+            .collect(),
+        labels: store
+            .labels()?
+            .into_iter()
+            .map(|l| LabelSettings {
+                name: l.name,
+                color: l.color,
+            })
+            .collect(),
     })
 }
 
@@ -345,13 +467,7 @@ pub fn read(data: &[u8]) -> Result<SettingsFile, SettingsFileError> {
                 email,
                 name: text(&a.name),
                 sender_name: text(&a.sender_name),
-                color: Some(text(&a.color))
-                    .filter(|c| {
-                        c.len() == 7
-                            && c.starts_with('#')
-                            && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
-                    })
-                    .unwrap_or_default(),
+                color: hex_color(&a.color),
                 kind: a.kind.clone(),
                 username: text(&a.username),
                 imap: None,
@@ -403,6 +519,76 @@ pub fn read(data: &[u8]) -> Result<SettingsFile, SettingsFileError> {
         // layouts as sent is the person's choice on this device.
         open_original: a.open_original.filter(|on| !on),
     });
+    file.groups = file
+        .groups
+        .into_iter()
+        .take(ITEMS_MAX)
+        .filter_map(|g| {
+            let name = text(&g.name);
+            if name.is_empty() {
+                return None;
+            }
+            let send_from = text(&g.send_from);
+            let send_from = if send_from.contains('@') {
+                send_from
+            } else {
+                String::new()
+            };
+            Some(GroupSettings {
+                name,
+                color: hex_color(&g.color),
+                signature: g.signature.map(|s| text(&s)).filter(|s| !s.is_empty()),
+                send_from,
+                separate_inbox: g.separate_inbox,
+                notify: g.notify,
+                addresses: g
+                    .addresses
+                    .into_iter()
+                    .take(ITEMS_MAX)
+                    .filter_map(|a| {
+                        let account = text(&a.account);
+                        let email = text(&a.email);
+                        (account.contains('@') && email.contains('@'))
+                            .then_some(GroupAddressSettings { account, email })
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    file.templates = file
+        .templates
+        .into_iter()
+        .take(ITEMS_MAX)
+        .filter_map(|t| {
+            let name = text(&t.name);
+            if name.is_empty() {
+                return None;
+            }
+            Some(TemplateSettings {
+                name,
+                subject: text(&t.subject),
+                body: multiline_text(&t.body),
+            })
+        })
+        .collect();
+    file.labels = file
+        .labels
+        .into_iter()
+        .take(ITEMS_MAX)
+        .filter_map(|l| {
+            let name = text(&l.name);
+            if name.is_empty() {
+                return None;
+            }
+            let color = text(&l.color).to_ascii_lowercase();
+            let color = if crate::label::COLORS.contains(&color.as_str()) {
+                color
+            } else {
+                String::new()
+            };
+            Some(LabelSettings { name, color })
+        })
+        .collect();
     Ok(file)
 }
 
@@ -477,6 +663,160 @@ pub fn apply_signatures(store: &mut Store, file: &SettingsFile) -> Result<(u32, 
         added += 1;
     }
     Ok((added, waiting))
+}
+
+/// Adds or updates the file's account groups for accounts present on this
+/// device. When a group already exists by name (case-insensitive), merges any
+/// newly available account addresses (and missing signature) into it so
+/// re-importing after adding more accounts completes partial groups. Returns
+/// `(added_or_updated, waiting)` where `waiting` counts groups that still have
+/// addresses belonging to accounts not added on this device yet.
+pub fn apply_groups(store: &mut Store, file: &SettingsFile) -> Result<(u32, u32), StoreError> {
+    let accounts = store.accounts()?;
+    let signatures = store.signatures()?;
+    let mut existing = store.address_groups()?;
+    let (mut added, mut waiting) = (0, 0);
+    for g in &file.groups {
+        let mut resolved = Vec::new();
+        let mut missing_accounts = 0usize;
+        for a in &g.addresses {
+            if let Some(acc) = accounts
+                .iter()
+                .find(|m| m.email.eq_ignore_ascii_case(&a.account))
+            {
+                let email = a.email.trim().to_lowercase();
+                if !email.eq_ignore_ascii_case(&acc.email) {
+                    store.add_alias(acc.id, &email)?;
+                }
+                if !resolved
+                    .iter()
+                    .any(|r: &GroupAddress| r.account == acc.id && r.email == email)
+                {
+                    resolved.push(GroupAddress {
+                        account: acc.id,
+                        email,
+                    });
+                }
+            } else {
+                missing_accounts += 1;
+            }
+        }
+        if let Some(pos) = existing
+            .iter()
+            .position(|e| e.name.eq_ignore_ascii_case(&g.name))
+        {
+            if missing_accounts > 0 {
+                waiting += 1;
+            }
+            let mut merged = existing[pos].clone();
+            let mut changed = false;
+            for addr in resolved {
+                if !merged
+                    .addresses
+                    .iter()
+                    .any(|e| e.account == addr.account && e.email.eq_ignore_ascii_case(&addr.email))
+                {
+                    merged.addresses.push(addr);
+                    changed = true;
+                }
+            }
+            if merged.signature.is_none() {
+                if let Some(sig_id) = g.signature.as_deref().and_then(|label| {
+                    signatures
+                        .iter()
+                        .find(|s| {
+                            s.label == label
+                                && (merged.addresses.is_empty()
+                                    || merged.addresses.iter().any(|a| a.account == s.account))
+                        })
+                        .map(|s| s.id)
+                }) {
+                    merged.signature = Some(sig_id);
+                    changed = true;
+                }
+            }
+            if changed {
+                store.save_address_group(&merged)?;
+                existing[pos] = merged;
+                added += 1;
+            }
+            continue;
+        }
+        if !g.addresses.is_empty() && resolved.is_empty() {
+            waiting += 1;
+            continue;
+        }
+        if missing_accounts > 0 {
+            waiting += 1;
+        }
+        let signature = g.signature.as_deref().and_then(|label| {
+            signatures
+                .iter()
+                .find(|s| {
+                    s.label == label
+                        && (resolved.is_empty() || resolved.iter().any(|a| a.account == s.account))
+                })
+                .map(|s| s.id)
+        });
+        let group = AddressGroup {
+            id: 0,
+            name: g.name.clone(),
+            color: g.color.clone(),
+            signature,
+            send_from: g.send_from.clone(),
+            separate_inbox: g.separate_inbox,
+            notify: g.notify,
+            addresses: resolved,
+        };
+        let id = store.save_address_group(&group)?;
+        existing.push(AddressGroup { id, ..group });
+        added += 1;
+    }
+    Ok((added, waiting))
+}
+
+/// Adds the file's compose templates that aren't already present by name
+/// (case-insensitive). Returns how many were added.
+pub fn apply_templates(store: &Store, file: &SettingsFile) -> Result<u32, StoreError> {
+    let mut existing = store.message_templates()?;
+    let mut added = 0;
+    for t in &file.templates {
+        if existing
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(&t.name))
+        {
+            continue;
+        }
+        let template = MessageTemplate {
+            id: 0,
+            name: t.name.clone(),
+            subject: t.subject.clone(),
+            body: t.body.clone(),
+        };
+        let id = store.save_message_template(&template)?;
+        existing.push(MessageTemplate { id, ..template });
+        added += 1;
+    }
+    Ok(added)
+}
+
+/// Adds the file's labels that aren't already present by name
+/// (case-insensitive). Returns how many were added.
+pub fn apply_labels(store: &Store, file: &SettingsFile) -> Result<u32, StoreError> {
+    let mut existing = store.labels()?;
+    let mut added = 0;
+    for l in &file.labels {
+        if existing
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(&l.name))
+        {
+            continue;
+        }
+        let created = store.add_label(&l.name, &l.color)?;
+        existing.push(created);
+        added += 1;
+    }
+    Ok(added)
 }
 
 /// An imported account's servers, for the add-account form.
@@ -677,5 +1017,161 @@ mod tests {
         let f = read(file.as_bytes()).unwrap();
         assert_eq!(apply_signatures(&mut store, &f).unwrap(), (1, 0));
         assert!(store.signatures().unwrap()[0].logo.is_none());
+    }
+
+    #[test]
+    fn groups_templates_and_labels_round_trip_and_stay_backwards_compatible() {
+        let mut store = store_with_accounts();
+        let accounts = store.accounts().unwrap();
+        let work = accounts[0].id;
+        let fastmail = accounts[1].id;
+        let sig_id = store
+            .save_signature(&Signature {
+                account: work,
+                label: "Studio".into(),
+                name: "Matteo".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.add_alias(work, "team@example.org").unwrap();
+        store
+            .save_address_group(&AddressGroup {
+                id: 0,
+                name: "Clients".into(),
+                color: "#2F8F83".into(),
+                signature: Some(sig_id),
+                send_from: "team@example.org".into(),
+                separate_inbox: true,
+                notify: false,
+                addresses: vec![
+                    GroupAddress {
+                        account: work,
+                        email: "me@example.org".into(),
+                    },
+                    GroupAddress {
+                        account: work,
+                        email: "team@example.org".into(),
+                    },
+                    GroupAddress {
+                        account: fastmail,
+                        email: "me@fastmail.example".into(),
+                    },
+                ],
+            })
+            .unwrap();
+        store
+            .save_message_template(&MessageTemplate {
+                id: 0,
+                name: "Invoice attached".into(),
+                subject: "Invoice".into(),
+                body: "Hi,\nPlease find the invoice attached.\nBest,\nMatteo".into(),
+            })
+            .unwrap();
+        store.add_label("Urgent", "coral").unwrap();
+        store.add_label("Taxes", "teal").unwrap();
+
+        let text = write(&collect(&store).unwrap());
+        let back = read(text.as_bytes()).unwrap();
+        assert_eq!(back.groups.len(), 1);
+        assert_eq!(back.groups[0].name, "Clients");
+        assert_eq!(back.groups[0].signature.as_deref(), Some("Studio"));
+        assert_eq!(back.groups[0].addresses.len(), 3);
+        assert_eq!(back.templates.len(), 1);
+        assert!(back.templates[0].body.contains('\n'));
+        assert_eq!(back.labels.len(), 2);
+
+        // On an empty device: templates and labels import immediately; groups wait for accounts.
+        let mut empty = Store::open_in_memory().unwrap();
+        assert_eq!(apply_groups(&mut empty, &back).unwrap(), (0, 1));
+        assert_eq!(apply_templates(&empty, &back).unwrap(), 1);
+        assert_eq!(apply_templates(&empty, &back).unwrap(), 0); // idempotent
+        assert_eq!(apply_labels(&empty, &back).unwrap(), 2);
+        assert_eq!(apply_labels(&empty, &back).unwrap(), 0); // idempotent
+        assert_eq!(
+            empty.message_templates().unwrap()[0].body,
+            "Hi,\nPlease find the invoice attached.\nBest,\nMatteo"
+        );
+        let labels = empty.labels().unwrap();
+        assert_eq!(labels.len(), 2);
+        assert_eq!(
+            (labels[0].name.as_str(), labels[0].color.as_str()),
+            ("Urgent", "coral")
+        );
+        assert_eq!(
+            (labels[1].name.as_str(), labels[1].color.as_str()),
+            ("Taxes", "teal")
+        );
+
+        // Once accounts and signatures are present, groups import with aliases and signature linked.
+        let mut other = store_with_accounts();
+        assert_eq!(apply_signatures(&mut other, &back).unwrap(), (1, 0));
+        assert_eq!(apply_groups(&mut other, &back).unwrap(), (1, 0));
+        assert_eq!(apply_groups(&mut other, &back).unwrap(), (0, 0)); // idempotent
+        let groups = other.address_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "Clients");
+        assert_eq!(groups[0].color, "#2F8F83");
+        assert!(groups[0].separate_inbox);
+        assert!(!groups[0].notify);
+        assert_eq!(groups[0].send_from, "team@example.org");
+        assert!(groups[0].signature.is_some());
+        assert_eq!(groups[0].addresses.len(), 3);
+        let work_other = other.accounts().unwrap()[0].id;
+        assert_eq!(other.aliases(work_other).unwrap(), vec!["team@example.org"]);
+
+        // Backwards compatibility: older v1 file without groups/templates/labels reads cleanly.
+        let legacy = br#"{"format":"piuma-settings","version":1,"accounts":[],"signatures":[]}"#;
+        let parsed = read(legacy).unwrap();
+        assert!(parsed.groups.is_empty());
+        assert!(parsed.templates.is_empty());
+        assert!(parsed.labels.is_empty());
+
+        // Untrusted group/template/label fields are sanitized cleanly.
+        let untrusted = br##"{"format":"piuma-settings","version":1,
+            "groups":[
+                {"name":"","addresses":[]},
+                {"name":"Work\u202e","color":"bad","send_from":"not-an-email",
+                 "addresses":[{"account":"a@b.c","email":"bad"},{"account":"a@b.c","email":"ok@b.c"}]}
+            ],
+            "templates":[
+                {"name":"","body":"ignored"},
+                {"name":"Reply\u200f","subject":"Hi\u0007","body":"Line 1\r\nLine 2\u202e"}
+            ],
+            "labels":[
+                {"name":"","color":"amber"},
+                {"name":"News\u200e","color":"neon"}
+            ]}"##;
+        let clean = read(untrusted).unwrap();
+        assert_eq!(clean.groups.len(), 1);
+        assert_eq!(clean.groups[0].name, "Work");
+        assert_eq!(clean.groups[0].color, "");
+        assert_eq!(clean.groups[0].send_from, "");
+        assert_eq!(clean.groups[0].addresses.len(), 1);
+        assert_eq!(clean.templates.len(), 1);
+        assert_eq!(clean.templates[0].name, "Reply");
+        assert_eq!(clean.templates[0].subject, "Hi");
+        assert_eq!(clean.templates[0].body, "Line 1\nLine 2");
+        assert_eq!(clean.labels.len(), 1);
+        assert_eq!(clean.labels[0].name, "News");
+        assert_eq!(clean.labels[0].color, "");
+
+        // Partial group import merges newly added accounts on re-import, and tabs stay in templates.
+        let mut partial = Store::open_in_memory().unwrap();
+        let all_accounts = store.accounts().unwrap();
+        partial.add_account(&all_accounts[0]).unwrap();
+        assert_eq!(apply_groups(&mut partial, &back).unwrap(), (1, 1));
+        assert_eq!(partial.address_groups().unwrap()[0].addresses.len(), 2);
+        // Add second account and re-import -> merges the remaining address!
+        partial.add_account(&all_accounts[1]).unwrap();
+        assert_eq!(apply_groups(&mut partial, &back).unwrap(), (1, 0));
+        assert_eq!(partial.address_groups().unwrap()[0].addresses.len(), 3);
+        // Third import -> idempotent.
+        assert_eq!(apply_groups(&mut partial, &back).unwrap(), (0, 0));
+
+        // Tabs are preserved in template bodies.
+        let tabbed = br#"{"format":"piuma-settings","version":1,
+            "templates":[{"name":"Table","body":"Col1\tCol2\nVal1\tVal2"}]}"#;
+        let parsed_tab = read(tabbed).unwrap();
+        assert_eq!(parsed_tab.templates[0].body, "Col1\tCol2\nVal1\tVal2");
     }
 }

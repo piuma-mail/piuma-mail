@@ -8,8 +8,8 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `add_invite`, `dav`, `default_calendar`, `disconnect`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `problem_code`, `problem_of`, `read_source`, `record_refresh`, `refresh_source`, `server_name`, `source_info`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `add_invite`, `dav`, `default_calendar`, `disconnect`, `fetch_window`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `problem_code`, `problem_of`, `read_source`, `record_refresh`, `refresh_source`, `server_name`, `source_info`, `uncertain_key`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// Every connected calendar, by where it comes from.
 List<CalendarSourceInfo> calendarSources() =>
@@ -85,14 +85,19 @@ void rememberCalendarPassword({
 
 /// Reads again the sources not read in the last minutes. Errors are left
 /// for the next time: what was read before still counts.
+/// Also forces a one-time re-expansion of pre-upgrade `.ics` feeds so they
+/// don't wait up to a week to pick up recurrence expansion.
 Future<void> refreshCalendars() =>
     RustLib.instance.api.crateApiCalendarsRefreshCalendars();
 
 /// What makes you busy around a span (Unix seconds), from the calendars
 /// that count for availability, read again first if they are stale.
-/// Floating and all-day times are widened by a day: the app narrows them
-/// with your time zone.
-Future<List<BusyInfo>> busyBetween({
+/// When the span falls outside a source's cached window (e.g. an invite
+/// more than 90 days ahead), fetches that span directly so far-future
+/// invites are never falsely marked free. Transient far-future fetch
+/// failures return `uncertain: true` on this result without poisoning
+/// `CalendarSource::error` for cached near-term invites.
+Future<BusyResult> busyBetween({
   required PlatformInt64 start,
   required PlatformInt64 end,
 }) => RustLib.instance.api.crateApiCalendarsBusyBetween(start: start, end: end);
@@ -156,6 +161,29 @@ class BusyInfo {
           floating == other.floating &&
           calendar == other.calendar &&
           color == other.color;
+}
+
+/// Availability result for a queried time window.
+class BusyResult {
+  final List<BusyInfo> events;
+
+  /// True when any availability-enabled source failed to load/refresh,
+  /// failed a live far-future fetch, or contained an unexpandable recurrence
+  /// rule so the UI must not claim "Free · no conflicts".
+  final bool uncertain;
+
+  const BusyResult({required this.events, required this.uncertain});
+
+  @override
+  int get hashCode => events.hashCode ^ uncertain.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BusyResult &&
+          runtimeType == other.runtimeType &&
+          events == other.events &&
+          uncertain == other.uncertain;
 }
 
 class CalendarInfo {

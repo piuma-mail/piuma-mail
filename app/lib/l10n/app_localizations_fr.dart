@@ -7766,6 +7766,68 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
+  String transferGroupsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString groupes ajoutés',
+      one: '1 groupe ajouté',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferTemplatesAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString modèles ajoutés',
+      one: '1 modèle ajouté',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferLabelsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString libellés ajoutés',
+      one: '1 libellé ajouté',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferGroupsWaiting(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString groupes attendent leurs comptes : appliquez à nouveau une fois ajoutés.',
+      one:
+          '1 groupe attend ses comptes : appliquez à nouveau une fois ajoutés.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferSettingsNotFile =>
       'Ce n’est pas un fichier de réglages Piuma.';
 
@@ -8298,4 +8360,22 @@ class AppLocalizationsFr extends AppLocalizations {
   String pairOAuthUnavailable(String provider) {
     return 'Cette version ne peut pas se connecter à $provider depuis un code QR. Choisissez Se connecter à la place pour utiliser votre propre ID client.';
   }
+
+  @override
+  String get inviteCalendarError => 'Impossible de vérifier votre calendrier';
+
+  @override
+  String get inviteAddToGoogleCalendar => 'Ajouter à Google Agenda';
+
+  @override
+  String get contactsGoogleAppPassword =>
+      'Google Contacts ne fonctionne pas avec un mot de passe d’application.';
+
+  @override
+  String get contactsGoogleAppPasswordPhone =>
+      'Vous pouvez utiliser les contacts du téléphone dans Paramètres › Confidentialité et sécurité, ou importer un fichier .vcf exporté depuis Google Contacts. Vos e-mails fonctionnent dans tous les cas.';
+
+  @override
+  String get contactsGoogleAppPasswordDesktop =>
+      'Exportez vos contacts depuis Google Contacts au format .vcf, ou utilisez les contacts de votre téléphone sur mobile. Vos e-mails fonctionnent dans tous les cas.';
 }

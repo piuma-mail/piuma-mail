@@ -252,6 +252,53 @@ void main() {
       expect(_inCard('Enter its address'), findsNothing);
     });
 
+    testWidgets(
+      '$where: Gmail with an app password shows a calm .vcf / phone contacts note',
+      (tester) async {
+        final demo = DemoMailSource(now: _now)
+          ..contacts[_work] = const ContactsStatus(
+            state: ContactsState.oauthRequired,
+            domain: 'gmail.com',
+            provider: 'Google',
+          );
+        await _account(tester, phone: phone, demo: demo);
+        expect(
+          _inCard('Google Contacts doesn’t work with an app password.'),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: _card, matching: find.textContaining('.vcf')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: _card, matching: find.byType(TextField)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: _card, matching: find.byType(PiumaSwitch)),
+          findsNothing,
+        );
+        // Secondary link still allows connecting a separate non-Google CardDAV server.
+        expect(_inCard('Enter its address'), findsOneWidget);
+        await tester.tap(_inCard('Enter its address'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is TextField &&
+                w.decoration?.hintText == 'https://dav.example.com/',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Connect'), findsOneWidget);
+        if (phone) {
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+        }
+        await _done(tester);
+      },
+    );
+
     testWidgets('$where: leaving while Google’s page waits cancels it', (
       tester,
     ) async {

@@ -12,9 +12,10 @@ use crate::credentials;
 
 /// How long events read from a server are trusted before reading again.
 const FRESH: i64 = 15 * 60;
-/// How far back and ahead events are kept.
+/// How far back and ahead events are kept for CalDAV and .ics feeds.
 const BEHIND: i64 = 86_400;
 const AHEAD: i64 = 90 * 86_400;
+const FEED_AHEAD: i64 = 365 * 86_400;
 /// A feed that doesn't say how often to read it is read daily, and none
 /// more often than FRESH or less often than weekly.
 const FEED_DEFAULT: i64 = 86_400;
@@ -23,8 +24,21 @@ const FEED_LONGEST: i64 = 7 * 86_400;
 const DEFAULT: &str = "calendars.default";
 const CONFLICTS: &str = "calendars.conflicts";
 const FIND_DATES: &str = "calendars.find_dates";
+/// Bumped when `.ics` feed expansion rules change so pre-upgrade feeds with
+/// long refresh intervals re-expand promptly instead of waiting up to a week.
+/// Tracked per source ID so one unreachable feed never forces healthy feeds
+/// to re-download on every check.
+const RRULE_VERSION: &str = "1";
 /// How long an event made from a day in a message lasts.
 const FOUND_LENGTH: i64 = 3600;
+
+fn rrule_version_key(source_id: i64) -> String {
+    format!("calendars.rrule_version.{source_id}")
+}
+
+fn cal_uncertain_key(cal_id: i64) -> String {
+    format!("calendars.uncertain.cal.{cal_id}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarKind {
@@ -119,6 +133,16 @@ pub struct BusyInfo {
     pub floating: bool,
     pub calendar: String,
     pub color: Option<String>,
+}
+
+/// Availability result for a queried time window.
+#[derive(Debug, Clone)]
+pub struct BusyResult {
+    pub events: Vec<BusyInfo>,
+    /// True when any availability-enabled source failed to load/refresh,
+    /// failed a live far-future fetch, or contained an unexpandable recurrence
+    /// rule so the UI must not claim "Free · no conflicts".
+    pub uncertain: bool,
 }
 
 impl From<CalendarError> for EngineError {
@@ -292,11 +316,13 @@ fn mail_host(kind: &AccountKind) -> Option<String> {
 /// Subscribes to an .ics feed, read-only.
 pub async fn subscribe_calendar(url: String) -> Result<CalendarSourceInfo, EngineError> {
     let url = calendar::feed_url(&url);
-    let calendar::Feed {
+    let now = now_secs();
+    let calendar::ExpandedFeed {
         name,
-        events,
+        occurrences,
+        uncertain,
         refresh,
-    } = calendar::feed(&url).await?;
+    } = calendar::feed_in(&url, now - BEHIND, now + FEED_AHEAD).await?;
     let name = name
         .or_else(|| calendar::host(&url))
         .unwrap_or_else(|| url.clone());
@@ -316,10 +342,12 @@ pub async fn subscribe_calendar(url: String) -> Result<CalendarSourceInfo, Engin
         // busy unless you say so.
         for c in store.calendars()?.iter().filter(|c| c.source == id) {
             store.set_calendar_availability(c.id, false)?;
-            store.set_calendar_events(c.id, &events)?;
+            store.set_calendar_occurrences(c.id, &occurrences)?;
+            store.set_setting(&cal_uncertain_key(c.id), if uncertain { "1" } else { "" })?;
         }
         store.set_calendar_synced(id, now_secs())?;
         store.set_calendar_refresh(id, refresh)?;
+        store.set_setting(&rrule_version_key(id), RRULE_VERSION)?;
         id
     };
     source_info(id)
@@ -475,13 +503,23 @@ async fn read_source(id: i64) -> Result<(), EngineError> {
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "no such calendar"))?;
     let now = now_secs();
     if source.kind == "ics" {
-        let feed = calendar::feed(&source.url).await?;
+        let feed = calendar::feed_in(&source.url, now - BEHIND, now + FEED_AHEAD).await?;
         let mut store = store()?;
-        for c in store.calendars()?.iter().filter(|c| c.source == id) {
-            store.set_calendar_events(c.id, &feed.events)?;
+        let cals: Vec<CalendarRow> = store
+            .calendars()?
+            .into_iter()
+            .filter(|c| c.source == id)
+            .collect();
+        for c in &cals {
+            store.set_calendar_occurrences(c.id, &feed.occurrences)?;
+            store.set_setting(
+                &cal_uncertain_key(c.id),
+                if feed.uncertain { "1" } else { "" },
+            )?;
         }
         store.set_calendar_synced(id, now)?;
         store.set_calendar_refresh(id, feed.refresh)?;
+        store.set_setting(&rrule_version_key(id), RRULE_VERSION)?;
         return Ok(());
     }
     let dav = dav(&source)?;
@@ -520,8 +558,15 @@ async fn read_source(id: i64) -> Result<(), EngineError> {
         .filter(|c| c.source == id)
         .collect();
     for c in calendars {
-        let events = dav.events(&c.url, now - BEHIND, now + AHEAD).await?;
-        store()?.set_calendar_events(c.id, &events)?;
+        let expanded = dav
+            .events_expanded(&c.url, now - BEHIND, now + AHEAD)
+            .await?;
+        let mut db = store()?;
+        db.set_calendar_occurrences(c.id, &expanded.occurrences)?;
+        db.set_setting(
+            &cal_uncertain_key(c.id),
+            if expanded.uncertain { "1" } else { "" },
+        )?;
     }
     // Up to date only once its list was read too: else it is read again
     // at the next chance, not after [FRESH].
@@ -568,14 +613,23 @@ fn fresh_for(source: &CalendarSource) -> i64 {
 
 /// Reads again the sources not read in the last minutes. Errors are left
 /// for the next time: what was read before still counts.
+/// Also forces a one-time per-source re-expansion of pre-upgrade `.ics` feeds
+/// so healthy feeds pick up recurrence expansion promptly even if another feed
+/// is temporarily unreachable.
 pub async fn refresh_calendars() -> Result<(), EngineError> {
     let now = now_secs();
-    let stale: Vec<i64> = store()?
-        .calendar_sources()?
-        .into_iter()
-        .filter(|s| s.synced.is_none_or(|at| now - at > fresh_for(s)))
-        .map(|s| s.id)
-        .collect();
+    let stale: Vec<i64> = {
+        let db = store()?;
+        let mut out = Vec::new();
+        for s in db.calendar_sources()? {
+            let needs_upgrade = s.kind == "ics"
+                && db.setting(&rrule_version_key(s.id))?.as_deref() != Some(RRULE_VERSION);
+            if needs_upgrade || s.synced.is_none_or(|at| now - at > fresh_for(&s)) {
+                out.push(s.id);
+            }
+        }
+        out
+    };
     for id in stale {
         let _ = refresh_source(id).await;
     }
@@ -584,11 +638,14 @@ pub async fn refresh_calendars() -> Result<(), EngineError> {
 
 /// What makes you busy around a span (Unix seconds), from the calendars
 /// that count for availability, read again first if they are stale.
-/// Floating and all-day times are widened by a day: the app narrows them
-/// with your time zone.
-pub async fn busy_between(start: i64, end: i64) -> Result<Vec<BusyInfo>, EngineError> {
+/// When the span falls outside a source's cached window (e.g. an invite
+/// more than 90 days ahead), fetches that span directly so far-future
+/// invites are never falsely marked free. Transient far-future fetch
+/// failures return `uncertain: true` on this result without poisoning
+/// `CalendarSource::error` for cached near-term invites.
+pub async fn busy_between(start: i64, end: i64) -> Result<BusyResult, EngineError> {
     refresh_calendars().await?;
-    Ok(store()?
+    let mut out: Vec<BusyInfo> = store()?
         .busy(start, end)?
         .into_iter()
         .map(|b| BusyInfo {
@@ -601,7 +658,130 @@ pub async fn busy_between(start: i64, end: i64) -> Result<Vec<BusyInfo>, EngineE
             calendar: b.calendar,
             color: b.color,
         })
-        .collect())
+        .collect();
+
+    // Check whether any availability-enabled calendar failed, had unexpandable
+    // recurrence rules, or doesn't cover [start, end] in its cached window.
+    let (sources, calendars, cal_uncertain) = {
+        let db = store()?;
+        let sources = db.calendar_sources()?;
+        let calendars = db.calendars()?;
+        let mut flags = std::collections::HashSet::new();
+        for c in &calendars {
+            if c.availability && db.setting(&cal_uncertain_key(c.id))?.as_deref() == Some("1") {
+                flags.insert(c.id);
+            }
+        }
+        (sources, calendars, flags)
+    };
+    let mut uncertain = false;
+    let query_from = start - 86_400;
+    let query_to = end + 86_400;
+    for source in sources {
+        let enabled: Vec<CalendarRow> = calendars
+            .iter()
+            .filter(|c| c.source == source.id && c.availability)
+            .cloned()
+            .collect();
+        if enabled.is_empty() {
+            continue;
+        }
+        if source.error.is_some() || enabled.iter().any(|c| cal_uncertain.contains(&c.id)) {
+            uncertain = true;
+        }
+        let ahead = if source.kind == "ics" {
+            FEED_AHEAD
+        } else {
+            AHEAD
+        };
+        let covered = source
+            .synced
+            .is_some_and(|at| start >= at - BEHIND && end <= at + ahead);
+        if covered {
+            continue;
+        }
+        match fetch_window(&source, &enabled, query_from, query_to).await {
+            Ok((extra, window_uncertain)) => {
+                uncertain |= window_uncertain;
+                for b in extra {
+                    let dup = out.iter().any(|o| {
+                        o.uid == b.uid
+                            && o.start == b.start
+                            && o.end == b.end
+                            && o.calendar == b.calendar
+                    });
+                    if !dup {
+                        out.push(b);
+                    }
+                }
+            }
+            Err(_) => {
+                // Report uncertainty for this query only; never poison
+                // CalendarSource::error for other cached invites.
+                uncertain = true;
+            }
+        }
+    }
+    out.sort_by_key(|b| b.start);
+    Ok(BusyResult {
+        events: out,
+        uncertain,
+    })
+}
+
+async fn fetch_window(
+    source: &CalendarSource,
+    calendars: &[CalendarRow],
+    from: i64,
+    to: i64,
+) -> Result<(Vec<BusyInfo>, bool), EngineError> {
+    let mut out = Vec::new();
+    if source.kind == "ics" {
+        let feed = calendar::feed_in(&source.url, from, to).await?;
+        for c in calendars {
+            for e in feed.occurrences.iter().filter(|e| !e.transparent) {
+                out.push(BusyInfo {
+                    uid: e.uid.clone(),
+                    summary: e.summary.clone(),
+                    start: e.start,
+                    end: e.end,
+                    all_day: e.all_day,
+                    floating: e.floating,
+                    calendar: c.name.clone(),
+                    color: c.color.clone(),
+                });
+            }
+        }
+        return Ok((out, feed.uncertain));
+    }
+    let dav = dav(source)?;
+    let email = source.account.map(|_| source.username.as_str());
+    let mail_host = match source.account {
+        Some(account) => store()?.account(account)?.and_then(|a| mail_host(&a.kind)),
+        None => None,
+    };
+    dav.trust_saved(&source.url, &source.trust, email, mail_host.as_deref());
+    for c in calendars {
+        dav.trust_kept(&c.url);
+    }
+    let mut uncertain = false;
+    for c in calendars {
+        let expanded = dav.events_expanded(&c.url, from, to).await?;
+        uncertain |= expanded.uncertain;
+        for e in expanded.occurrences.into_iter().filter(|e| !e.transparent) {
+            out.push(BusyInfo {
+                uid: e.uid,
+                summary: e.summary,
+                start: e.start,
+                end: e.end,
+                all_day: e.all_day,
+                floating: e.floating,
+                calendar: c.name.clone(),
+                color: c.color.clone(),
+            });
+        }
+    }
+    Ok((out, uncertain))
 }
 
 /// Puts an accepted invite in the calendar chosen for invites. Gives that
@@ -724,6 +904,9 @@ pub(crate) async fn add_invite(
 mod tests {
     use super::*;
 
+    /// Tests in this module share the process-wide in-memory engine store.
+    static ENGINE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_calendar_left_out_as_untrusted_is_never_forgotten() {
         let row = |id, url: &str| CalendarRow {
@@ -798,6 +981,7 @@ mod tests {
 
     #[test]
     fn a_source_is_up_to_date_only_once_its_list_was_read() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
         super::super::engine::open_engine(":memory:".into()).unwrap();
         // Neither source has a calendar; reading it says when it was read
@@ -862,6 +1046,7 @@ mod tests {
 
     #[test]
     fn the_store_is_free_while_the_keychain_forgets_a_calendar() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
         super::super::engine::open_engine(":memory:".into()).unwrap();
         let id = store()
@@ -883,5 +1068,180 @@ mod tests {
         })
         .unwrap();
         assert_eq!(asked, Some(credentials::calendar_key(id)));
+    }
+
+    #[test]
+    fn busy_between_fetches_events_beyond_90_days_and_expands_ics_rrule() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        use std::io::{Read, Write};
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+
+        // An .ics feed with a weekly recurring event created in 2024.
+        let ics_body = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Google\r\n\
+            BEGIN:VEVENT\r\nUID:weekly-sync@google.com\r\n\
+            DTSTART:20240101T100000Z\r\nDTEND:20240101T110000Z\r\n\
+            SUMMARY:Weekly sync\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let feed_url = format!("http://{}/cal.ics", listener.local_addr().unwrap());
+        let body = ics_body.to_owned();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let src = rt.block_on(subscribe_calendar(feed_url)).unwrap();
+        set_calendar_availability(src.calendars[0].id, true).unwrap();
+
+        // Check a Monday ~200 days in the future (well beyond 90d, inside 365d).
+        // 2024-01-01T00:00:00Z (Monday) = 1_704_067_200.
+        let base_monday: i64 = 1_704_067_200;
+        let now = now_secs();
+        let weeks_ahead = ((now + 200 * 86_400) - base_monday) / (7 * 86_400) + 1;
+        let future_start = base_monday + weeks_ahead * 7 * 86_400 + 10 * 3600;
+        let busy = rt
+            .block_on(busy_between(future_start - 3600, future_start + 7200))
+            .unwrap();
+        assert!(!busy.uncertain);
+        assert!(
+            busy.events
+                .iter()
+                .any(|b| b.summary == "Weekly sync" && b.start == future_start),
+            "expected Weekly sync at {future_start}, got {busy:?}"
+        );
+
+        // Also check a Monday 500 days in the future (beyond FEED_AHEAD -> live fetch!).
+        let far_weeks = ((now + 500 * 86_400) - base_monday) / (7 * 86_400) + 1;
+        let far_start = base_monday + far_weeks * 7 * 86_400 + 10 * 3600;
+        let far_busy = rt
+            .block_on(busy_between(far_start - 3600, far_start + 7200))
+            .unwrap();
+        assert!(!far_busy.uncertain);
+        assert!(
+            far_busy
+                .events
+                .iter()
+                .any(|b| b.summary == "Weekly sync" && b.start == far_start),
+            "expected far-future Weekly sync at {far_start}, got {far_busy:?}"
+        );
+        disconnect_calendar(src.id).unwrap();
+    }
+
+    #[test]
+    fn transient_far_future_fetch_failure_sets_uncertain_without_poisoning_source_error() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+
+        // Start a one-shot listener for initial subscribe, then close it so the far-future fetch fails.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let feed_url = format!("http://{}/once.ics", listener.local_addr().unwrap());
+        let body = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Once\r\n\
+            BEGIN:VEVENT\r\nUID:u1\r\nDTSTART:20261015T090000Z\r\nDTEND:20261015T100000Z\r\n\
+            SUMMARY:One\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+            // Listener drops immediately: future requests fail with ConnectionRefused.
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let src = rt.block_on(subscribe_calendar(feed_url)).unwrap();
+        set_calendar_availability(src.calendars[0].id, true).unwrap();
+
+        // Far-future query fails -> uncertain == true, AND source.problem stays None!
+        let far = now_secs() + 500 * 86_400;
+        let res = rt.block_on(busy_between(far, far + 3600)).unwrap();
+        assert!(res.uncertain);
+        assert_eq!(source_info(src.id).unwrap().problem, None);
+
+        // Near-term cached query stays clean (not poisoned by the far-future failure!).
+        let near = now_secs() + 3600;
+        let near_res = rt.block_on(busy_between(near, near + 3600)).unwrap();
+        assert!(!near_res.uncertain);
+
+        // Uncertainty on a disabled calendar does NOT taint availability.
+        set_calendar_availability(src.calendars[0].id, false).unwrap();
+        store()
+            .unwrap()
+            .set_setting(&cal_uncertain_key(src.calendars[0].id), "1")
+            .unwrap();
+        let disabled_res = rt.block_on(busy_between(near, near + 3600)).unwrap();
+        assert!(!disabled_res.uncertain);
+        disconnect_calendar(src.id).unwrap();
+    }
+
+    #[test]
+    fn dead_ics_feed_does_not_force_healthy_ics_feed_to_redownload() {
+        let _one = ENGINE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let healthy_url = format!("http://{}/healthy.ics", listener.local_addr().unwrap());
+        let body = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Healthy\r\n\
+            BEGIN:VEVENT\r\nUID:h1\r\nDTSTART:20261015T090000Z\r\nDTEND:20261015T100000Z\r\n\
+            SUMMARY:Ok\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/calendar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let healthy = rt.block_on(subscribe_calendar(healthy_url)).unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Insert a dead pre-upgrade .ics source (no rrule_version setting).
+        let dead_id = store()
+            .unwrap()
+            .add_calendar_source("ics", "Dead", "http://127.0.0.1:1/dead.ics", "", None)
+            .unwrap();
+
+        // Calling refresh_calendars() must NOT re-download the healthy feed.
+        rt.block_on(refresh_calendars()).unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        disconnect_calendar(healthy.id).unwrap();
+        disconnect_calendar(dead_id).unwrap();
     }
 }
