@@ -80,6 +80,27 @@ void main() {
     expect(cache.bytes, 90);
   });
 
+  test('one that fails is asked for again', () async {
+    await expectLater(
+      cache.of('a', () async => throw StateError('offline')),
+      throwsStateError,
+    );
+    expect((await get('a'))!.length, 40);
+    expect(cache.bytes, 40);
+  });
+
+  test('a failure from before clear leaves the new one alone', () async {
+    final slow = Completer<Uint8List?>();
+    final old = expectLater(cache.of('a', () => slow.future), throwsStateError);
+    cache.clear();
+    await get('a');
+    slow.completeError(StateError('offline'));
+    await old;
+    await get('a');
+    expect(asked, ['a']);
+    expect(cache.bytes, 40);
+  });
+
   test('one that arrives after clear is not kept', () async {
     final slow = Completer<Uint8List?>();
     final image = cache.of('slow', () => slow.future);

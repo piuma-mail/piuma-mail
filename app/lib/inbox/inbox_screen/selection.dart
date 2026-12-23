@@ -32,7 +32,7 @@ extension _InboxSelection on _InboxScreenState {
   /// are already picked.
   Future<void> _pickAll() async {
     if (_total > 0 && _picked.length >= _total) {
-      setState(_picked.clear);
+      _unpickAll();
       return;
     }
     final (round, scope) = (++_pickRound, _listScope);
@@ -59,6 +59,7 @@ extension _InboxSelection on _InboxScreenState {
     _listGroup,
   );
 
+  /// Lets go of every row, and of those Select all is still reading.
   void _unpickAll() {
     _pickRound++;
     if (_picked.isNotEmpty) setState(_picked.clear);

@@ -147,6 +147,33 @@ void main() {
     });
   }
 
+  testWidgets('Select all is dropped when it is taken back meanwhile', (
+    tester,
+  ) async {
+    final source = _Slow();
+    await _pump(tester, demo: source);
+    source.hold = true;
+    await _selectAll(tester);
+    // Every row picked by hand before the list is read, then let go.
+    final rows = find.byType(InboxRowTile);
+    final count = rows.evaluate().length;
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    for (var i = 0; i < count; i++) {
+      await tester.tap(rows.at(i));
+      await tester.pump();
+    }
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('$count of $count selected'), findsOneWidget);
+    await _selectAll(tester);
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionPanel), findsNothing);
+
+    source.answer();
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionPanel), findsNothing);
+  });
+
   testWidgets('Cmd+click picks, a plain click adds, Esc lets go', (
     tester,
   ) async {

@@ -482,7 +482,7 @@ class _SearchPanelState extends State<SearchPanel> {
         if (asked != _asked) continue;
         final keep = _current?.row.key;
         setState(() {
-          if (query != _serverQuery) _forgetServer();
+          if (results == null || query != _serverQuery) _forgetServer();
           _results = results ?? SearchResults.empty;
           _failed = results == null;
           _answered = asked;
@@ -520,7 +520,10 @@ class _SearchPanelState extends State<SearchPanel> {
   int? _openWhenReady;
   bool _opened = false;
 
+  /// The selected result: what Enter opens and the preview shows. None once
+  /// the search failed, whatever the servers find: the list says only that.
   SearchHit? get _current {
+    if (_failed) return null;
     final hits = _hits;
     return _selected < hits.length ? hits[_selected] : null;
   }

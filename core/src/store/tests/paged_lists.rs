@@ -206,6 +206,27 @@ fn waiting_is_paged_after_what_waits_for_nobody_is_left_out() {
 }
 
 #[test]
+fn a_message_waits_as_long_as_the_row_that_shows_it() {
+    let (mut store, a, b) = two_accounts();
+    store
+        .upsert_messages(&[
+            sent(a, 1, NOW - 4 * DAY, "<both@x>"),
+            sent(b, 1, NOW - 6 * DAY, "<both@x>"),
+        ])
+        .unwrap();
+    let long = NOW - 5 * DAY;
+    // One row, the newer copy: the older one behind it is not another.
+    assert_eq!(
+        store.waiting_page(None, NOW, 0, 1).unwrap()[0].received_at,
+        NOW - 4 * DAY
+    );
+    assert_eq!(store.waiting_count(None, NOW, long).unwrap(), (1, 0));
+    // By itself each account has its own copy.
+    assert_eq!(store.waiting_count(Some(a), NOW, long).unwrap(), (1, 0));
+    assert_eq!(store.waiting_count(Some(b), NOW, long).unwrap(), (1, 1));
+}
+
+#[test]
 fn snoozed_is_paged_the_soonest_back_first() {
     let (mut store, a, b) = two_accounts();
     let put = |account, uid, id: &str| MessageSummary {
@@ -262,7 +283,7 @@ fn the_paged_lists_read_an_index() {
     let check = |store: &Store| {
         for (what, list, index) in [
             ("starred", starred(), "message_starred"),
-            ("waiting", waiting(NOW, None), "message_by_folder"),
+            ("waiting", waiting(NOW), "message_by_folder"),
             ("snoozed", snoozed(), "message_by_folder"),
         ] {
             for (shown, account) in [(None, none), (Some(a), one)] {

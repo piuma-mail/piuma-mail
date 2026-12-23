@@ -24,7 +24,13 @@ class ThumbCache {
     }
     final thumb = _Thumb(make());
     _kept[key] = thumb;
-    thumb.image.then((image) => _arrived(key, thumb, image), onError: (_) {});
+    thumb.image.then(
+      (image) => _arrived(key, thumb, image),
+      // One that failed is asked for again when it is next shown.
+      onError: (_) {
+        if (identical(_kept[key], thumb)) _kept.remove(key);
+      },
+    );
     return thumb.image;
   }
 

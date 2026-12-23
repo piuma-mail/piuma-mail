@@ -235,6 +235,26 @@ void main() {
         sees('Thing-2-v1');
       });
 
+      testWidgets('an answer to a page already closed is not kept', (
+        tester,
+      ) async {
+        final source = _Gated();
+        await show(tester, source, 1);
+        await tester.pumpWidget(const SizedBox());
+        source.version = 2;
+        await show(tester, source, 1);
+        source.answer(1, last: true);
+        await tester.pumpAndSettle();
+        sees('Thing-1-v2');
+        // What the closed page asked for comes last.
+        source.answer(1);
+        await tester.pumpAndSettle();
+
+        await tester.pumpWidget(const SizedBox());
+        await show(tester, source, 1);
+        sees('Thing-1-v2');
+      });
+
       testWidgets('another account never shows the rows of the one before', (
         tester,
       ) async {

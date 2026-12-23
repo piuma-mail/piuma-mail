@@ -57,15 +57,13 @@ const WAITS_ON_SOMEONE: &str = "EXISTS (
           WHERE lower(l.from_email) = p.email AND (l.newsletter = 1 OR l.unsubscribe != ''))
       AND NOT EXISTS (SELECT 1 FROM list_mailto l WHERE l.email = p.email))";
 
-/// Waiting at `now`, newest first; only what was sent before `before`
-/// when given. See [`Store::waiting`].
-pub(super) fn waiting(now: i64, before: Option<i64>) -> PagedList {
+/// Waiting at `now`, newest first. See [`Store::waiting`].
+pub(super) fn waiting(now: i64) -> PagedList {
     let since = now - WAITING_DAYS * 86_400;
-    let before = before.map_or(String::new(), |b| format!(" AND {{m}}.received_at < {b}"));
     PagedList {
         rows: format!(
             "{{m}}.folder = 'sent' AND {{m}}.hidden = 0 AND {{m}}.message_id != ''
-               AND {{m}}.received_at >= {since}{before}{STAYING}
+               AND {{m}}.received_at >= {since}{STAYING}
                AND NOT EXISTS (SELECT 1 FROM waiting_done w
                    WHERE w.account = {{m}}.account AND w.message_id = {{m}}.message_id)
                AND NOT EXISTS (SELECT 1 FROM message n
@@ -294,7 +292,7 @@ impl Store {
     /// `reply.recipients` only the people it waits on. A message sent from
     /// several accounts is there once for each.
     pub fn waiting(&self, account: Option<AccountId>, now: i64) -> Result<Vec<MessageSummary>> {
-        let rows = waiting(now, None).all(self, account, "{m}.recipients")?;
+        let rows = waiting(now).all(self, account, "{m}.recipients")?;
         self.waited_on(rows)
     }
 
@@ -308,7 +306,7 @@ impl Store {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<MessageSummary>> {
-        let rows = waiting(now, None).page(self, account, "{m}.recipients", offset, limit)?;
+        let rows = waiting(now).page(self, account, "{m}.recipients", offset, limit)?;
         self.waited_on(rows)
     }
 
@@ -321,14 +319,16 @@ impl Store {
         long: i64,
     ) -> Result<(u32, u32)> {
         // Asked at another `now` each time: not kept (`cached_count`).
-        let count = |before| -> Result<u32> {
-            Ok(self.conn.query_row(
-                &waiting(now, before).count_sql(account),
-                params![account.map(|a| a.0)],
-                |r| r.get(0),
-            )?)
+        let count = |sql: &str| -> Result<u32> {
+            Ok(self
+                .conn
+                .query_row(sql, params![account.map(|a| a.0)], |r| r.get(0))?)
         };
-        Ok((count(None)?, count(Some(long))?))
+        let all = waiting(now).count_sql(account);
+        // The row's own time, once its copies are one: an older copy in
+        // another account is not a row that has waited longer.
+        let before = format!("{all} AND m.received_at < {long}");
+        Ok((count(&all)?, count(&before)?))
     }
 
     /// Sent mail with its recipients narrowed to the people it waits on,

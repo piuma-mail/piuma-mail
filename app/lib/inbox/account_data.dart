@@ -69,9 +69,10 @@ mixin AccountData<W extends StatefulWidget, D> on State<W> {
     final (source, account) = (_source, _account);
     final asked = ++_asked;
     final all = await read(source, account);
-    if (asked <= _shown) return;
+    // Closed meanwhile: a page opened since may have kept something newer.
+    if (!mounted || asked <= _shown) return;
     _shown = asked;
     (kept[source] ??= {})[account] = all;
-    if (mounted) setState(() => data = all);
+    setState(() => data = all);
   }
 }
