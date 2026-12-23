@@ -108,7 +108,7 @@ pub fn keep(id: AccountId, secret: &str) -> Result<(), EngineError> {
         lock_kept().push(&account_key(id), secret);
         // Into the Keystore now, not at the next sync: the app is told at
         // once, and the background service wakes up for it.
-        crate::api::engine::secrets_changed(id);
+        crate::engine::watchers::secrets_changed(id);
         crate::background::wake();
     }
     Ok(())
