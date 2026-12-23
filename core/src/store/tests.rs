@@ -22,6 +22,7 @@ mod folders;
 mod maintenance;
 mod migrate;
 mod outgoing;
+mod paged_lists;
 mod searches;
 mod senders;
 mod snoozes;

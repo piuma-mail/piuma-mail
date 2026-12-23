@@ -32,15 +32,36 @@ extension _InboxSelection on _InboxScreenState {
   /// are already picked.
   Future<void> _pickAll() async {
     if (_total > 0 && _picked.length >= _total) {
-      setState(_picked.clear);
+      _unpickAll();
       return;
     }
-    final rows = await _list.currentState?.allRows() ?? const <MailRow>[];
-    if (!mounted) return;
+    final (round, scope) = (++_pickRound, _listScope);
+    final rows = await _list.currentState?.allRows();
+    // Another folder or account meanwhile, or picked again: these rows
+    // are not the ones on screen, and what is picked can be deleted.
+    if (!mounted ||
+        rows == null ||
+        round != _pickRound ||
+        scope != _listScope) {
+      return;
+    }
     setState(() => _picked.addAll({for (final r in rows) r.key: r}));
   }
 
+  /// What the list shows: its rows are of this and nothing else.
+  Object get _listScope => (
+    widget.source,
+    _folder,
+    _account,
+    _listMailbox,
+    _listTab,
+    _listUnread,
+    _listGroup,
+  );
+
+  /// Lets go of every row, and of those Select all is still reading.
   void _unpickAll() {
+    _pickRound++;
     if (_picked.isNotEmpty) setState(_picked.clear);
   }
 

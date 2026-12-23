@@ -4,17 +4,21 @@ part of '../vault.dart';
 /// Vault opens again, while they're read afresh.
 final _lastVault = Expando<Map<int?, List<VaultCard>>>();
 
-/// Loads the cards and follows changes, and builds what the desktop
-/// board and the phone pages share.
-mixin _Cards<T extends StatefulWidget> on State<T> {
-  MailSource get source;
-  int? get account;
+/// What the desktop board and the phone pages share, built from the
+/// cards.
+mixin _Cards<T extends StatefulWidget> on AccountData<T, List<VaultCard>> {
   ValueChanged<String> get onToast;
   ValueChanged<MailRow> get onOpen;
   DateTime Function() get now;
 
-  List<VaultCard>? cards;
-  StreamSubscription<void>? _changes;
+  @override
+  Expando<Map<int?, List<VaultCard>>> get kept => _lastVault;
+
+  @override
+  Future<List<VaultCard>> read(MailSource source, int? account) =>
+      source.vaultCards(account: account);
+
+  List<VaultCard>? get cards => data;
 
   /// Bills paid or unpaid here: they keep their place until the next
   /// visit, so the card doesn't jump away from the click.
@@ -29,23 +33,9 @@ mixin _Cards<T extends StatefulWidget> on State<T> {
   bool pastOpen = false;
 
   @override
-  void initState() {
-    super.initState();
-    cards = _lastVault[source]?[account];
-    _load();
-    _changes = source.changes.listen((_) => _load());
-  }
-
-  @override
-  void dispose() {
-    _changes?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    final all = await source.vaultCards(account: account);
-    (_lastVault[source] ??= {})[account] = all;
-    if (mounted) setState(() => cards = all);
+  void startOver() {
+    placed.clear();
+    _paid.clear();
   }
 
   VaultView view() => VaultView(cards ?? const [], now(), placed: placed);

@@ -558,7 +558,7 @@ async fn stars_and_copies_reach_the_server() {
         .unwrap()
         .flags("INBOX", 1)
         .contains("\\Flagged"));
-    assert_eq!(store.lock().unwrap().starred(Some(a)).unwrap().len(), 1);
+    assert_eq!(store.lock().unwrap().starred_count(Some(a)).unwrap(), 1);
 }
 
 #[tokio::test]

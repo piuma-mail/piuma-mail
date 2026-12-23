@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use rusqlite::{params, OptionalExtension};
 
-use super::messages::row_to_summary;
+use super::paged_lists::{PagedList, STAYING};
 use super::{Result, Store};
 use crate::automation::machine_address;
 use crate::model::{AccountId, MessageSummary};
@@ -18,6 +18,67 @@ const REPLIED: &str = "(s.unless_reply IS NOT NULL AND EXISTS (
     WHERE r.account = m.account AND r.thread = m.thread AND r.received_at > s.unless_reply
       AND r.folder NOT IN ('snoozed', 'sent', 'drafts')
       AND lower(r.from_email) NOT IN (SELECT lower(email) FROM account WHERE id = m.account)))";
+
+/// When the snoozed message `{m}` comes back, as far as this device knows.
+const UNTIL: &str = "COALESCE({m}.snooze_until, (SELECT s.until FROM snooze s
+    WHERE s.account = {m}.account AND s.message_id = {m}.message_id))";
+
+/// Snoozed, the soonest back first; those nobody knows about come last.
+pub(super) fn snoozed() -> PagedList {
+    PagedList {
+        rows: format!("{{m}}.folder = 'snoozed' AND {{m}}.hidden = 0{STAYING}"),
+        order: "COALESCE({m}.snooze_until, (SELECT s.until FROM snooze s
+                    WHERE s.account = {m}.account AND s.message_id = {m}.message_id),
+                    9223372036854775807),
+                {m}.received_at DESC, {m}.account, {m}.uid DESC, {m}.mailbox",
+        rank: "COALESCE({m}.snooze_until, (SELECT s.until FROM snooze s
+                    WHERE s.account = {m}.account AND s.message_id = {m}.message_id),
+                    9223372036854775807),
+               -{m}.received_at, {m}.account, -{m}.uid, {m}.mailbox",
+    }
+}
+
+/// SQL for a sent message `{m}` that waits on someone: among its
+/// recipients is an address that is not the account's own, a machine's or
+/// a list's (as [`Store::is_list`] says).
+const WAITS_ON_SOMEONE: &str = "EXISTS (
+    WITH RECURSIVE split(rest, email) AS (
+        SELECT lower({m}.recipients) || ' ', ''
+        UNION ALL
+        SELECT substr(rest, instr(rest, ' ') + 1), substr(rest, 1, instr(rest, ' ') - 1)
+        FROM split WHERE rest <> '')
+    SELECT 1 FROM split p WHERE p.email <> ''
+      AND NOT EXISTS (SELECT 1 FROM account o
+          WHERE o.id = {m}.account AND lower(o.email) = p.email)
+      AND NOT EXISTS (SELECT 1 FROM account_alias o
+          WHERE o.account = {m}.account AND lower(o.email) = p.email)
+      AND NOT machine_address(p.email)
+      AND NOT EXISTS (SELECT 1 FROM message l INDEXED BY message_by_sender
+          WHERE lower(l.from_email) = p.email AND (l.newsletter = 1 OR l.unsubscribe != ''))
+      AND NOT EXISTS (SELECT 1 FROM list_mailto l WHERE l.email = p.email))";
+
+/// Waiting at `now`, newest first. See [`Store::waiting`].
+pub(super) fn waiting(now: i64) -> PagedList {
+    let since = now - WAITING_DAYS * 86_400;
+    PagedList {
+        rows: format!(
+            "{{m}}.folder = 'sent' AND {{m}}.hidden = 0 AND {{m}}.message_id != ''
+               AND {{m}}.received_at >= {since}{STAYING}
+               AND NOT EXISTS (SELECT 1 FROM waiting_done w
+                   WHERE w.account = {{m}}.account AND w.message_id = {{m}}.message_id)
+               AND NOT EXISTS (SELECT 1 FROM message n
+                   WHERE n.account = {{m}}.account AND n.thread = {{m}}.thread
+                     AND {{m}}.thread != '' AND n.hidden = 0
+                     AND n.folder != 'drafts' AND n.message_id != {{m}}.message_id
+                     AND (n.received_at > {{m}}.received_at
+                          OR (n.received_at = {{m}}.received_at AND n.folder != 'sent')))
+               AND NOT closer({{m}}.preview) AND NOT not_a_question({{m}}.subject)
+               AND {WAITS_ON_SOMEONE}"
+        ),
+        order: "{m}.received_at DESC, {m}.account, {m}.uid DESC, {m}.mailbox",
+        rank: "-{m}.received_at, {m}.account, -{m}.uid, {m}.mailbox",
+    }
+}
 
 impl Store {
     /// Keeps when messages of a folder come back, as their keywords say.
@@ -188,80 +249,107 @@ impl Store {
         )?)
     }
 
-    /// Snoozed messages of every account (or one), the soonest back
-    /// first, with when they come back (None when no device knows).
-    pub fn snoozed(
+    /// Rows `offset..offset + limit` of Snoozed: snoozed messages of every
+    /// account (or one), the soonest back first, with when they come back
+    /// (None when no device knows). A row whose message is snoozed in
+    /// several accounts is followed by its other copies, which don't count.
+    pub fn snoozed_page(
         &self,
         account: Option<AccountId>,
+        offset: u32,
+        limit: u32,
     ) -> Result<Vec<(MessageSummary, Option<i64>)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT m.account, m.mailbox, m.uid, m.from_name, m.from_email, m.subject, m.preview,
-                    m.received_at, m.flags, m.message_id, m.refs, m.reply_to, m.to_list,
-                    COALESCE(m.snooze_until, s.until) AS until
-             FROM message m
-             LEFT JOIN snooze s ON s.account = m.account AND s.message_id = m.message_id
-             WHERE m.folder = 'snoozed' AND m.hidden = 0 AND (?1 IS NULL OR m.account = ?1)
-             ORDER BY until IS NULL, until, m.received_at DESC",
-        )?;
-        let rows = stmt.query_map(params![account.map(|a| a.0)], |r| {
-            Ok((row_to_summary(r)?, r.get(13)?))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        snoozed().page(self, account, UNTIL, offset, limit)
+    }
+
+    /// How many rows of [`Self::snoozed_page`] come back before each of
+    /// `edges` (Unix seconds, ascending) but not before the one ahead of
+    /// it, then how many come back later or when nobody knows. Without
+    /// edges, all of them.
+    pub fn snoozed_counts(&self, account: Option<AccountId>, edges: &[i64]) -> Result<Vec<u32>> {
+        let list = snoozed();
+        let until = UNTIL.replace("{m}", "m");
+        let mut counts = Vec::with_capacity(edges.len() + 1);
+        let mut before = 0;
+        for edge in edges {
+            let sql = format!("{} AND {until} < {edge}", list.count_sql(account));
+            let so_far = self.cached_count(format!("{sql}|{account:?}"), || {
+                Ok(self
+                    .conn
+                    .query_row(&sql, params![account.map(|a| a.0)], |r| r.get(0))?)
+            })?;
+            counts.push(so_far.saturating_sub(before));
+            before = before.max(so_far);
+        }
+        counts.push(list.count(self, account)?.saturating_sub(before));
+        Ok(counts)
     }
 
     /// Waiting: mail you sent to people in the last [`WAITING_DAYS`] that
     /// is still the last word of its conversation, newest first. Mail to
     /// lists, machines or only yourself, short closers ("Thanks!") and
     /// mail you stopped waiting on are left out. Each keeps in
-    /// `reply.recipients` only the people it waits on.
+    /// `reply.recipients` only the people it waits on. A message sent from
+    /// several accounts is there once for each.
     pub fn waiting(&self, account: Option<AccountId>, now: i64) -> Result<Vec<MessageSummary>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT m.account, m.mailbox, m.uid, m.from_name, m.from_email, m.subject, m.preview,
-                    m.received_at, m.flags, m.message_id, m.refs, m.reply_to, m.to_list,
-                    m.recipients
-             FROM message m
-             WHERE m.folder = 'sent' AND m.hidden = 0 AND m.message_id != ''
-               AND m.received_at >= ?2 AND (?1 IS NULL OR m.account = ?1)
-               AND m.account NOT IN (SELECT account FROM account_removal)
-               AND NOT EXISTS (SELECT 1 FROM waiting_done d
-                   WHERE d.account = m.account AND d.message_id = m.message_id)
-               AND NOT EXISTS (SELECT 1 FROM message n
-                   WHERE n.account = m.account AND n.thread = m.thread AND m.thread != ''
-                     AND n.hidden = 0
-                     AND n.folder != 'drafts' AND n.message_id != m.message_id
-                     AND (n.received_at > m.received_at
-                          OR (n.received_at = m.received_at AND n.folder != 'sent')))
-             ORDER BY m.received_at DESC, m.uid DESC",
-        )?;
-        let since = now - WAITING_DAYS * 86_400;
-        let rows = stmt
-            .query_map(params![account.map(|a| a.0), since], |r| {
-                let mut m = row_to_summary(r)?;
-                m.reply.recipients = r.get(13)?;
-                Ok(m)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = waiting(now).all(self, account, "{m}.recipients")?;
+        self.waited_on(rows)
+    }
+
+    /// Rows `offset..offset + limit` of [`Self::waiting`]. A message in
+    /// several accounts is one row, followed by its other copies, which
+    /// don't count.
+    pub fn waiting_page(
+        &self,
+        account: Option<AccountId>,
+        now: i64,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
+        let rows = waiting(now).page(self, account, "{m}.recipients", offset, limit)?;
+        self.waited_on(rows)
+    }
+
+    /// How many rows [`Self::waiting_page`] goes through, and how many of
+    /// them were sent before `long`.
+    pub fn waiting_count(
+        &self,
+        account: Option<AccountId>,
+        now: i64,
+        long: i64,
+    ) -> Result<(u32, u32)> {
+        // Asked at another `now` each time: not kept (`cached_count`).
+        let count = |sql: &str| -> Result<u32> {
+            Ok(self
+                .conn
+                .query_row(sql, params![account.map(|a| a.0)], |r| r.get(0))?)
+        };
+        let all = waiting(now).count_sql(account);
+        // The row's own time, once its copies are one: an older copy in
+        // another account is not a row that has waited longer.
+        let before = format!("{all} AND m.received_at < {long}");
+        Ok((count(&all)?, count(&before)?))
+    }
+
+    /// Sent mail with its recipients narrowed to the people it waits on,
+    /// by the rules of [`WAITS_ON_SOMEONE`].
+    fn waited_on(&self, rows: Vec<(MessageSummary, String)>) -> Result<Vec<MessageSummary>> {
         let mut own: HashMap<AccountId, Vec<String>> = HashMap::new();
-        let mut out = Vec::new();
-        for mut m in rows {
-            if closer(&m.preview) || not_a_question(&m.subject) {
-                continue;
-            }
+        let mut out = Vec::with_capacity(rows.len());
+        for (mut m, recipients) in rows {
             if let std::collections::hash_map::Entry::Vacant(e) = own.entry(m.account) {
                 e.insert(self.own_addresses(m.account)?);
             }
             let mine = &own[&m.account];
             let mut people = Vec::new();
-            for a in m.reply.recipients.split_whitespace() {
+            for a in recipients.split_whitespace() {
                 let a = a.to_lowercase();
                 if !mine.contains(&a) && !machine_address(&a) && !self.is_list(&a)? {
                     people.push(a);
                 }
             }
-            if !people.is_empty() {
-                m.reply.recipients = people.join(" ");
-                out.push(m);
-            }
+            m.reply.recipients = people.join(" ");
+            out.push(m);
         }
         Ok(out)
     }
@@ -455,7 +543,7 @@ pub(super) fn closer(preview: &str) -> bool {
 
 /// Sent mail that asks nobody anything: a request to leave a list, or a
 /// forward passing something on.
-fn not_a_question(subject: &str) -> bool {
+pub(super) fn not_a_question(subject: &str) -> bool {
     let s = subject.trim().to_lowercase();
     forwarded(&s)
         || ["unsubscribe", "disiscri", "cancellami"]

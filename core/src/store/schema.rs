@@ -1146,6 +1146,37 @@ pub(super) const MIGRATIONS: &[&str] = &[
     -- `Store::migrate`, before this runs.
     DROP TABLE IF EXISTS pec_receipt;
 "#,
+    r#"
+    -- Starred mail, which every folder may hold: its list and its count
+    -- read this and not every message. Small, with the starred rows only,
+    -- in the list's own order (see `starred` in mailbox.rs).
+    CREATE INDEX IF NOT EXISTS message_starred
+        ON message(received_at DESC, account, uid DESC, mailbox)
+        WHERE (flags & 2) <> 0 AND hidden = 0;
+"#,
+    r#"
+    -- Previews of files were kept by name alone, so two files of one
+    -- message with the same name shared one. Kept by part now; those that
+    -- can't be told apart are made again when they are next shown.
+    CREATE TABLE attachment_thumb_by_part (
+        account INTEGER NOT NULL,
+        mailbox TEXT NOT NULL,
+        uid     INTEGER NOT NULL,
+        part    INTEGER NOT NULL,
+        name    TEXT NOT NULL,
+        data    BLOB NOT NULL,
+        PRIMARY KEY (account, mailbox, uid, part),
+        FOREIGN KEY (account, mailbox, uid) REFERENCES message(account, mailbox, uid) ON DELETE CASCADE
+    );
+    INSERT INTO attachment_thumb_by_part (account, mailbox, uid, part, name, data)
+        SELECT t.account, t.mailbox, t.uid, a.part, t.name, t.data
+        FROM attachment_thumb t JOIN attachment a USING (account, mailbox, uid, name)
+        WHERE NOT EXISTS (SELECT 1 FROM attachment b
+            WHERE b.account = a.account AND b.mailbox = a.mailbox AND b.uid = a.uid
+              AND b.name = a.name AND b.part <> a.part);
+    DROP TABLE attachment_thumb;
+    ALTER TABLE attachment_thumb_by_part RENAME TO attachment_thumb;
+"#,
 ];
 
 /// Saved searches (`saved_search`, kept on this device for now: the sync
@@ -1216,6 +1247,10 @@ pub(super) const COMPOSE_OPTIONS: usize = OUTBOX_STATES + 3;
 /// Number of the migration that let go of certified-mail (PEC) receipts;
 /// the ones kept out of the inbox are filed in it first (see `migrate`).
 pub(super) const RECEIPTS_TO_INBOX: usize = 71;
+
+/// Number of the migration that keeps the previews of files by part.
+#[cfg(test)]
+pub(super) const THUMBS_BY_PART: usize = 73;
 
 /// Number of the migration after which stored previews are cleaned again.
 pub(super) const CLEAN_PREVIEWS: usize = 38;

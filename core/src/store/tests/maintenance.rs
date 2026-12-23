@@ -152,7 +152,9 @@ fn mail_found_on_the_server_goes_first_when_room_is_made() {
             [a.0],
         )
         .unwrap();
-    store.set_thumb(a, "INBOX", 2, "photo.jpg", b"jpg").unwrap();
+    store
+        .set_thumb(a, "INBOX", 2, (1, "photo.jpg"), b"jpg")
+        .unwrap();
     // Snoozed on another device: in Snoozed, with no keyword here.
     store
         .upsert_messages(&[msg(a, 8, now - 900 * day, true)])
@@ -221,7 +223,10 @@ fn mail_found_on_the_server_goes_first_when_room_is_made() {
     assert!(!there(&store, b, 7));
     assert_eq!(store.body(a, "INBOX", 2).unwrap(), None);
     assert!(store.inline_image(a, "INBOX", 2, "logo").unwrap().is_none());
-    assert!(store.thumb(a, "INBOX", 2, "photo.jpg").unwrap().is_none());
+    assert!(store
+        .thumb(a, "INBOX", 2, (1, "photo.jpg"))
+        .unwrap()
+        .is_none());
     assert!(subjects(&store, "\"Message 2\"").is_empty());
     assert_eq!(
         store.server_found_uids(a, "INBOX").unwrap(),

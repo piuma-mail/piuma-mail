@@ -12,6 +12,7 @@ import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/links.dart';
+import 'account_data.dart';
 import 'message_body.dart' show openLink;
 import 'vault_view.dart';
 import 'risky_file.dart';

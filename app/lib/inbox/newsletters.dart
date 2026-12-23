@@ -12,6 +12,7 @@ import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
+import 'account_data.dart';
 import 'message_body.dart';
 import 'reader.dart' show MessageView;
 import 'vault.dart' show ZoneTile;
@@ -93,32 +94,15 @@ void rememberNewsletters(MailSource source, List<Newsletter> letters) =>
 const newsletterLimit = _limit;
 
 /// Keeps Newsletters loaded, and fresh when the mail changes.
-mixin _Letters<T extends StatefulWidget> on State<T> {
-  MailSource get source;
-  int? get account;
-
-  List<Newsletter>? letters;
-  StreamSubscription<void>? _changes;
+mixin _Letters<T extends StatefulWidget> on AccountData<T, List<Newsletter>> {
+  @override
+  Expando<Map<int?, List<Newsletter>>> get kept => _lastLetters;
 
   @override
-  void initState() {
-    super.initState();
-    letters = _lastLetters[source]?[account];
-    _load();
-    _changes = source.changes.listen((_) => _load());
-  }
+  Future<List<Newsletter>> read(MailSource source, int? account) =>
+      source.newsletters(0, _limit, account: account);
 
-  @override
-  void dispose() {
-    _changes?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    final loaded = await source.newsletters(0, _limit, account: account);
-    (_lastLetters[source] ??= {})[account] = loaded;
-    if (mounted) setState(() => letters = loaded);
-  }
+  List<Newsletter>? get letters => data;
 }
 
 /// The left half of `DesktopEdicola`: the date, "Newsletters" with what
@@ -144,18 +128,14 @@ class NewsletterList extends StatefulWidget {
 }
 
 class _NewsletterListState extends State<NewsletterList>
-    with _Letters<NewsletterList> {
+    with
+        AccountData<NewsletterList, List<Newsletter>>,
+        _Letters<NewsletterList> {
   @override
   MailSource get source => widget.source;
 
   @override
   int? get account => widget.account;
-
-  @override
-  void didUpdateWidget(NewsletterList old) {
-    super.didUpdateWidget(old);
-    if (old.account != widget.account) _load();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -577,7 +557,9 @@ class PhoneNewsletters extends StatefulWidget {
 }
 
 class _PhoneNewslettersState extends State<PhoneNewsletters>
-    with _Letters<PhoneNewsletters> {
+    with
+        AccountData<PhoneNewsletters, List<Newsletter>>,
+        _Letters<PhoneNewsletters> {
   @override
   MailSource get source => widget.source;
 

@@ -128,6 +128,17 @@ class _SearchPanelState extends State<SearchPanel> {
   bool _searching = false, _searchAgain = false;
   StreamSubscription<void>? _changes;
 
+  /// What is asked now, numbered: it grows with each change of the text or
+  /// of a filter, and [_answered] is the number [_results] are of. While
+  /// they differ the rows on screen are an older question's.
+  int _asked = 0;
+  int? _answered;
+  String? _askedQuery;
+
+  /// The search here failed for what is asked now: there are no results,
+  /// and the list says so.
+  bool _failed = false;
+
   @override
   void initState() {
     super.initState();
@@ -167,6 +178,7 @@ class _SearchPanelState extends State<SearchPanel> {
     _suggest();
     if (_field.text == _lastText) return;
     _lastText = _field.text;
+    _number();
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 120), _run);
   }
@@ -436,15 +448,25 @@ class _SearchPanelState extends State<SearchPanel> {
 
   static const _hasFiles = 'has:attachment';
 
+  /// Numbers the question when it isn't the one asked last.
+  void _number() {
+    final query = _query;
+    if (query == _askedQuery) return;
+    _askedQuery = query;
+    _asked++;
+  }
+
   Future<void> _run() async {
+    _number();
     _searchAgain = true;
     if (_searching) return;
     _searching = true;
     try {
       while (_searchAgain && mounted) {
         _searchAgain = false;
+        final asked = _asked;
         final query = _query;
-        final SearchResults results;
+        SearchResults? results;
         try {
           // Nothing typed and no filter: the start screen shows, and
           // searching the whole account for it only stalled the opening.
@@ -452,13 +474,18 @@ class _SearchPanelState extends State<SearchPanel> {
               ? SearchResults.empty
               : await widget.source.search(query);
         } catch (_) {
-          continue; // A half-typed query the engine refused: wait for more.
+          // Said in the list, below.
         }
         if (!mounted) return;
+        // Something else was typed meanwhile: its own search is next, now
+        // or once the typing pauses.
+        if (asked != _asked) continue;
         final keep = _current?.row.key;
         setState(() {
-          if (query != _serverQuery) _forgetServer();
-          _results = results;
+          if (results == null || query != _serverQuery) _forgetServer();
+          _results = results ?? SearchResults.empty;
+          _failed = results == null;
+          _answered = asked;
           final i = _hits.indexWhere((h) => h.row.key == keep);
           _selected = i < 0 ? 0 : i;
         });
@@ -466,33 +493,37 @@ class _SearchPanelState extends State<SearchPanel> {
     } finally {
       _searching = false;
     }
-    if (_openWhenReady && mounted) {
-      _openWhenReady = false;
+    if (_openWhenReady != null && _openWhenReady == _answered && mounted) {
+      _openWhenReady = null;
       final current = _current;
       if (current != null) _open(current.row);
     }
   }
 
   /// Enter, or the keyboard's search key: the selected result opens. Typed
-  /// faster than the search, it opens the first one as soon as it's there.
+  /// faster than the search, it opens the first one as soon as it's there,
+  /// never one of what was asked before. After a failure it tries again.
   void _submit() {
-    if (_debounce?.isActive ?? false) {
-      _debounce!.cancel();
-      _openWhenReady = true;
-      _run();
+    if (_answered == _asked && !_failed) {
+      final current = _current;
+      if (current != null) _open(current.row);
       return;
     }
-    if (_searching) {
-      _openWhenReady = true;
-      return;
-    }
-    final current = _current;
-    if (current != null) _open(current.row);
+    _openWhenReady = _asked;
+    final typing = _debounce?.isActive ?? false;
+    _debounce?.cancel();
+    // Otherwise the search running is the one for what is asked.
+    if (typing || !_searching) _run();
   }
 
-  bool _openWhenReady = false, _opened = false;
+  /// The question whose first result opens once it is answered.
+  int? _openWhenReady;
+  bool _opened = false;
 
+  /// The selected result: what Enter opens and the preview shows. None once
+  /// the search failed, whatever the servers find: the list says only that.
   SearchHit? get _current {
+    if (_failed) return null;
     final hits = _hits;
     return _selected < hits.length ? hits[_selected] : null;
   }
@@ -564,10 +595,14 @@ class _SearchPanelState extends State<SearchPanel> {
         ): _searchServer,
         if (widget.onOpenWindow != null) ...{
           const SingleActivator(LogicalKeyboardKey.enter, meta: true): () {
-            if (current != null) _openWindow(current.row);
+            if (current != null && _answered == _asked) {
+              _openWindow(current.row);
+            }
           },
           const SingleActivator(LogicalKeyboardKey.enter, control: true): () {
-            if (current != null) _openWindow(current.row);
+            if (current != null && _answered == _asked) {
+              _openWindow(current.row);
+            }
           },
         },
       },
@@ -717,12 +752,13 @@ class _SearchPanelState extends State<SearchPanel> {
                 ),
                 if (searching) ...[
                   const SizedBox(width: 10),
-                  Text(
-                    // What the servers found counts too: "No results"
-                    // above a result from the server read as wrong.
-                    l.searchResults(_results.total + _serverHits.length),
-                    style: PiumaType.label.copyWith(color: c.muted),
-                  ),
+                  if (!_failed)
+                    Text(
+                      // What the servers found counts too: "No results"
+                      // above a result from the server read as wrong.
+                      l.searchResults(_results.total + _serverHits.length),
+                      style: PiumaType.label.copyWith(color: c.muted),
+                    ),
                   const SizedBox(width: 6),
                   PiumaButton(
                     label: l.saveSearch,
@@ -1152,6 +1188,33 @@ class _SearchPanelState extends State<SearchPanel> {
         ],
       );
     }
+    if (_failed) {
+      return ListView(
+        padding: EdgeInsets.fromLTRB(side, phone ? 72 : 40, side, 18),
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              l.searchError,
+              style: PiumaType.body.copyWith(
+                fontWeight: FontWeight.w600,
+                color: c.fg,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: PiumaButton(
+              label: l.tryAgain,
+              kind: PiumaButtonKind.secondary,
+              size: phone ? PiumaButtonSize.touch : PiumaButtonSize.compact,
+              onPressed: _run,
+            ),
+          ),
+        ],
+      );
+    }
     final server = _serverHits;
     if (r.hits.isEmpty && r.people.isEmpty && server.isEmpty) {
       return ListView(
@@ -1542,14 +1605,14 @@ class _SearchPanelState extends State<SearchPanel> {
       ),
       child: Row(
         children: [
-          if (searching) ...[
+          if (searching && !_failed) ...[
             PiumaIconView(PiumaIcon.bolt, size: 13, color: c.muted),
             const SizedBox(width: 6),
           ],
           Expanded(
             child: Text(
               // Before a search the list already shows the hint.
-              searching ? _stats(context) : '',
+              searching && !_failed ? _stats(context) : '',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: style,

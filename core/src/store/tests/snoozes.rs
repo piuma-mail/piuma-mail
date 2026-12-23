@@ -308,7 +308,7 @@ fn snoozes_follow_the_message_to_its_new_folder() {
     moved.mailbox = "Snoozed".into();
     moved.uid = 7;
     store.upsert_messages(&[moved]).unwrap();
-    let snoozed = store.snoozed(None).unwrap();
+    let snoozed = store.snoozed_page(None, 0, 10).unwrap();
     assert_eq!((snoozed[0].0.uid, snoozed[0].1), (7, Some(5_000)));
     assert_eq!(store.next_wake(a).unwrap(), Some(5_000));
 
@@ -318,7 +318,7 @@ fn snoozes_follow_the_message_to_its_new_folder() {
     assert_eq!(store.queue_wakes(a, 5_001).unwrap(), 0);
     let pending = store.pending_changes(a).unwrap();
     assert_eq!(pending[0].change, Change::Wake(5_000));
-    assert!(store.snoozed(None).unwrap().is_empty());
+    assert!(store.snoozed_page(None, 0, 10).unwrap().is_empty());
     assert_eq!(store.next_wake(a).unwrap(), None);
 }
 

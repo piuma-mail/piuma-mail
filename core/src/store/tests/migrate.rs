@@ -8,7 +8,9 @@ use rusqlite::{params, Connection};
 use super::{imap_account, msg, queued, space_rows_of};
 use crate::model::{Folder, MessageSummary};
 use crate::store::migrate::{backup_of, BACKUP_UPDATED_TO};
-use crate::store::schema::{MIGRATIONS, OUTBOX_STATES, RECEIPTS_TO_INBOX, WRITTEN_TO};
+use crate::store::schema::{
+    MIGRATIONS, OUTBOX_STATES, RECEIPTS_TO_INBOX, THUMBS_BY_PART, WRITTEN_TO,
+};
 use crate::store::{Opened, Store, StoreError, UPDATE_BACKUP_DAYS, VAULT_SPAN};
 
 #[test]
@@ -611,4 +613,61 @@ fn drafts_waiting_before_copies_named_their_account_still_wait() {
     assert!(queued(&store, a, None) > id);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn previews_kept_by_name_are_kept_by_part() {
+    let mut store = Store::open_in_memory().unwrap();
+    let a = store
+        .add_account(&imap_account("Work", "a@example.org", "#2F8F83"))
+        .unwrap();
+    store.upsert_messages(&[msg(a, 1, 100, false)]).unwrap();
+    // As the version before kept them: by name, `document.pdf` for two
+    // files at once.
+    store
+        .conn
+        .execute_batch(&format!(
+            "DROP TABLE attachment_thumb;
+             CREATE TABLE attachment_thumb (
+                 account INTEGER NOT NULL,
+                 mailbox TEXT NOT NULL,
+                 uid     INTEGER NOT NULL,
+                 name    TEXT NOT NULL,
+                 data    BLOB NOT NULL,
+                 PRIMARY KEY (account, mailbox, uid, name),
+                 FOREIGN KEY (account, mailbox, uid)
+                     REFERENCES message(account, mailbox, uid) ON DELETE CASCADE);
+             INSERT INTO attachment (account, mailbox, uid, part, name, mime, size) VALUES
+                 ({0}, 'INBOX', 1, 2, 'lake.jpg', 'image/jpeg', 10),
+                 ({0}, 'INBOX', 1, 3, 'document.pdf', 'application/pdf', 10),
+                 ({0}, 'INBOX', 1, 4, 'document.pdf', 'application/pdf', 20);
+             INSERT INTO attachment_thumb VALUES
+                 ({0}, 'INBOX', 1, 'lake.jpg', x'01'),
+                 ({0}, 'INBOX', 1, 'document.pdf', x'02'),
+                 ({0}, 'INBOX', 1, 'gone.pdf', x'03');
+             PRAGMA user_version = {1};",
+            a.0,
+            THUMBS_BY_PART - 1
+        ))
+        .unwrap();
+    // Twice: a migration run again over what it made changes nothing.
+    for _ in 0..2 {
+        store.migrate().unwrap();
+        assert_eq!(
+            store.thumb(a, "INBOX", 1, (2, "lake.jpg")).unwrap(),
+            Some(vec![1])
+        );
+        let kept: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM attachment_thumb", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1, "only the preview whose file is certain");
+        store
+            .conn
+            .pragma_update(None, "user_version", (THUMBS_BY_PART - 1) as i64)
+            .unwrap();
+    }
+    // They still go with their message.
+    store.remove_messages(a, "INBOX", &[1]).unwrap();
+    assert_eq!(store.thumb(a, "INBOX", 1, (2, "lake.jpg")).unwrap(), None);
 }

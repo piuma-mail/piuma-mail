@@ -231,15 +231,17 @@ static SAVING: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 pub(crate) fn save_waiting_drafts(account: Account, password: Login) {
     let Ok(engine) = engine() else { return };
     let id = account.id;
+    // Looked at only once it is this call's turn: an upload already going
+    // costs nothing more than this.
+    let Some(turn) = Turn::take(&SAVING, id.0) else {
+        return;
+    };
     let none = hold(&engine.store)
-        .and_then(|s| s.waiting_drafts(id))
+        .and_then(|s| s.waiting_draft_ids(id))
         .map_or(true, |w| w.is_empty());
     if none {
         return;
     }
-    let Some(turn) = Turn::take(&SAVING, id.0) else {
-        return;
-    };
     let shared = engine.store.clone();
     engine.runtime.spawn(async move {
         let _turn = turn;

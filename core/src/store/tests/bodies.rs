@@ -320,7 +320,9 @@ fn files_listed_early_give_way_to_the_body() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].2, photo);
     assert_eq!(store.attachment(a, "INBOX", 1, 0).unwrap(), Some(photo));
-    store.set_thumb(a, "INBOX", 1, "lake.jpg", b"jpeg").unwrap();
+    store
+        .set_thumb(a, "INBOX", 1, (0, "lake.jpg"), b"jpeg")
+        .unwrap();
     // The body's own list replaces it, and the preview stays.
     let body = Body {
         text: "Hi".into(),
@@ -341,7 +343,10 @@ fn files_listed_early_give_way_to_the_body() {
         (4, Some("2"))
     );
     assert_eq!(
-        store.thumb(a, "INBOX", 1, "lake.jpg").unwrap().as_deref(),
+        store
+            .thumb(a, "INBOX", 1, (4, "lake.jpg"))
+            .unwrap()
+            .as_deref(),
         Some(&b"jpeg"[..])
     );
     // A late outline changes nothing.
@@ -466,4 +471,96 @@ fn bodies_trust_settings_and_privacy_totals() {
         .unwrap();
     assert_eq!(store.privacy_totals(60).unwrap(), counts(3, 12, 2, 1));
     assert_eq!(store.privacy_totals(0).unwrap(), counts(4, 13, 3, 1));
+}
+
+/// Two different files called `document.pdf` in one message.
+fn twins(parts: [u32; 2], outlined: bool) -> Vec<Attachment> {
+    parts
+        .iter()
+        .zip([1_000, 2_000])
+        .zip(["2", "3"])
+        .map(|((part, size), section)| Attachment {
+            part: *part,
+            name: "document.pdf".into(),
+            mime: "application/pdf".into(),
+            size,
+            section: outlined.then(|| section.into()),
+            encoding: outlined.then(|| "base64".into()),
+        })
+        .collect()
+}
+
+#[test]
+fn files_with_the_same_name_keep_a_preview_each() {
+    let mut store = Store::open_in_memory().unwrap();
+    let a = store
+        .add_account(&imap_account("Work", "a@example.org", "#2F8F83"))
+        .unwrap();
+    store.upsert_messages(&[msg(a, 1, 100, false)]).unwrap();
+    store
+        .set_listed_files(a, "INBOX", &[(1, twins([1, 2], true))])
+        .unwrap();
+    let name = "document.pdf";
+    store.set_thumb(a, "INBOX", 1, (1, name), b"first").unwrap();
+    assert_eq!(store.thumb(a, "INBOX", 1, (2, name)).unwrap(), None);
+    store
+        .set_thumb(a, "INBOX", 1, (2, name), b"second")
+        .unwrap();
+    let thumb = |store: &Store, part| store.thumb(a, "INBOX", 1, (part, name)).unwrap();
+    assert_eq!(thumb(&store, 1).as_deref(), Some(&b"first"[..]));
+    assert_eq!(thumb(&store, 2).as_deref(), Some(&b"second"[..]));
+
+    // The body numbers them again, the second number now the first file's:
+    // each keeps its own preview, and its own address on the server.
+    let body = |attachments| Body {
+        text: "Hi".into(),
+        attachments,
+        ..Body::default()
+    };
+    store
+        .set_full_body(a, "INBOX", 1, &body(twins([2, 5], false)))
+        .unwrap();
+    assert_eq!(thumb(&store, 1), None);
+    assert_eq!(thumb(&store, 2).as_deref(), Some(&b"first"[..]));
+    assert_eq!(thumb(&store, 5).as_deref(), Some(&b"second"[..]));
+    let sections: Vec<_> = store
+        .attachments(a, "INBOX", 1)
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.part, f.section.unwrap()))
+        .collect();
+    assert_eq!(sections, [(2, "2".to_owned()), (5, "3".to_owned())]);
+
+    // One of them no longer listed: which one is left can't be told, so
+    // its preview is made again.
+    store
+        .set_full_body(a, "INBOX", 1, &body(twins([2, 5], false).split_off(1)))
+        .unwrap();
+    assert_eq!(thumb(&store, 5), None);
+    assert_eq!(store.attachments(a, "INBOX", 1).unwrap()[0].section, None);
+}
+
+#[test]
+fn bodies_are_read_together_in_the_order_asked_for() {
+    let mut store = Store::open_in_memory().unwrap();
+    let a = store
+        .add_account(&imap_account("Work", "a@example.org", "#2F8F83"))
+        .unwrap();
+    let mail = [
+        msg(a, 1, 100, false),
+        msg(a, 2, 200, false),
+        msg(a, 3, 300, false),
+    ];
+    store.upsert_messages(&mail).unwrap();
+    store.set_body(a, "INBOX", 1, "One").unwrap();
+    store.set_body(a, "INBOX", 3, "Three").unwrap();
+    let [one, two, three] = mail;
+    assert_eq!(
+        store.body_texts(&[three, two, one]).unwrap(),
+        [
+            Some(("Three".into(), None)),
+            None,
+            Some(("One".into(), None))
+        ]
+    );
 }

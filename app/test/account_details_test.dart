@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
@@ -18,7 +19,8 @@ final _now = DateTime(2026, 10, 15, 10, 30);
 const _work = 2;
 const _failed = SyncStatus(SyncPhase.signInFailed, failed: [_work]);
 
-FakeNotifier get _fake => notifier as FakeNotifier;
+/// What this test was told, and nothing from the ones before it.
+late FakeNotifier _fake;
 
 Future<DemoMailSource> _settings(
   WidgetTester tester, {
@@ -55,7 +57,31 @@ Finder _field(int i) => find
     .descendant(of: find.byType(AccountPage), matching: find.byType(TextField))
     .at(i);
 
+/// Draws the servers dialog, on text drawn afresh.
+///
+/// The engine keeps the text it laid out and shares it between the tests of
+/// a file, and a line drawn from there can sit a pixel off one laid out for
+/// the first time. The screenshots of the removal were taken with "Cancel"
+/// already drawn by this dialog: the same comes first here, whatever tests
+/// ran before, or none.
+Future<void> _drawServersFirst(WidgetTester tester) async {
+  // A font that comes makes the engine forget the text it kept.
+  final font = FontLoader('Forget text')
+    ..addFont(rootBundle.load('assets/fonts/Geist-Regular.ttf'));
+  await tester.runAsync(font.load);
+  await _settings(tester);
+  await tester.tap(find.text('Edit servers'));
+  await tester.pumpAndSettle();
+  await tester.pumpWidget(const SizedBox());
+}
+
 void main() {
+  setUp(() {
+    final before = notifier;
+    notifier = _fake = FakeNotifier();
+    addTearDown(() => notifier = before);
+  });
+
   for (final phone in [false, true]) {
     final where = phone ? 'phone' : 'desktop';
     testWidgets('$where: an account opens on its details', (tester) async {
@@ -229,6 +255,7 @@ void main() {
     for (final dark in [false, true]) {
       final name = '${where}_${dark ? 'dark' : 'light'}';
       testWidgets('account_remove_unsent_$name golden', (tester) async {
+        await _drawServersFirst(tester);
         await _settings(tester, phone: phone, dark: dark, unsent: true);
         await tester.ensureVisible(find.text('Remove account'));
         await tester.tap(find.text('Remove account'));
@@ -254,7 +281,6 @@ void main() {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    _fake.shown.clear();
     final source = DemoMailSource(now: _now);
     await tester.pumpWidget(
       PiumaApp(
@@ -284,7 +310,6 @@ void main() {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    _fake.shown.clear();
     final source = DemoMailSource(now: _now);
     await source.setSignInAlert(_work, false);
     await tester.pumpWidget(

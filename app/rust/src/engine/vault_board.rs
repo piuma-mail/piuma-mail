@@ -142,7 +142,9 @@ pub(crate) async fn attachment_thumb(
     if file.size > kind.max_bytes() {
         return Ok(None);
     }
-    let kept = || -> Result<_, EngineError> { Ok(store()?.thumb(id, &mailbox, uid, &file.name)?) };
+    let kept = || -> Result<_, EngineError> {
+        Ok(store()?.thumb(id, &mailbox, uid, (part_id, &file.name))?)
+    };
     if let Some(kept) = kept()? {
         // Empty: the file was looked at and has no preview we can show.
         return Ok((!kept.is_empty()).then_some(kept));
@@ -176,12 +178,17 @@ pub(crate) async fn attachment_thumb(
         .spawn_blocking(move || files::thumbnail(&data, kind))
         .await
         .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
-    store()?.set_thumb(
-        id,
-        &mailbox,
-        uid,
-        &file.name,
-        thumb.as_deref().unwrap_or_default(),
-    )?;
+    let store = store()?;
+    // The message's files may have been listed again meanwhile, with other
+    // numbers: the preview is kept only for the file it was made of.
+    if store.attachment(id, &mailbox, uid, part_id)?.as_ref() == Some(&file) {
+        store.set_thumb(
+            id,
+            &mailbox,
+            uid,
+            (part_id, &file.name),
+            thumb.as_deref().unwrap_or_default(),
+        )?;
+    }
     Ok(thumb)
 }

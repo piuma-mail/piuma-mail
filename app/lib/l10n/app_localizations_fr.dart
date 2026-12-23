@@ -499,6 +499,9 @@ class AppLocalizationsFr extends AppLocalizations {
       'Essayez avec moins de mots ou une autre orthographe.';
 
   @override
+  String get searchError => 'Impossible de rechercher dans vos e-mails.';
+
+  @override
   String get searchNoResultsFilters => 'Aucun résultat avec ces filtres';
 
   @override

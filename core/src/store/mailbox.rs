@@ -7,7 +7,7 @@
 
 use rusqlite::{params, OptionalExtension};
 
-use super::messages::row_to_summary;
+use super::paged_lists::{PagedList, STAYING};
 use super::{AccountFolder, Result, Store};
 use crate::imap::FolderRole;
 use crate::model::{AccountId, Flags, ListOrder, MessageSummary};
@@ -107,6 +107,21 @@ fn role_key(account: AccountId, role: FolderRole) -> String {
     format!("account.{}.role.{}", account.0, role.tag())
 }
 
+/// Starred, on the index `message_starred`, which holds only starred mail:
+/// its conditions on `flags` and `hidden` are written as here.
+pub(super) fn starred() -> PagedList {
+    PagedList {
+        rows: format!(
+            "({{m}}.flags & 2) <> 0 AND {{m}}.hidden = 0 AND {{m}}.folder <> 'drafts'
+               AND {{m}}.mailbox NOT IN (SELECT value FROM setting
+                    WHERE key = 'account.' || {{m}}.account || '.trash'
+                       OR key = 'account.' || {{m}}.account || '.junk'){STAYING}"
+        ),
+        order: "{m}.received_at DESC, {m}.account, {m}.uid DESC, {m}.mailbox",
+        rank: "-{m}.received_at, {m}.account, -{m}.uid, {m}.mailbox",
+    }
+}
+
 impl Store {
     /// Stars a message here, or takes its star off, keeping its other
     /// flags.
@@ -142,22 +157,23 @@ impl Store {
         Ok(())
     }
 
-    /// Starred mail of every account (or one), newest first, wherever it
-    /// is but Trash, spam and Drafts.
-    pub fn starred(&self, account: Option<AccountId>) -> Result<Vec<MessageSummary>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT m.account, m.mailbox, m.uid, m.from_name, m.from_email, m.subject, m.preview,
-                    m.received_at, m.flags, m.message_id, m.refs, m.reply_to, m.to_list
-               FROM message m
-              WHERE (m.flags & 2) <> 0 AND m.hidden = 0 AND m.folder <> 'drafts'
-                AND (?1 IS NULL OR m.account = ?1)
-                AND m.mailbox NOT IN (SELECT value FROM setting
-                     WHERE key = 'account.' || m.account || '.trash'
-                        OR key = 'account.' || m.account || '.junk')
-              ORDER BY m.received_at DESC, m.account, m.uid DESC",
-        )?;
-        let rows = stmt.query_map(params![account.map(|a| a.0)], row_to_summary)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    /// Rows `offset..offset + limit` of Starred: starred mail of every
+    /// account (or one), newest first, wherever it is but Trash, spam and
+    /// Drafts. A row whose message is starred in several accounts is
+    /// followed by its other copies, which don't count.
+    pub fn starred_page(
+        &self,
+        account: Option<AccountId>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<MessageSummary>> {
+        let rows = starred().page::<Option<i64>>(self, account, "NULL", offset, limit)?;
+        Ok(rows.into_iter().map(|(m, _)| m).collect())
+    }
+
+    /// How many rows [`Self::starred_page`] goes through.
+    pub fn starred_count(&self, account: Option<AccountId>) -> Result<u32> {
+        starred().count(self, account)
     }
 
     /// Remembers the account's Trash, by its server name, or that it has
@@ -806,7 +822,12 @@ mod tests {
             )
             .unwrap();
         // Trash keeps its stars out of Starred.
-        let starred: Vec<u32> = store.starred(None).unwrap().iter().map(|m| m.uid).collect();
+        let starred: Vec<u32> = store
+            .starred_page(None, 0, 10)
+            .unwrap()
+            .iter()
+            .map(|m| m.uid)
+            .collect();
         assert_eq!(starred, [2, 1]);
         // Unstarred before the star went: one change waits, the last.
         store.queue_flags(&[(a, "INBOX".into(), 2)], false).unwrap();
@@ -826,7 +847,7 @@ mod tests {
         };
         store.update_flags(a, "INBOX", &[(2, server)]).unwrap();
         assert!(!store.message(a, "INBOX", 2).unwrap().unwrap().flags.flagged);
-        assert_eq!(store.starred(Some(a)).unwrap().len(), 1);
+        assert_eq!(store.starred_count(Some(a)).unwrap(), 1);
     }
 
     #[test]

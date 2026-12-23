@@ -102,9 +102,11 @@ mixin _EngineLists on _EngineState {
     }
     if (folder == MailFolder.starred) {
       return [
-        for (final r in (await mbx.starred(
+        for (final r in await mbx.starredPage(
           account: account,
-        )).skip(offset).take(limit))
+          offset: offset,
+          limit: limit,
+        ))
           _row(r),
       ];
     }
@@ -119,24 +121,28 @@ mixin _EngineLists on _EngineState {
     }
     if (folder == MailFolder.waiting) {
       return [
-        for (final w in (await engine.waiting(
+        for (final w in await engine.waitingPage(
           account: account,
-        )).skip(offset).take(limit))
+          offset: offset,
+          limit: limit,
+        ))
           _waitingRow(w),
       ];
     }
     if (folder == MailFolder.snoozed) {
-      return (await engine.snoozed(account: account))
-          .skip(offset)
-          .take(limit)
-          .map(
-            (s) => _row(s.row).copyWith(
-              snoozedUntil: s.until == null
-                  ? null
-                  : DateTime.fromMillisecondsSinceEpoch(s.until! * 1000),
-            ),
-          )
-          .toList();
+      return [
+        for (final s in await engine.snoozedPage(
+          account: account,
+          offset: offset,
+          limit: limit,
+        ))
+          _row(s.row).copyWith(
+            snoozedUntil: switch (s.until) {
+              final until? => DateTime.fromMillisecondsSinceEpoch(until * 1000),
+              null => null,
+            },
+          ),
+      ];
     }
     final rows = await engine.folderPage(
       folder: engine.MailFolder.values.byName(folder.name),
@@ -162,8 +168,32 @@ mixin _EngineLists on _EngineState {
       : null;
 
   @override
-  Future<int> snoozedCount() async =>
-      engine.folderCount(folder: engine.MailFolder.snoozed, unread: false);
+  Future<List<int>> snoozedCounts(List<DateTime> edges, {int? account}) =>
+      engine.snoozedCounts(
+        account: account,
+        edges: Int64List.fromList([
+          for (final e in edges) e.millisecondsSinceEpoch ~/ 1000,
+        ]),
+      );
+
+  @override
+  Future<int> starredCount({int? account}) =>
+      mbx.starredCount(account: account);
+
+  @override
+  Future<({int all, int long})> waitingCount(
+    DateTime now, {
+    int? account,
+  }) async {
+    // Whole days by the calendar, as [waitingDays] counts them: sent
+    // before the midnight that starts the day after the last such day.
+    final long = DateTime(now.year, now.month, now.day - waitingLongDays + 1);
+    final count = await engine.waitingCount(
+      account: account,
+      longBefore: long.millisecondsSinceEpoch ~/ 1000,
+    );
+    return (all: count.all, long: count.long);
+  }
 
   @override
   Future<List<MailRow>> reminded(DateTime now, {int? account}) async => [

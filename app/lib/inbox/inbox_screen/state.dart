@@ -204,6 +204,9 @@ class _InboxScreenState extends State<InboxScreen> {
 
   final _list = GlobalKey<MessageListState>();
 
+  /// Counts the times Select all was asked for or taken back.
+  int _pickRound = 0;
+
   /// For the compose pane.
   List<MailSignature> _signatures = const [];
 

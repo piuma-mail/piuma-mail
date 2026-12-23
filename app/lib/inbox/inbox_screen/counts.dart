@@ -43,17 +43,18 @@ extension _InboxCounts on _InboxScreenState {
     _refreshTabs();
     final away = widget.source.awayLines();
     if (mounted) setState(() => _awayLines = away);
-    final n = await widget.source.inboxUnread();
-    final drafts = await widget.source.draftCount();
-    final snoozed = await widget.source.snoozedCount();
-    final starred = await _starredCount();
-    final waiting = await widget.source.waitingCount(widget.now());
+    final source = widget.source;
+    final n = await source.inboxUnread();
+    final drafts = await source.draftCount();
+    final snoozed = await source.snoozedCount();
+    final starred = await source.starredCount();
+    final waiting = await source.waitingCount(widget.now());
     // Settings › Features: a zone that is off is not asked for at all.
-    final on = await widget.source.featureSettings();
+    final on = await source.featureSettings();
     final letters = on.newsletters
-        ? await widget.source.newsletters(0, newsletterLimit)
+        ? await source.newsletters(0, newsletterLimit)
         : <Newsletter>[];
-    rememberNewsletters(widget.source, letters);
+    rememberNewsletters(source, letters);
     var unreadLetters = 0, minutes = 0;
     for (final n in letters) {
       if (n.row.seen) continue;
@@ -128,8 +129,4 @@ extension _InboxCounts on _InboxScreenState {
       _countLabelAccounts();
     }
   }
-
-  /// How many emails are starred, for the sidebar.
-  Future<int> _starredCount() async =>
-      (await widget.source.page(0, 100000, folder: MailFolder.starred)).length;
 }

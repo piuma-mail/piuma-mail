@@ -247,6 +247,7 @@
   },
   "searchNoResults": "Nothing found",
   "searchNoResultsHint": "Try fewer words or another spelling.",
+  "searchError": "Couldn’t search your emails.",
   "searchNoResultsFilters": "No results with these filters",
   "searchNoResultsFiltersHint": "Remove a filter or operator to widen the search.",
   "clearFilters": "Clear filters",

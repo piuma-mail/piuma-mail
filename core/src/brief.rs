@@ -276,11 +276,9 @@ pub fn transcript(lines: &[(String, String)], budget: usize) -> String {
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0;
     for (who, text) in lines.iter().rev() {
-        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if words.is_empty() {
+        let Some(line) = transcript_line(who, text) else {
             continue;
-        }
-        let line = format!("{who}: {words}");
+        };
         let size = line.chars().count() + 1;
         if used + size > budget {
             if kept.is_empty() {
@@ -293,6 +291,17 @@ pub fn transcript(lines: &[(String, String)], budget: usize) -> String {
     }
     kept.reverse();
     kept.join("\n")
+}
+
+fn transcript_line(who: &str, text: &str) -> Option<String> {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!words.is_empty()).then(|| format!("{who}: {words}"))
+}
+
+/// How much of its budget [`transcript`] spends on one message: once the
+/// newest ones have spent it all, the older ones need not be read.
+pub fn line_size(who: &str, text: &str) -> usize {
+    transcript_line(who, text).map_or(0, |line| line.chars().count() + 1)
 }
 
 /// One of a sender's emails, newest first.

@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/inbox/message_list.dart';
 import 'package:piuma_mail/inbox/selection_panel.dart';
+import 'package:piuma_mail/inbox/sidebar.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
@@ -11,11 +14,15 @@ import 'package:piuma_mail/settings/transfer_page.dart';
 
 final _now = DateTime(2026, 10, 15, 10, 30);
 
-Future<DemoMailSource> _pump(WidgetTester tester, {bool dark = false}) async {
+Future<DemoMailSource> _pump(
+  WidgetTester tester, {
+  bool dark = false,
+  DemoMailSource? demo,
+}) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final source = DemoMailSource(now: _now);
+  final source = demo ?? DemoMailSource(now: _now);
   await tester.pumpWidget(
     PiumaApp(
       initialDark: dark,
@@ -50,7 +57,123 @@ Future<void> _pickThree(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// The next list asked for after [hold] is set answers when [answer] is
+/// called: a long folder read from a busy disk.
+class _Slow extends DemoMailSource {
+  _Slow() : super(now: _now);
+
+  bool hold = false;
+  final _gate = Completer<void>();
+
+  void answer() => _gate.complete();
+
+  @override
+  Future<List<MailRow>> page(
+    int offset,
+    int limit, {
+    MailFolder folder = MailFolder.inbox,
+    int? account,
+    String? mailbox,
+    InboxTab? tab,
+    bool unread = false,
+    GroupScope? group,
+  }) async {
+    final held = hold;
+    hold = false;
+    final rows = await super.page(
+      offset,
+      limit,
+      folder: folder,
+      account: account,
+      mailbox: mailbox,
+      tab: tab,
+      unread: unread,
+      group: group,
+    );
+    if (held) await _gate.future;
+    return rows;
+  }
+}
+
+/// The folder and the account the list shows.
+(MailFolder, int?) _list(WidgetTester tester) {
+  final list = tester.widget<MessageList>(find.byType(MessageList));
+  return (list.folder, list.account);
+}
+
+Future<void> _selectAll(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+  await tester.pump();
+}
+
 void main() {
+  // What Select all still had to read when the list became another one:
+  // picking it would let Delete reach mail that is not on screen.
+  for (final (what, steps) in [
+    ('another folder', ['Archive']),
+    ('another account', ['Work']),
+    ('another folder and back', ['Archive', 'Unified inbox']),
+  ]) {
+    testWidgets('Select all is dropped when $what is opened meanwhile', (
+      tester,
+    ) async {
+      final source = _Slow();
+      await _pump(tester, demo: source);
+      source.hold = true;
+      await _selectAll(tester);
+      expect(source.hold, isFalse, reason: 'the whole list is being read');
+      for (final step in steps) {
+        final before = _list(tester);
+        await tester.tap(
+          find.descendant(of: find.byType(Sidebar), matching: find.text(step)),
+        );
+        await tester.pumpAndSettle();
+        expect(_list(tester), isNot(before));
+      }
+      source.answer();
+      await tester.pumpAndSettle();
+      expect(find.byType(SelectionPanel), findsNothing);
+
+      // And it still picks what the list shows now.
+      final shown = find.byType(InboxRowTile).evaluate().length;
+      await _selectAll(tester);
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(SelectionPanel),
+        shown == 0 ? findsNothing : findsOneWidget,
+      );
+    });
+  }
+
+  testWidgets('Select all is dropped when it is taken back meanwhile', (
+    tester,
+  ) async {
+    final source = _Slow();
+    await _pump(tester, demo: source);
+    source.hold = true;
+    await _selectAll(tester);
+    // Every row picked by hand before the list is read, then let go.
+    final rows = find.byType(InboxRowTile);
+    final count = rows.evaluate().length;
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    for (var i = 0; i < count; i++) {
+      await tester.tap(rows.at(i));
+      await tester.pump();
+    }
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('$count of $count selected'), findsOneWidget);
+    await _selectAll(tester);
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionPanel), findsNothing);
+
+    source.answer();
+    await tester.pumpAndSettle();
+    expect(find.byType(SelectionPanel), findsNothing);
+  });
+
   testWidgets('Cmd+click picks, a plain click adds, Esc lets go', (
     tester,
   ) async {

@@ -1,6 +1,8 @@
 //! Bodies, their pictures and attachments, and the previews made of them.
 
-use rusqlite::{params, OptionalExtension};
+use std::collections::HashMap;
+
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::messages::row_to_summary;
 use super::vault_cards::file_card;
@@ -51,6 +53,9 @@ pub struct Attachment {
     /// How that part travels: "base64", "quoted-printable" or none.
     pub encoding: Option<String>,
 }
+
+/// What a message says: its text, and its HTML when it has any.
+pub type TextAndHtml = (String, Option<String>);
 
 impl Store {
     /// The cached text of a message.
@@ -326,17 +331,35 @@ impl Store {
         }
         file_card(&tx, account, mailbox, uid, body)?;
         // Where the server's outline listed a file, it keeps the address
-        // to fetch it alone.
-        let outlined: Vec<(String, String, String, Option<String>)> = {
+        // to fetch it alone; and the preview made of it stays its own,
+        // whatever number the file has now.
+        let before = {
             let mut stmt = tx.prepare(
-                "SELECT name, mime, section, encoding FROM attachment
-                 WHERE account = ?1 AND mailbox = ?2 AND uid = ?3 AND section IS NOT NULL",
+                "SELECT part, name, mime, size, section, encoding FROM attachment
+                 WHERE account = ?1 AND mailbox = ?2 AND uid = ?3 ORDER BY part",
             )?;
             let rows = stmt.query_map(params![account.0, mailbox, uid], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                row_to_attachment(r, 0)
             })?;
-            rows.collect::<std::result::Result<_, _>>()?
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let was = same_files(&before, &body.attachments);
+        let mut thumbs: HashMap<u32, (String, Vec<u8>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT part, name, data FROM attachment_thumb
+                 WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
+            )?;
+            let rows = stmt.query_map(params![account.0, mailbox, uid], |r| {
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if !thumbs.is_empty() {
+            tx.execute(
+                "DELETE FROM attachment_thumb WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
+                params![account.0, mailbox, uid],
+            )?;
+        }
         tx.execute(
             "DELETE FROM attachment WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
             params![account.0, mailbox, uid],
@@ -345,12 +368,9 @@ impl Store {
             "UPDATE message SET files_checked = 1 WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
             params![account.0, mailbox, uid],
         )?;
-        for a in &body.attachments {
-            let (section, encoding) = outlined
-                .iter()
-                .find(|(name, mime, _, _)| *name == a.name && *mime == a.mime)
-                .map(|(_, _, s, e)| (Some(s.as_str()), e.as_deref()))
-                .unwrap_or_default();
+        for (a, was) in body.attachments.iter().zip(was) {
+            let section = was.and_then(|b| b.section.as_deref());
+            let encoding = was.and_then(|b| b.encoding.as_deref());
             tx.execute(
                 "INSERT INTO attachment (account, mailbox, uid, part, name, mime, size, section, encoding)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -366,6 +386,11 @@ impl Store {
                     encoding
                 ],
             )?;
+            if let Some((name, data)) = was.and_then(|b| thumbs.remove(&b.part)) {
+                if name == a.name {
+                    put_thumb(&tx, account, mailbox, uid, (a.part, &name), &data)?;
+                }
+            }
         }
         tx.commit()?;
         Ok(())
@@ -599,20 +624,21 @@ impl Store {
         )?)
     }
 
-    /// The small preview kept for an attached picture.
+    /// The small preview kept for an attached file: `part` tells apart
+    /// files of one message with the same name.
     pub fn thumb(
         &self,
         account: AccountId,
         mailbox: &str,
         uid: u32,
-        name: &str,
+        (part, name): (u32, &str),
     ) -> Result<Option<Vec<u8>>> {
         Ok(self
             .conn
             .query_row(
                 "SELECT data FROM attachment_thumb
-                 WHERE account = ?1 AND mailbox = ?2 AND uid = ?3 AND name = ?4",
-                params![account.0, mailbox, uid, name],
+                 WHERE account = ?1 AND mailbox = ?2 AND uid = ?3 AND part = ?4 AND name = ?5",
+                params![account.0, mailbox, uid, part, name],
                 |r| r.get(0),
             )
             .optional()?)
@@ -623,16 +649,63 @@ impl Store {
         account: AccountId,
         mailbox: &str,
         uid: u32,
-        name: &str,
+        file: (u32, &str),
         data: &[u8],
     ) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO attachment_thumb (account, mailbox, uid, name, data)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![account.0, mailbox, uid, name, data],
-        )?;
-        Ok(())
+        put_thumb(&self.conn, account, mailbox, uid, file, data)
     }
+
+    /// The text and HTML of several messages' cached bodies, in the order
+    /// asked for; None for one that isn't here, as [`Self::full_body`].
+    pub fn body_texts(&self, messages: &[MessageSummary]) -> Result<Vec<Option<TextAndHtml>>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT text, html FROM message_body
+             WHERE account = ?1 AND mailbox = ?2 AND uid = ?3 AND format > 0",
+        )?;
+        messages
+            .iter()
+            .map(|m| {
+                Ok(stmt
+                    .query_row(params![m.account.0, m.mailbox, m.uid], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .optional()?)
+            })
+            .collect()
+    }
+}
+
+fn put_thumb(
+    conn: &Connection,
+    account: AccountId,
+    mailbox: &str,
+    uid: u32,
+    (part, name): (u32, &str),
+    data: &[u8],
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO attachment_thumb (account, mailbox, uid, part, name, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![account.0, mailbox, uid, part, name, data],
+    )?;
+    Ok(())
+}
+
+/// For each file of `now`, the same file as `before` listed it, when a
+/// message's files are listed again with other numbers: by name and type,
+/// and in order among those alike. When there are more or fewer of them
+/// than before, which is which can't be told, and none is given.
+fn same_files<'a>(before: &'a [Attachment], now: &[Attachment]) -> Vec<Option<&'a Attachment>> {
+    let alike = |a: &Attachment, b: &Attachment| a.name == b.name && a.mime == b.mime;
+    now.iter()
+        .enumerate()
+        .map(|(i, file)| {
+            let olds: Vec<_> = before.iter().filter(|b| alike(b, file)).collect();
+            let news = now.iter().filter(|n| alike(n, file)).count();
+            let place = now[..i].iter().filter(|n| alike(n, file)).count();
+            (olds.len() == news).then(|| olds[place])
+        })
+        .collect()
 }
 
 /// An attachment from `part, name, mime, size, section, encoding` at

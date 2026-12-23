@@ -1746,7 +1746,7 @@ async fn snoozed_mail_waits_on_the_server_and_comes_back_on_time() {
         .unwrap();
     assert_eq!(folder_count(&mut outside, "INBOX").await, 0);
     assert_eq!(folder_count(&mut outside, "Snoozed").await, 1);
-    let mine = store.lock().unwrap().snoozed(None).unwrap();
+    let mine = store.lock().unwrap().snoozed_page(None, 0, 10).unwrap();
     assert_eq!(mine[0].1, Some(later));
     conn.logout().await.unwrap();
 
@@ -1754,7 +1754,7 @@ async fn snoozed_mail_waits_on_the_server_and_comes_back_on_time() {
     let (other, other_account) = store_with_account();
     let mut conn = Connection::open(&cfg).await.unwrap();
     conn.sync_folders(&other, other_account).await.unwrap();
-    let snoozed = other.lock().unwrap().snoozed(None).unwrap();
+    let snoozed = other.lock().unwrap().snoozed_page(None, 0, 10).unwrap();
     assert_eq!(snoozed.len(), 1);
     assert_eq!(snoozed[0].0.subject, "New website quote");
     assert_eq!(snoozed[0].1, Some(later));
@@ -1774,7 +1774,7 @@ async fn snoozed_mail_waits_on_the_server_and_comes_back_on_time() {
         .await
         .unwrap();
     conn.sync_folders(&other, other_account).await.unwrap();
-    let snoozed = other.lock().unwrap().snoozed(None).unwrap();
+    let snoozed = other.lock().unwrap().snoozed_page(None, 0, 10).unwrap();
     assert_eq!((snoozed[0].0.uid, snoozed[0].1), (uid, Some(later + 60)));
 
     // Its time comes: the watcher brings it back, unread, without the
@@ -1806,7 +1806,12 @@ async fn snoozed_mail_waits_on_the_server_and_comes_back_on_time() {
             .ok();
     }
     task.abort();
-    assert!(other.lock().unwrap().snoozed(None).unwrap().is_empty());
+    assert!(other
+        .lock()
+        .unwrap()
+        .snoozed_page(None, 0, 10)
+        .unwrap()
+        .is_empty());
     assert_eq!(folder_count(&mut outside, "Snoozed").await, 0);
     assert_eq!(folder_count(&mut outside, "INBOX").await, 1);
     let fetched: Vec<_> = outside

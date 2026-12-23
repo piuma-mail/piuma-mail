@@ -758,14 +758,51 @@ Future<void> moveMessagesTo({
   target: target,
 );
 
-/// Snoozed mail of every account (or one), the soonest back first.
-Future<List<SnoozedRow>> snoozed({PlatformInt64? account}) =>
-    RustLib.instance.api.crateApiEngineSnoozed(account: account);
+/// Rows `offset..offset+limit` of Snoozed: snoozed mail of every account
+/// (or one), the soonest back first.
+Future<List<SnoozedRow>> snoozedPage({
+  PlatformInt64? account,
+  required int offset,
+  required int limit,
+}) => RustLib.instance.api.crateApiEngineSnoozedPage(
+  account: account,
+  offset: offset,
+  limit: limit,
+);
 
-/// Waiting: mail you sent to people in the last 30 days that nobody has
-/// answered yet, newest first, of every account (or one).
-Future<List<WaitingRow>> waiting({PlatformInt64? account}) =>
-    RustLib.instance.api.crateApiEngineWaiting(account: account);
+/// How many rows of [snoozed_page] come back before each of `edges` (Unix
+/// seconds, ascending) but not before the one ahead of it, then how many
+/// come back later or when nobody knows: all of them, without edges.
+Future<Uint32List> snoozedCounts({
+  PlatformInt64? account,
+  required Int64List edges,
+}) => RustLib.instance.api.crateApiEngineSnoozedCounts(
+  account: account,
+  edges: edges,
+);
+
+/// Rows `offset..offset+limit` of Waiting: mail you sent to people in the
+/// last 30 days that nobody has answered yet, newest first, of every
+/// account (or one).
+Future<List<WaitingRow>> waitingPage({
+  PlatformInt64? account,
+  required int offset,
+  required int limit,
+}) => RustLib.instance.api.crateApiEngineWaitingPage(
+  account: account,
+  offset: offset,
+  limit: limit,
+);
+
+/// How many rows [waiting_page] goes through, and how many of them were
+/// sent before `long_before` (Unix seconds).
+Future<WaitingCount> waitingCount({
+  PlatformInt64? account,
+  required PlatformInt64 longBefore,
+}) => RustLib.instance.api.crateApiEngineWaitingCount(
+  account: account,
+  longBefore: longBefore,
+);
 
 /// Mail of Waiting whose reminder has come: back at the top of the inbox,
 /// the latest back first, of every account (or one).
@@ -3676,6 +3713,27 @@ class VaultReminder {
           amount == other.amount &&
           currency == other.currency &&
           key == other.key;
+}
+
+/// How many rows Waiting has.
+class WaitingCount {
+  final int all;
+
+  /// Of those, sent before the time asked about.
+  final int long;
+
+  const WaitingCount({required this.all, required this.long});
+
+  @override
+  int get hashCode => all.hashCode ^ long.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WaitingCount &&
+          runtimeType == other.runtimeType &&
+          all == other.all &&
+          long == other.long;
 }
 
 /// Sent mail nobody has answered yet, and who it waits on.

@@ -377,6 +377,7 @@ class MessageListState extends State<MessageList>
         oldWidget.tab != widget.tab ||
         oldWidget.unread != widget.unread ||
         oldWidget.group != widget.group) {
+      _listNumber++;
       _anchor = null;
       // Another list: its rows come in on their own, never under the
       // old ones (Inbox rows under "Archive").
@@ -426,98 +427,26 @@ class MessageListState extends State<MessageList>
     final plan = SectionPlan(widget.now(), l, locale);
     final folder = widget.folder;
     final account = widget.account;
-    if (folder == MailFolder.label) {
-      // Newest first, in one list with no headers; counted, then read a
-      // page at a time like the other lists: a label the server keeps can
-      // hold tens of thousands of emails.
-      final (count, first) = await (
-        widget.source.labelledCount(widget.mailbox ?? ''),
-        widget.source.page(
-          0,
-          _pageSize,
-          folder: folder,
-          account: account,
-          mailbox: widget.mailbox,
-        ),
-      ).wait;
+    if (folder == MailFolder.label ||
+        folder == MailFolder.starred ||
+        folder == MailFolder.waiting ||
+        folder == MailFolder.snoozed) {
+      // Counted, then read a page at a time like the other lists: a label
+      // the server keeps can hold tens of thousands of emails.
+      final (sections, first) = await (_gathered(l), _pageAt(0)).wait;
       if (!mounted || gen != _generation) return;
+      final more = await _pagesAgain(gen);
+      if (more == null) return;
       setState(() {
         _loaded = true;
         _outbox = const [];
         _reminded = const [];
-        _sections = [if (count > 0) InboxSection('', count)];
+        _sections = sections;
         _pages
           ..clear()
-          ..[0] = first;
-        _loading.clear();
-        _failedPages.clear();
-        _folding = const {};
-      });
-      widget.onTotal?.call(total);
-      return;
-    }
-    if (folder == MailFolder.waiting || folder == MailFolder.starred) {
-      // Newest first, in one list with no headers: what was sent in the
-      // last 30 days, or what was starred.
-      final all = await widget.source.page(
-        0,
-        1 << 30,
-        folder: folder,
-        account: account,
-        mailbox: widget.mailbox,
-      );
-      if (!mounted || gen != _generation) return;
-      setState(() {
-        _loaded = true;
-        _outbox = const [];
-        _reminded = const [];
-        _sections = [if (all.isNotEmpty) InboxSection('', all.length)];
-        _pages.clear();
-        for (var i = 0; i * _pageSize < all.length; i++) {
-          _pages[i] = all.skip(i * _pageSize).take(_pageSize).toList();
-        }
-        _loading.clear();
-        _failedPages.clear();
-        _folding = const {};
-      });
-      widget.onTotal?.call(total);
-      return;
-    }
-    if (folder == MailFolder.snoozed) {
-      // Soonest back first, by when they come back.
-      final all = await widget.source.page(
-        0,
-        1 << 30,
-        folder: folder,
-        account: account,
-      );
-      if (!mounted || gen != _generation) return;
-      final now = widget.now();
-      final today = DateTime(now.year, now.month, now.day);
-      final counts = [0, 0, 0];
-      for (final r in all) {
-        final at = r.snoozedUntil;
-        final days = at == null
-            ? 2
-            : DateTime(at.year, at.month, at.day).difference(today).inDays;
-        counts[days.clamp(0, 2)]++;
-      }
-      setState(() {
-        _loaded = true;
-        _outbox = const [];
-        _reminded = const [];
-        _sections = [
-          for (final (i, label) in [
-            l.sectionToday,
-            l.sectionTomorrow,
-            l.sectionLater,
-          ].indexed)
-            if (counts[i] > 0) InboxSection(label, counts[i]),
-        ];
-        _pages.clear();
-        for (var i = 0; i * _pageSize < all.length; i++) {
-          _pages[i] = all.skip(i * _pageSize).take(_pageSize).toList();
-        }
+          ..[0] = first
+          ..addAll(more);
+        _shown = _identity;
         _loading.clear();
         _failedPages.clear();
         _folding = const {};
@@ -536,47 +465,10 @@ class MessageListState extends State<MessageList>
     );
     if (!mounted || gen != _generation) return;
     // Fetch the first page before swapping, so the list never flashes.
-    final first = await widget.source.page(
-      0,
-      _pageSize,
-      folder: folder,
-      account: account,
-      mailbox: widget.mailbox,
-      tab: widget.tab,
-      unread: widget.unread,
-      group: widget.group,
-    );
+    final first = await _pageAt(0);
     if (!mounted || gen != _generation) return;
-    // And the pages scrolled to, so the rows on screen don't blink to
-    // placeholders and back. Only when the list stays the same one.
-    final same =
-        _loaded &&
-        _shown ==
-            (
-              folder,
-              account,
-              widget.mailbox,
-              widget.tab,
-              widget.unread,
-              widget.group,
-            );
-    final more = <int, List<MailRow>>{};
-    if (same) {
-      for (final page in [..._pages.keys.where((p) => p > 0)]..sort()) {
-        if (more.length == 3) break;
-        more[page] = await widget.source.page(
-          page * _pageSize,
-          _pageSize,
-          folder: folder,
-          account: account,
-          mailbox: widget.mailbox,
-          tab: widget.tab,
-          unread: widget.unread,
-          group: widget.group,
-        );
-        if (!mounted || gen != _generation) return;
-      }
-    }
+    final more = await _pagesAgain(gen);
+    if (more == null) return;
     // Under Unread only unread mail: no outbox, reminders or snoozed.
     final everyone =
         widget.mailbox == null && widget.group == null && !widget.unread;
@@ -619,14 +511,7 @@ class MessageListState extends State<MessageList>
         ..clear()
         ..[0] = first
         ..addAll(more);
-      _shown = (
-        folder,
-        account,
-        widget.mailbox,
-        widget.tab,
-        widget.unread,
-        widget.group,
-      );
+      _shown = _identity;
       _loading.clear();
       _failedPages.clear();
       _folding = const {};
@@ -639,6 +524,70 @@ class MessageListState extends State<MessageList>
       reminded: reminded,
     );
     widget.onTotal?.call(total);
+  }
+
+  /// The sections of the lists that gather mail from every folder. Newest
+  /// first and in one list with no headers: a label, what was starred, what
+  /// was sent in the last 30 days and waits. Snoozed has the soonest back
+  /// first, by when they come back.
+  Future<List<InboxSection>> _gathered(AppLocalizations l) async {
+    final source = widget.source;
+    final account = widget.account;
+    final now = widget.now();
+    final sections = switch (widget.folder) {
+      MailFolder.snoozed => [
+        for (final (i, count) in (await source.snoozedCounts([
+          DateTime(now.year, now.month, now.day + 1),
+          DateTime(now.year, now.month, now.day + 2),
+        ], account: account)).indexed)
+          InboxSection(
+            [l.sectionToday, l.sectionTomorrow, l.sectionLater][i],
+            count,
+          ),
+      ],
+      MailFolder.waiting => [
+        InboxSection(
+          '',
+          (await source.waitingCount(now, account: account)).all,
+        ),
+      ],
+      MailFolder.starred => [
+        InboxSection('', await source.starredCount(account: account)),
+      ],
+      _ => [InboxSection('', await source.labelledCount(widget.mailbox ?? ''))],
+    };
+    return [
+      for (final s in sections)
+        if (s.count > 0) s,
+    ];
+  }
+
+  Future<List<MailRow>> _rowsOf(int offset, int limit) => widget.source.page(
+    offset,
+    limit,
+    folder: widget.folder,
+    account: widget.account,
+    mailbox: widget.mailbox,
+    tab: widget.tab,
+    unread: widget.unread,
+    group: widget.group,
+  );
+
+  Future<List<MailRow>> _pageAt(int page) =>
+      _rowsOf(page * _pageSize, _pageSize);
+
+  /// The pages scrolled to, read again, so the rows on screen don't blink
+  /// to placeholders and back. Only when the list stays the same one; null
+  /// once another read overtook [gen].
+  Future<Map<int, List<MailRow>>?> _pagesAgain(int gen) async {
+    final more = <int, List<MailRow>>{};
+    if (!_loaded || _shown != _identity) return more;
+    for (final page in [..._pages.keys.where((p) => p > 0)]..sort()) {
+      if (more.length == 3) break;
+      more[page] = await _pageAt(page);
+      if (!mounted || gen != _generation) return null;
+    }
+    return more;
   }
 
   /// The aliases rows were written to, asked once per row.
@@ -680,17 +629,17 @@ class MessageListState extends State<MessageList>
   /// How many rows the list has.
   int get total => _sections.fold(0, (sum, s) => sum + s.count);
 
-  /// Every row of the list, for Cmd/Ctrl+A.
-  Future<List<MailRow>> allRows() => widget.source.page(
-    0,
-    total,
-    folder: widget.folder,
-    account: widget.account,
-    mailbox: widget.mailbox,
-    tab: widget.tab,
-    unread: widget.unread,
-    group: widget.group,
-  );
+  /// Every row of the list, for Cmd/Ctrl+A; null when it shows another
+  /// folder or account by the time they are read.
+  Future<List<MailRow>?> allRows() async {
+    final list = _listNumber;
+    final rows = await _rowsOf(0, total);
+    return mounted && list == _listNumber ? rows : null;
+  }
+
+  /// Counts the lists this one has been: the same folder left and opened
+  /// again is another.
+  int _listNumber = 0;
 
   void _tap(int index, MailRow row) {
     final keys = HardwareKeyboard.instance;
@@ -751,33 +700,22 @@ class MessageListState extends State<MessageList>
     if (_failedPages.contains(page)) return null;
     if (_loading.add(page)) {
       final gen = _generation;
-      widget.source
-          .page(
-            page * _pageSize,
-            _pageSize,
-            folder: widget.folder,
-            account: widget.account,
-            mailbox: widget.mailbox,
-            tab: widget.tab,
-            unread: widget.unread,
-            group: widget.group,
-          )
-          .then(
-            (rows) {
-              if (!mounted || gen != _generation) return;
-              setState(() {
-                _pages[page] = rows;
-                _loading.remove(page);
-              });
-            },
-            onError: (Object _) {
-              if (!mounted || gen != _generation) return;
-              setState(() {
-                _loading.remove(page);
-                _failedPages.add(page);
-              });
-            },
-          );
+      _pageAt(page).then(
+        (rows) {
+          if (!mounted || gen != _generation) return;
+          setState(() {
+            _pages[page] = rows;
+            _loading.remove(page);
+          });
+        },
+        onError: (Object _) {
+          if (!mounted || gen != _generation) return;
+          setState(() {
+            _loading.remove(page);
+            _failedPages.add(page);
+          });
+        },
+      );
     }
     return null;
   }

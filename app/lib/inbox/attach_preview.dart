@@ -169,7 +169,7 @@ class _AttachPreviewState extends State<AttachPreview> {
   /// The next or previous picture of the strip.
   void _step(int by) {
     final photos = _photos;
-    final i = photos.indexWhere((p) => p.file.name == _file.file.name);
+    final i = photos.indexWhere((p) => _id(p) == _id(_file));
     final to = i + by;
     if (to < 0 || to >= photos.length) return;
     setState(() => _file = photos[to]);
@@ -185,11 +185,15 @@ class _AttachPreviewState extends State<AttachPreview> {
         .catchError((Object _) => null);
   }
 
-  Future<Uint8List?> _picture(AttachedFile f) => _pictures[f.file.name] ??=
-      widget.source.attachmentData(f).catchError((Object _) => null);
+  /// Files of one email can have the same name.
+  static String _id(AttachedFile f) => '${f.file.part}/${f.file.name}';
 
-  Future<Uint8List?> _thumb(AttachedFile f) => _thumbs[f.file.name] ??= widget
+  Future<Uint8List?> _picture(AttachedFile f) => _pictures[_id(f)] ??= widget
       .source
+      .attachmentData(f)
+      .catchError((Object _) => null);
+
+  Future<Uint8List?> _thumb(AttachedFile f) => _thumbs[_id(f)] ??= widget.source
       .attachmentThumb(f)
       .catchError((Object _) => null);
 
@@ -456,7 +460,7 @@ class _AttachPreviewState extends State<AttachPreview> {
     final l = AppLocalizations.of(context);
     final photos = _photos;
     final index = photos
-        .indexWhere((p) => p.file.name == _file.file.name)
+        .indexWhere((p) => _id(p) == _id(_file))
         .clamp(0, photos.length - 1);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -774,7 +778,7 @@ class _AttachPreviewState extends State<AttachPreview> {
       );
     } else {
       final index = photos
-          .indexWhere((p) => p.file.name == _file.file.name)
+          .indexWhere((p) => _id(p) == _id(_file))
           .clamp(0, photos.length - 1);
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -12,7 +12,7 @@ use crate::automation::{machine_address, no_reply_address};
 use migrate::{back_up, update_cut_short, BACKUP_UPDATED_TO};
 use schema::MIGRATIONS;
 use senders::DomainTally;
-use snoozes::forwarded;
+use snoozes::{closer, forwarded, not_a_question};
 
 mod accounts;
 mod address_books;
@@ -30,6 +30,7 @@ mod messages;
 mod migrate;
 mod newsletters;
 mod outgoing;
+mod paged_lists;
 mod receipts;
 mod schema;
 mod searches;
@@ -168,7 +169,8 @@ pub struct Opened {
 }
 
 /// The functions the SQL here calls: [`machine_address`],
-/// [`no_reply_address`] and [`forwarded`].
+/// [`no_reply_address`], [`crate::automation::content`], [`forwarded`],
+/// [`closer`] and [`not_a_question`].
 fn functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
@@ -187,6 +189,12 @@ fn functions(conn: &Connection) -> rusqlite::Result<()> {
     })?;
     conn.create_scalar_function("forwarded", 1, flags, |ctx| {
         Ok(forwarded(&ctx.get::<String>(0).unwrap_or_default()))
+    })?;
+    conn.create_scalar_function("closer", 1, flags, |ctx| {
+        Ok(closer(&ctx.get::<String>(0).unwrap_or_default()))
+    })?;
+    conn.create_scalar_function("not_a_question", 1, flags, |ctx| {
+        Ok(not_a_question(&ctx.get::<String>(0).unwrap_or_default()))
     })
 }
 

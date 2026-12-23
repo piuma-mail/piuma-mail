@@ -19,8 +19,8 @@ use piuma_core::store::{ListSettings as CoreListSettings, Quota, SwipeAction as 
 use piuma_core::{AccountId, ListOrder as CoreOrder};
 
 use crate::api::engine::{
-    engine, in_conversation, inbox_row, reader, signed_in, store, with_files, EngineError,
-    ErrorKind, InboxRow, MessageRef,
+    bulk_reader, engine, in_conversation, inbox_row, reader, signed_in, store, with_files,
+    EngineError, ErrorKind, InboxRow, MessageRef,
 };
 
 /// Stars emails, or takes their stars off: here at once, then on their
@@ -34,12 +34,16 @@ pub async fn set_messages_flagged(
     Ok(())
 }
 
-/// Starred emails of every account (or one), newest first, wherever they
-/// are but Trash, spam and Drafts.
-pub fn starred(account: Option<i64>) -> Result<Vec<InboxRow>, EngineError> {
-    let store = store()?;
+/// Rows `offset..offset+limit` of Starred: starred emails of every account
+/// (or one), newest first, wherever they are but Trash, spam and Drafts.
+pub fn starred_page(
+    account: Option<i64>,
+    offset: u32,
+    limit: u32,
+) -> Result<Vec<InboxRow>, EngineError> {
+    let store = bulk_reader()?;
     let rows = store
-        .starred(account.map(AccountId))?
+        .starred_page(account.map(AccountId), offset, limit)?
         .into_iter()
         .map(|m| {
             let row = inbox_row(&store, m);
@@ -47,6 +51,11 @@ pub fn starred(account: Option<i64>) -> Result<Vec<InboxRow>, EngineError> {
         })
         .collect::<Result<Vec<_>, EngineError>>()?;
     crate::api::engine::combine_rows(&store, rows)
+}
+
+/// How many rows [`starred_page`] goes through.
+pub fn starred_count(account: Option<i64>) -> Result<u32, EngineError> {
+    Ok(bulk_reader()?.starred_count(account.map(AccountId))?)
 }
 
 /// The account's Trash, by its server name, once a sync found it.

@@ -61,6 +61,63 @@ class _Busy extends DemoMailSource {
   }
 }
 
+/// Every search waits for [answer], or for [fail].
+class _Gated extends DemoMailSource {
+  _Gated() : super(now: _now);
+
+  final asked = <String>[];
+  final _gates = <String, Completer<void>>{};
+
+  /// Mail changed: what is searched is searched again.
+  final ticks = StreamController<void>.broadcast();
+
+  @override
+  Stream<void> get changes => ticks.stream;
+
+  void answer(String query) => _gates.remove(query)!.complete();
+  void fail(String query) =>
+      _gates.remove(query)!.completeError(StateError('the index is gone'));
+
+  @override
+  Future<SearchResults> search(String query, {int limit = 50}) async {
+    asked.add(query);
+    await (_gates[query] = Completer<void>()).future;
+    return super.search(query, limit: limit);
+  }
+}
+
+/// The search panel open over a [_Gated] mailbox.
+Future<_Gated> _openGated(
+  WidgetTester tester, {
+  ValueChanged<MailRow>? onOpenWindow,
+}) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final source = _Gated();
+  await tester.pumpWidget(
+    PiumaApp(
+      home: (_, _) => InboxScreen(
+        source: source,
+        onAddAccount: () {},
+        now: () => _now,
+        onOpenWindow: onOpenWindow,
+      ),
+    ),
+  );
+  await tester.pump(const Duration(seconds: 2));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Search…'));
+  await tester.pumpAndSettle();
+  return source;
+}
+
+/// Types [query] and lets the pause before a search pass.
+Future<void> _type(WidgetTester tester, String query) async {
+  await tester.enterText(_inPanel(find.byType(TextField)), query);
+  await tester.pump(const Duration(milliseconds: 200));
+}
+
 Finder _inPanel(Finder f) =>
     find.descendant(of: find.byType(SearchPanel), matching: f);
 
@@ -153,6 +210,149 @@ void main() {
     expect(_inPanel(find.text('4 results')), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('the answer to an older search is not shown as the new one', (
+    tester,
+  ) async {
+    final source = await _openGated(tester);
+    await _type(tester, 'osteria');
+    await _type(tester, 'quote');
+    expect(source.asked, ['osteria'], reason: 'one search at a time');
+    source.answer('osteria');
+    await tester.pumpAndSettle();
+    expect(_inPanel(find.text('Dinner on Friday?')), findsNothing);
+    expect(source.asked, ['osteria', 'quote']);
+    source.answer('quote');
+    await tester.pumpAndSettle();
+    expect(_inPanel(find.text('4 results')), findsOneWidget);
+  });
+
+  testWidgets('Enter waits for the search typed last', (tester) async {
+    final source = await _openGated(tester);
+    await _type(tester, 'quote');
+    source.answer('quote');
+    await tester.pumpAndSettle();
+    // Other words over the rows of the first ones, still on screen.
+    await _type(tester, 'osteria');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPanel), findsOneWidget);
+    source.answer('osteria');
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPanel), findsNothing);
+    expect(find.textContaining('four of us with Luca'), findsOneWidget);
+  });
+
+  testWidgets('Enter, then more typing: nothing opens by itself', (
+    tester,
+  ) async {
+    final source = await _openGated(tester);
+    await _type(tester, 'quote');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await _type(tester, 'osteria');
+    source.answer('quote');
+    await tester.pumpAndSettle();
+    source.answer('osteria');
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPanel), findsOneWidget);
+    expect(_inPanel(find.text('1 result')), findsOneWidget);
+  });
+
+  testWidgets('a search that fails says so and can be tried again', (
+    tester,
+  ) async {
+    final source = await _openGated(tester);
+    await _type(tester, 'quote');
+    source.answer('quote');
+    await tester.pumpAndSettle();
+    expect(_inPanel(find.text('4 results')), findsOneWidget);
+    await _type(tester, 'osteria');
+    source.fail('osteria');
+    await tester.pumpAndSettle();
+    expect(_inPanel(find.text('Couldn’t search your emails.')), findsOneWidget);
+    expect(_inPanel(find.text('Re: Print quote')), findsNothing);
+    expect(_inPanel(find.text('No results')), findsNothing);
+    expect(find.textContaining('searched in'), findsNothing);
+
+    await tester.tap(_inPanel(find.text('Try again')));
+    await tester.pump();
+    source.answer('osteria');
+    await tester.pumpAndSettle();
+    expect(_inPanel(find.text('Couldn’t search your emails.')), findsNothing);
+    expect(_inPanel(find.text('1 result')), findsOneWidget);
+  });
+
+  testWidgets('a search that fails leaves nothing from the server to open', (
+    tester,
+  ) async {
+    final windows = <MailRow>[];
+    final source = await _openGated(tester, onOpenWindow: windows.add);
+    Future<void> press(List<LogicalKeyboardKey> held) async {
+      for (final key in held) {
+        await tester.sendKeyDownEvent(key);
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      for (final key in held.reversed) {
+        await tester.sendKeyUpEvent(key);
+      }
+      await tester.pumpAndSettle();
+    }
+
+    const server = [
+      LogicalKeyboardKey.controlLeft,
+      LogicalKeyboardKey.shiftLeft,
+    ];
+    void nothingToOpen() {
+      expect(
+        _inPanel(find.text('Couldn’t search your emails.')),
+        findsOneWidget,
+      );
+      expect(_inPanel(find.text('No message to show')), findsOneWidget);
+    }
+
+    await _type(tester, 'spring catalog');
+    source.answer('spring catalog');
+    await tester.pumpAndSettle();
+    await press(server);
+    expect(_inPanel(find.text('On the server')), findsOneWidget);
+    expect(_inPanel(find.text('No message to show')), findsNothing);
+
+    // The same words searched again, as mail comes in, and refused.
+    source.ticks.add(null);
+    await tester.pump();
+    source.fail('spring catalog');
+    await tester.pumpAndSettle();
+    nothingToOpen();
+    await press([LogicalKeyboardKey.controlLeft]);
+    expect(windows, isEmpty);
+
+    // Nor what the servers find while the search here still fails.
+    await press(server);
+    nothingToOpen();
+    await press([LogicalKeyboardKey.controlLeft]);
+    expect(windows, isEmpty);
+
+    // Enter tries again, and opens nothing when that fails too.
+    await press([]);
+    source.fail('spring catalog');
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPanel), findsOneWidget);
+    nothingToOpen();
+  });
+
+  testWidgets('the failure of an older search is not the new one\'s', (
+    tester,
+  ) async {
+    final source = await _openGated(tester);
+    await _type(tester, 'osteria');
+    await _type(tester, 'quote');
+    source.fail('osteria');
+    await tester.pumpAndSettle();
+    expect(_inPanel(find.text('Couldn’t search your emails.')), findsNothing);
+    source.answer('quote');
+    await tester.pumpAndSettle();
+    expect(_inPanel(find.text('4 results')), findsOneWidget);
   });
 
   testWidgets('Enter opens the message in the reader', (tester) async {
