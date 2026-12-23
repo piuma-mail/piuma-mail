@@ -7,7 +7,8 @@
 
 use rusqlite::{params, OptionalExtension};
 
-use super::{row_to_summary, AccountFolder, Result, Store};
+use super::messages::row_to_summary;
+use super::{AccountFolder, Result, Store};
 use crate::imap::FolderRole;
 use crate::model::{AccountId, Flags, ListOrder, MessageSummary};
 use crate::pending::{Change, FolderChange};

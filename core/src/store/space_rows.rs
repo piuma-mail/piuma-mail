@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
 
-use super::{from_json, refile_inbox, to_json, Result, Store, StoreError};
+use super::senders::refile_inbox;
+use super::{from_json, to_json, Result, Store, StoreError};
 use crate::space_merge::{self, Key, Local, Row, Tables, SECRETS, SYNCED};
 use crate::AccountId;
 
