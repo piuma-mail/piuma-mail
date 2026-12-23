@@ -11152,6 +11152,30 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{1 signature waits for its account: apply again once it is added.} other{{count} signatures wait for their accounts: apply again once they are added.}}'**
   String transferSignaturesWaiting(int count);
 
+  /// No description provided for @transferGroupsAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 group added} other{{count} groups added}}'**
+  String transferGroupsAdded(int count);
+
+  /// No description provided for @transferTemplatesAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 template added} other{{count} templates added}}'**
+  String transferTemplatesAdded(int count);
+
+  /// No description provided for @transferLabelsAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 label added} other{{count} labels added}}'**
+  String transferLabelsAdded(int count);
+
+  /// No description provided for @transferGroupsWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 group waits for its accounts: apply again once they are added.} other{{count} groups wait for their accounts: apply again once they are added.}}'**
+  String transferGroupsWaiting(int count);
+
   /// No description provided for @transferSettingsNotFile.
   ///
   /// In en, this message translates to:

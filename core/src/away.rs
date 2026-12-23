@@ -127,6 +127,26 @@ fn zone_name(zone: i32) -> String {
     format!("{sign}{:02}{:02}", z / 60, z % 60)
 }
 
+/// Parses a Sieve `:zone` offset string like `"+0100"` or `"-0530"` into
+/// minutes east of UTC.
+fn parse_zone_name(s: &str) -> Option<i32> {
+    let s = s.trim();
+    if s.len() != 5 {
+        return None;
+    }
+    let sign = match s.as_bytes()[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let h: i32 = s.get(1..3)?.parse().ok()?;
+    let m: i32 = s.get(3..5)?.parse().ok()?;
+    if !(0..=23).contains(&h) || !(0..=59).contains(&m) {
+        return None;
+    }
+    Some(sign * (h * 60 + m))
+}
+
 /// The UTC time a local day starts, as JMAP writes it.
 fn utc_start(day: i64, zone: i32) -> String {
     let at = day * 86_400 - i64::from(zone) * 60;
@@ -247,6 +267,15 @@ fn sieve_string(s: &str) -> String {
     out
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ScriptMark {
+    #[serde(flatten)]
+    message: AwayMessage,
+    /// Original UTC offset (minutes east of UTC) of the device that wrote the
+    /// script, so devices in other timezones never auto-remove it early.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zone: Option<i32>,
+}
 fn sieve_list(items: &[String]) -> String {
     let quoted: Vec<String> = items.iter().map(|s| sieve_string(s)).collect();
     format!("[{}]", quoted.join(", "))
@@ -284,17 +313,17 @@ pub fn script(m: &AwayMessage, addresses: &[String], zone: i32, dates: bool) -> 
             sieve_list(&NO_REPLY.map(str::to_owned))
         ),
     ];
-    let zone = sieve_string(&zone_name(zone));
+    let zone_str = sieve_string(&zone_name(zone));
     if dated {
         if let Some(start) = m.start {
             tests.push(format!(
-                "currentdate :zone {zone} :value \"ge\" \"date\" \"{}\"",
+                "currentdate :zone {zone_str} :value \"ge\" \"date\" \"{}\"",
                 iso(start)
             ));
         }
         if let Some(end) = m.end {
             tests.push(format!(
-                "currentdate :zone {zone} :value \"le\" \"date\" \"{}\"",
+                "currentdate :zone {zone_str} :value \"le\" \"date\" \"{}\"",
                 iso(end)
             ));
         }
@@ -317,7 +346,11 @@ pub fn script(m: &AwayMessage, addresses: &[String], zone: i32, dates: bool) -> 
         vacation.push_str(&format!(" :addresses {}", sieve_list(&addresses)));
     }
     vacation.push_str(&format!(" {};", sieve_string(&m.body)));
-    let mark = serde_json::to_string(m).unwrap_or_default();
+    let mark = serde_json::to_string(&ScriptMark {
+        message: m.clone(),
+        zone: Some(zone),
+    })
+    .unwrap_or_default();
     [
         "# Away message, made by Piuma Mail. Turning it off in the app deletes it.".to_owned(),
         format!("{MARK}{mark}"),
@@ -330,12 +363,27 @@ pub fn script(m: &AwayMessage, addresses: &[String], zone: i32, dates: bool) -> 
     .join("\r\n")
 }
 
-/// What a script made by [`script`] says, or None for any other script.
-pub fn read_script(script: &str) -> Option<AwayMessage> {
-    script
+/// Reads a script made by [`script`] along with the original timezone offset
+/// (from the `# piuma` metadata or, for older scripts, from `currentdate :zone`).
+pub fn read_script_with_zone(script: &str) -> Option<(AwayMessage, Option<i32>)> {
+    let mark: ScriptMark = script
         .lines()
         .find_map(|l| l.strip_prefix(MARK))
-        .and_then(|json| serde_json::from_str(json.trim()).ok())
+        .and_then(|json| serde_json::from_str(json.trim()).ok())?;
+    let zone = mark.zone.or_else(|| {
+        script.lines().find_map(|l| {
+            let idx = l.find(":zone \"")?;
+            let rest = &l[idx + 7..];
+            let end = rest.find('"')?;
+            parse_zone_name(&rest[..end])
+        })
+    });
+    Some((mark.message, zone))
+}
+
+/// What a script made by [`script`] says, or None for any other script.
+pub fn read_script(script: &str) -> Option<AwayMessage> {
+    read_script_with_zone(script).map(|(m, _)| m)
 }
 
 /// Where an account's away message lives.
@@ -393,6 +441,9 @@ pub struct Status {
     pub placed: bool,
     /// Another script of the person's is active: ours can't be.
     pub other_filters: bool,
+    /// The timezone offset (minutes east of UTC) that the server's active
+    /// message uses, when known (parsed from a Sieve script or JMAP's view).
+    pub zone: Option<i32>,
 }
 
 /// Whether two away messages have the same dates and text (ignoring the
@@ -404,10 +455,35 @@ pub fn same_message(local: &AwayMessage, live: &AwayMessage) -> bool {
         && local.body == live.body
 }
 
+/// Whether a live Sieve away script may be auto-removed at `now_secs`.
+/// When `expected.on` is true (auto-ending after `end`), requires knowing the
+/// script's original timezone (`live_zone`) and verifying that `live.end` has
+/// actually passed in that timezone so a device in another timezone never
+/// deletes an active away message early.
+pub fn sieve_should_remove(
+    expected: &AwayMessage,
+    live: &AwayMessage,
+    live_zone: Option<i32>,
+    now_secs: i64,
+) -> bool {
+    if !same_message(expected, live) {
+        return false;
+    }
+    if expected.on && live.end.is_some() {
+        let Some(script_zone) = live_zone else {
+            return false;
+        };
+        if live.end.is_some_and(|e| e >= today(now_secs, script_zone)) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Merges what the server currently reports into the device's kept copy.
 pub fn merge_status(stored: Option<&Stored>, status: &Status, zone: i32) -> Stored {
     let mut s = stored.cloned().unwrap_or_else(|| Stored {
-        zone,
+        zone: status.zone.unwrap_or(zone),
         ..Stored::default()
     });
     let waiting = s.device_dates && s.message.on && !s.placed;
@@ -418,6 +494,9 @@ pub fn merge_status(stored: Option<&Stored>, status: &Status, zone: i32) -> Stor
                 on: true,
                 ..m.clone()
             };
+            if let Some(z) = status.zone {
+                s.zone = z;
+            }
             s.placed = true;
         }
         // Off there: the words set here stay for next time.
@@ -426,6 +505,9 @@ pub fn merge_status(stored: Option<&Stored>, status: &Status, zone: i32) -> Stor
                 on: false,
                 ..m.clone()
             };
+            if let Some(z) = status.zone {
+                s.zone = z;
+            }
             s.placed = false;
         }
         _ if waiting => {}
@@ -464,9 +546,17 @@ pub async fn status(server: &AwayServer, zone: i32) -> Result<Option<Status>> {
             let dates = c.capabilities().dates();
             let scripts = c.list().await?;
             let ours = scripts.iter().find(|s| s.name == SCRIPT);
-            let message = match ours {
-                Some(_) => c.get(SCRIPT).await?.as_deref().and_then(read_script),
-                None => None,
+            let (message, script_zone) = match ours {
+                Some(_) => match c
+                    .get(SCRIPT)
+                    .await?
+                    .as_deref()
+                    .and_then(read_script_with_zone)
+                {
+                    Some((m, z)) => (Some(m), z),
+                    None => (None, None),
+                },
+                None => (None, None),
             };
             c.logout().await;
             Ok(Some(Status {
@@ -474,6 +564,7 @@ pub async fn status(server: &AwayServer, zone: i32) -> Result<Option<Status>> {
                 message,
                 placed: ours.is_some_and(|s| s.active),
                 other_filters: scripts.iter().any(|s| s.active && s.name != SCRIPT),
+                zone: script_zone,
             }))
         }
         AwayServer::Jmap(cfg) => {
@@ -488,6 +579,7 @@ pub async fn status(server: &AwayServer, zone: i32) -> Result<Option<Status>> {
                 placed: message.on,
                 message: Some(message),
                 other_filters: false,
+                zone: Some(zone),
             }))
         }
     }
@@ -599,25 +691,44 @@ pub async fn remove_if_matches(
                 let ours = scripts.iter().find(|s| s.name == SCRIPT).cloned();
                 let Some(script_entry) = ours.as_ref().filter(|s| s.active) else {
                     // Already inactive or absent: clean up any leftover inactive script
-                    // only if it matches ours.
+                    // only if it matches ours and is actually past its end in its zone.
                     if let Some(inactive) = ours.as_ref() {
-                        let live = c.get(SCRIPT).await?.as_deref().and_then(read_script);
-                        if live.as_ref().is_some_and(|m| same_message(expected, m)) {
+                        let live = c
+                            .get(SCRIPT)
+                            .await?
+                            .as_deref()
+                            .and_then(read_script_with_zone);
+                        if live
+                            .as_ref()
+                            .is_some_and(|(m, z)| sieve_should_remove(expected, m, *z, now_secs))
+                        {
                             remove_ours(&mut c, Some(inactive)).await?;
                         }
                     }
                     return Ok(EndOutcome::Removed);
                 };
-                let live = c.get(SCRIPT).await?.as_deref().and_then(read_script);
-                if live.as_ref().is_some_and(|m| same_message(expected, m)) {
+                let live = c
+                    .get(SCRIPT)
+                    .await?
+                    .as_deref()
+                    .and_then(read_script_with_zone);
+                if live
+                    .as_ref()
+                    .is_some_and(|(m, z)| sieve_should_remove(expected, m, *z, now_secs))
+                {
                     remove_ours(&mut c, Some(script_entry)).await?;
                     Ok(EndOutcome::Removed)
                 } else {
+                    let (message, script_zone) = match live {
+                        Some((m, z)) => (Some(m), z),
+                        None => (None, None),
+                    };
                     Ok(EndOutcome::Changed(Status {
                         dates,
-                        message: live,
+                        message,
                         placed: true,
                         other_filters: scripts.iter().any(|s| s.active && s.name != SCRIPT),
+                        zone: script_zone,
                     }))
                 }
             }
@@ -652,6 +763,7 @@ pub async fn remove_if_matches(
                         placed: true,
                         message: Some(live),
                         other_filters: false,
+                        zone: Some(zone),
                     }),
                     true,
                 ))
@@ -864,11 +976,14 @@ mod tests {
             message: Some(remote.clone()),
             placed: true,
             other_filters: false,
+            zone: Some(60),
         };
-        let merged = merge_status(None, &status, 60);
+        // Device B in UTC+9 adopts Device A's (UTC+1) away message and keeps +60.
+        let merged = merge_status(None, &status, 540);
         assert!(merged.placed);
         assert!(!merged.device_dates);
         assert_eq!(merged.message, remote);
+        assert_eq!(merged.zone, 60);
 
         // Device had an older expired copy; server now has an extended one.
         let older = Stored {
@@ -876,13 +991,40 @@ mod tests {
                 end: Some(day("2026-10-30")),
                 ..remote.clone()
             },
-            zone: 60,
+            zone: 540,
             placed: true,
             device_dates: false,
         };
-        let updated = merge_status(Some(&older), &status, 60);
+        let updated = merge_status(Some(&older), &status, 540);
         assert_eq!(updated.message.end, Some(day("2026-11-02")));
+        assert_eq!(updated.zone, 60);
         assert!(updated.placed);
+    }
+
+    #[test]
+    fn read_script_extracts_zone_from_marker_or_legacy_currentdate() {
+        let m = away();
+        let modern = script(&m, &[], 60, true);
+        assert_eq!(read_script_with_zone(&modern), Some((m.clone(), Some(60))));
+
+        // Legacy script without `"zone"` in the `# piuma` JSON falls back to `:zone "+0100"`.
+        let legacy = format!(
+            "# Away message\r\n{MARK}{}\r\nrequire [\"vacation\", \"date\", \"relational\"];\r\n\
+             if allof (currentdate :zone \"+0100\" :value \"le\" \"date\" \"2026-11-02\") {{\r\n\
+             vacation :days 7 \"hi\";\r\n}}\r\n",
+            serde_json::to_string(&m).unwrap()
+        );
+        assert_eq!(read_script_with_zone(&legacy), Some((m.clone(), Some(60))));
+
+        // Dateless legacy script with no zone yields None and is NEVER auto-removed.
+        let no_zone = format!(
+            "# Away message\r\n{MARK}{}\r\nrequire [\"vacation\"];\r\nvacation :days 7 \"hi\";\r\n",
+            serde_json::to_string(&m).unwrap()
+        );
+        let (parsed, z) = read_script_with_zone(&no_zone).unwrap();
+        assert_eq!(z, None);
+        let nov5 = day("2026-11-05") * 86_400;
+        assert!(!sieve_should_remove(&m, &parsed, z, nov5));
     }
 
     #[test]

@@ -194,6 +194,38 @@ void main() {
     );
   });
 
+  testWidgets(
+    'Applying a settings file shows groups, templates, labels, and waiting groups',
+    (tester) async {
+      final source = _Recording(now: _now)
+        ..appliedOverride = const SettingsApplied(
+          signaturesAdded: 1,
+          groupsAdded: 2,
+          groupsWaiting: 1,
+          templatesAdded: 3,
+          labelsAdded: 4,
+        );
+      await openTransfer(tester, using: source);
+      await tester.ensureVisible(find.text('Import…'));
+      await tester.tap(find.text('Import…'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Apply signatures and appearance'));
+      await tester.tap(find.text('Apply signatures and appearance'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 signature added.'), findsOneWidget);
+      expect(
+        find.text('2 groups added · 3 templates added · 4 labels added'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          '1 group waits for its accounts: apply again once they are added.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('A folder is exported from its More menu', (tester) async {
     final source = DemoMailSource(now: _now);
     pickTransferSaveLocation = (name, label, extensions) async => '/tmp/$name';
@@ -628,11 +660,14 @@ class _Recording extends DemoMailSource {
     required bool appearance,
   }) async {
     if (applyFails) throw StateError('disk full');
-    return const SettingsApplied(
-      signaturesAdded: 1,
-      appearance: Appearance(theme: ThemeChoice.dark),
-    );
+    return appliedOverride ??
+        const SettingsApplied(
+          signaturesAdded: 1,
+          appearance: Appearance(theme: ThemeChoice.dark),
+        );
   }
+
+  SettingsApplied? appliedOverride;
 }
 
 /// A folder of the demo's first account.

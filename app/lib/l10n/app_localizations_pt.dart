@@ -7738,6 +7738,67 @@ class AppLocalizationsPt extends AppLocalizations {
   }
 
   @override
+  String transferGroupsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString grupos adicionados',
+      one: '1 grupo adicionado',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferTemplatesAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString modelos adicionados',
+      one: '1 modelo adicionado',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferLabelsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString etiquetas adicionadas',
+      one: '1 etiqueta adicionada',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferGroupsWaiting(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString grupos aguardam as suas contas: aplique de novo depois de as adicionar.',
+      one: '1 grupo aguarda as suas contas: aplique de novo depois de as adicionar.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferSettingsNotFile =>
       'Este não é um ficheiro de definições do Piuma.';
 

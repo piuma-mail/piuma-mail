@@ -7699,6 +7699,67 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String transferGroupsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString groups added',
+      one: '1 group added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferTemplatesAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString templates added',
+      one: '1 template added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferLabelsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString labels added',
+      one: '1 label added',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferGroupsWaiting(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString groups wait for their accounts: apply again once they are added.',
+      one: '1 group waits for its accounts: apply again once they are added.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferSettingsNotFile => 'This isn’t a Piuma settings file.';
 
   @override

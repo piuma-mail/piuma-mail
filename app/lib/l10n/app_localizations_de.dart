@@ -7756,6 +7756,67 @@ class AppLocalizationsDe extends AppLocalizations {
   }
 
   @override
+  String transferGroupsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString Gruppen hinzugefügt',
+      one: '1 Gruppe hinzugefügt',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferTemplatesAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString Vorlagen hinzugefügt',
+      one: '1 Vorlage hinzugefügt',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferLabelsAdded(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$countString Labels hinzugefügt',
+      one: '1 Label hinzugefügt',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String transferGroupsWaiting(int count) {
+    final intl.NumberFormat countNumberFormat =
+        intl.NumberFormat.decimalPattern(localeName);
+    final String countString = countNumberFormat.format(count);
+
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$countString Gruppen warten auf ihre Konten: übernimm erneut, sobald sie hinzugefügt sind.',
+      one: '1 Gruppe wartet auf ihre Konten: übernimm erneut, sobald sie hinzugefügt sind.',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get transferSettingsNotFile =>
       'Das ist keine Einstellungsdatei von Piuma.';
 

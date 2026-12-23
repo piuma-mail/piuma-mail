@@ -385,6 +385,7 @@ impl CalDav {
         let doc = parse(&body)?;
         let mut occurrences = Vec::new();
         let mut uncertain = false;
+        let mut budget = invite::ExpandBudget::default();
         for text in doc
             .descendants()
             .filter(|n| {
@@ -392,13 +393,24 @@ impl CalDav {
             })
             .filter_map(|n| n.text())
         {
+            if budget.remaining_occurrences == 0 || budget.remaining_steps == 0 {
+                uncertain = true;
+                break;
+            }
             let raw = invite::events(text);
             if raw.iter().any(|e| e.repeats) {
-                let expanded = invite::expand_in(text, from, to);
+                let expanded = invite::expand_in_with_budget(text, from, to, &mut budget);
                 uncertain |= expanded.uncertain;
                 occurrences.extend(expanded.occurrences);
             } else {
-                occurrences.extend(raw.iter().map(invite::Occurrence::from));
+                for ev in &raw {
+                    if budget.remaining_occurrences == 0 {
+                        uncertain = true;
+                        break;
+                    }
+                    budget.remaining_occurrences -= 1;
+                    occurrences.push(invite::Occurrence::from(ev));
+                }
             }
         }
         Ok(invite::ExpandedCalendar {

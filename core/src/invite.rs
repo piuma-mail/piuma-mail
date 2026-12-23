@@ -203,6 +203,9 @@ fn person(l: &Line) -> Person {
     }
 }
 
+/// Maximum STANDARD/DAYLIGHT observances parsed per VTIMEZONE block.
+const MAX_OBSERVANCES: usize = 64;
+
 /// One way a zone keeps time, from when to when: its STANDARD or DAYLIGHT.
 #[derive(Debug, Clone)]
 struct Observance {
@@ -217,35 +220,38 @@ struct Observance {
 struct Zone {
     id: String,
     observances: Vec<Observance>,
+    truncated: bool,
 }
 
 impl Zone {
-    /// The offset in effect at a local wall-clock time.
+    /// The offset in effect at a local wall-clock time (zero-allocation).
     fn offset_at(&self, local: i64) -> Option<i64> {
         let year = civil(local.div_euclid(86_400)).0;
         let mut best: Option<(i64, i64)> = None;
+        let mut earliest: Option<(i64, i64)> = None;
         for o in &self.observances {
-            let onsets: Vec<i64> = match o.rule {
-                None => vec![o.start],
-                Some(rule) => [year - 1, year]
-                    .into_iter()
-                    .filter_map(|y| onset(y, rule, o.start.rem_euclid(86_400)))
-                    .filter(|&at| at >= o.start)
-                    .collect(),
-            };
-            for at in onsets {
-                if at <= local && best.is_none_or(|(b, _)| at > b) {
-                    best = Some((at, o.offset));
+            if earliest.is_none_or(|(s, _)| o.start < s) {
+                earliest = Some((o.start, o.offset));
+            }
+            match o.rule {
+                None => {
+                    if o.start <= local && best.is_none_or(|(b, _)| o.start > b) {
+                        best = Some((o.start, o.offset));
+                    }
+                }
+                Some(rule) => {
+                    let time = o.start.rem_euclid(86_400);
+                    for y in [year - 1, year] {
+                        if let Some(at) = onset(y, rule, time) {
+                            if at >= o.start && at <= local && best.is_none_or(|(b, _)| at > b) {
+                                best = Some((at, o.offset));
+                            }
+                        }
+                    }
                 }
             }
         }
-        best.map(|(_, off)| off).or_else(|| {
-            // Before every onset: the earliest one says what was there.
-            self.observances
-                .iter()
-                .min_by_key(|o| o.start)
-                .map(|o| o.offset)
-        })
+        best.or(earliest).map(|(_, off)| off)
     }
 }
 
@@ -472,11 +478,39 @@ pub struct ExpandedCalendar {
     pub uncertain: bool,
 }
 
+/// Shared CPU and memory budget across a calendar feed or CalDAV response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpandBudget {
+    pub remaining_steps: usize,
+    pub remaining_occurrences: usize,
+}
+
+impl Default for ExpandBudget {
+    fn default() -> Self {
+        Self {
+            remaining_steps: MAX_CALENDAR_STEPS,
+            remaining_occurrences: MAX_CALENDAR_OCCURRENCES,
+        }
+    }
+}
+
 /// Every non-cancelled event occurrence in a calendar overlapping
 /// `[from, to)` (Unix seconds), expanding `RRULE`, `RDATE`, `EXDATE`, and
 /// `RECURRENCE-ID` overrides into lightweight [`Occurrence`] values within
 /// strict per-event and calendar-wide CPU/memory budgets.
 pub fn expand_in(ics: &str, from: i64, to: i64) -> ExpandedCalendar {
+    expand_in_with_budget(ics, from, to, &mut ExpandBudget::default())
+}
+
+/// Like [`expand_in`], deducting work steps and emitted occurrences from a
+/// caller-owned [`ExpandBudget`] shared across multiple resources (such as a
+/// CalDAV `REPORT` containing many `calendar-data` items).
+pub fn expand_in_with_budget(
+    ics: &str,
+    from: i64,
+    to: i64,
+    budget: &mut ExpandBudget,
+) -> ExpandedCalendar {
     if to <= from {
         return ExpandedCalendar::default();
     }
@@ -513,28 +547,35 @@ pub fn expand_in(ics: &str, from: i64, to: i64) -> ExpandedCalendar {
 
     let mut out = Vec::new();
     let mut uncertain = false;
-    let mut total_steps: usize = 0;
 
     for ev in &raw_events {
-        if out.len() >= MAX_CALENDAR_OCCURRENCES || total_steps >= MAX_CALENDAR_STEPS {
+        if budget.remaining_occurrences == 0 || budget.remaining_steps == 0 {
             uncertain = true;
             break;
         }
         let Some(base) = light_event(&zones, ev) else {
             continue;
         };
+        if ev
+            .iter()
+            .find(|l| l.name == "DTSTART")
+            .and_then(|l| l.param("TZID"))
+            .and_then(|id| zones.iter().find(|z| z.id == id))
+            .is_some_and(|z| z.truncated)
+        {
+            uncertain = true;
+        }
         let has_recurrence_id = ev.iter().any(|l| l.name == "RECURRENCE-ID");
         let has_rrule = ev.iter().any(|l| l.name == "RRULE");
         let has_rdate = ev.iter().any(|l| l.name == "RDATE");
         if has_recurrence_id || (!has_rrule && !has_rdate) {
             if overlaps(base.start, base.end, from, to) {
+                budget.remaining_occurrences = budget.remaining_occurrences.saturating_sub(1);
                 out.push(base);
             }
             continue;
         }
         let excluded = overrides.get(&base.uid);
-        let remaining_occ = MAX_CALENDAR_OCCURRENCES.saturating_sub(out.len());
-        let remaining_steps = MAX_CALENDAR_STEPS.saturating_sub(total_steps);
         let (expanded, used_steps, ev_uncertain) = expand_occurrence(
             &base,
             ev,
@@ -542,10 +583,11 @@ pub fn expand_in(ics: &str, from: i64, to: i64) -> ExpandedCalendar {
             excluded,
             from,
             to,
-            remaining_occ.min(MAX_EVENT_OCCURRENCES),
-            remaining_steps.min(MAX_EVENT_STEPS),
+            budget.remaining_occurrences.min(MAX_EVENT_OCCURRENCES),
+            budget.remaining_steps.min(MAX_EVENT_STEPS),
         );
-        total_steps += used_steps;
+        budget.remaining_steps = budget.remaining_steps.saturating_sub(used_steps);
+        budget.remaining_occurrences = budget.remaining_occurrences.saturating_sub(expanded.len());
         uncertain |= ev_uncertain;
         out.extend(expanded);
     }
@@ -1040,7 +1082,11 @@ fn expand_occurrence(
     let mut starts: Vec<(i64, i64)> = Vec::new();
     let mut seen_starts = std::collections::HashSet::new();
     let mut steps: usize = 0;
-    let mut uncertain = false;
+    let mut uncertain = zone.is_some_and(|z| z.truncated);
+    // Charge 1 work step per observance scanned (or 1 for UTC/floating) so
+    // pathological VTIMEZONEs with dozens of observances + long spans finish
+    // in single-digit milliseconds.
+    let zone_step_cost: usize = zone.map_or(1, |z| z.observances.len().max(1));
 
     let make_end = |occ_local: i64, occ_start: i64| -> i64 {
         match local_duration {
@@ -1077,10 +1123,46 @@ fn expand_occurrence(
 
                 let mut count_seen: usize = 0;
                 let mut stopped = false;
+                let mut dtstart_handled = false;
 
-                let mut visit_day = |d: i64, uncertain_flag: &mut bool| -> bool {
+                let mut visit_day = |d: i64,
+                                     steps_used: &mut usize,
+                                     uncertain_flag: &mut bool|
+                 -> bool {
                     if d < start_day {
                         return true;
+                    }
+                    // RFC 5545 §3.8.5.3: DTSTART is always the first instance
+                    // of the recurrence set (unless excluded by EXDATE) even
+                    // when it does not match the RRULE pattern.
+                    if !dtstart_handled {
+                        dtstart_handled = true;
+                        if d > start_day {
+                            *steps_used = steps_used.saturating_add(zone_step_cost);
+                            if *steps_used > max_steps {
+                                *uncertain_flag = true;
+                                return false;
+                            }
+                            count_seen += 1;
+                            if !is_excluded(base.start)
+                                && overlaps(base.start, base.end, from, to)
+                                && seen_starts.insert(base.start)
+                            {
+                                if starts.len() >= max_occ {
+                                    *uncertain_flag = true;
+                                    return false;
+                                }
+                                starts.push((base.start, base.end));
+                            }
+                            if rule.count.is_some_and(|c| count_seen >= c) {
+                                return false;
+                            }
+                        }
+                    }
+                    *steps_used = steps_used.saturating_add(zone_step_cost);
+                    if *steps_used > max_steps {
+                        *uncertain_flag = true;
+                        return false;
                     }
                     let occ_local = d * 86_400 + tod;
                     let occ_start = to_utc(occ_local);
@@ -1134,7 +1216,7 @@ fn expand_occurrence(
                             if month_ok && dom_ok && wd_ok {
                                 let days_out = apply_bysetpos(vec![day], &rule.by_set_pos);
                                 for d in days_out {
-                                    if !visit_day(d, &mut uncertain) {
+                                    if !visit_day(d, &mut steps, &mut uncertain) {
                                         stopped = true;
                                         break;
                                     }
@@ -1187,7 +1269,7 @@ fn expand_occurrence(
                                 true
                             });
                             for d in apply_bysetpos(candidates, &rule.by_set_pos) {
-                                if !visit_day(d, &mut uncertain) {
+                                if !visit_day(d, &mut steps, &mut uncertain) {
                                     stopped = true;
                                     break;
                                 }
@@ -1225,7 +1307,7 @@ fn expand_occurrence(
                                     &rule.by_day,
                                 );
                                 for d in apply_bysetpos(candidates, &rule.by_set_pos) {
-                                    if !visit_day(d, &mut uncertain) {
+                                    if !visit_day(d, &mut steps, &mut uncertain) {
                                         stopped = true;
                                         break;
                                     }
@@ -1257,22 +1339,30 @@ fn expand_occurrence(
                             let candidates: Vec<i64> = if yearly_byday {
                                 let first = days(yi, 1, 1);
                                 let last = days(yi, 12, 31);
+                                let first_wd = weekday_of(first);
                                 let mut ys = Vec::new();
                                 for bd in &rule.by_day {
-                                    let matching: Vec<i64> = (first..=last)
-                                        .filter(|&d| weekday_of(d) == bd.weekday)
-                                        .collect();
+                                    let shift = (bd.weekday + 7 - first_wd) % 7;
+                                    let first_hit = first + shift as i64;
                                     match bd.ord {
-                                        None => ys.extend(matching),
+                                        None => {
+                                            let mut d = first_hit;
+                                            while d <= last {
+                                                ys.push(d);
+                                                d += 7;
+                                            }
+                                        }
                                         Some(n) if n > 0 => {
-                                            if let Some(&d) = matching.get((n - 1) as usize) {
+                                            let d = first_hit + 7 * (n as i64 - 1);
+                                            if d <= last {
                                                 ys.push(d);
                                             }
                                         }
                                         Some(n) => {
-                                            let from_end = n.unsigned_abs() as usize;
-                                            if from_end <= matching.len() {
-                                                ys.push(matching[matching.len() - from_end]);
+                                            let count = (last - first_hit) / 7 + 1;
+                                            let from_end = n.unsigned_abs() as i64;
+                                            if from_end <= count {
+                                                ys.push(first_hit + 7 * (count - from_end));
                                             }
                                         }
                                     }
@@ -1301,13 +1391,24 @@ fn expand_occurrence(
                                 ys
                             };
                             for d in apply_bysetpos(candidates, &rule.by_set_pos) {
-                                if !visit_day(d, &mut uncertain) {
+                                if !visit_day(d, &mut steps, &mut uncertain) {
                                     stopped = true;
                                     break;
                                 }
                             }
                             y += rule.interval;
                         }
+                    }
+                }
+                if !dtstart_handled
+                    && !is_excluded(base.start)
+                    && overlaps(base.start, base.end, from, to)
+                    && seen_starts.insert(base.start)
+                {
+                    if starts.len() < max_occ {
+                        starts.push((base.start, base.end));
+                    } else {
+                        uncertain = true;
                     }
                 }
             }
@@ -1486,11 +1587,15 @@ fn zones(all: &[Line]) -> Vec<Zone> {
             ("END", "STANDARD" | "DAYLIGHT") => {
                 if let (Some(z), Some((Some(start), Some(offset), rule))) = (&mut zone, part.take())
                 {
-                    z.observances.push(Observance {
-                        start,
-                        offset,
-                        rule,
-                    });
+                    if z.observances.len() < MAX_OBSERVANCES {
+                        z.observances.push(Observance {
+                            start,
+                            offset,
+                            rule,
+                        });
+                    } else {
+                        z.truncated = true;
+                    }
                 }
             }
             ("TZID", _) if part.is_none() => {
@@ -2088,5 +2193,59 @@ DTSTART;TZID=W. Europe Standard Time:20261023T150000\nEND:VEVENT\nEND:VCALENDAR\
         let res = expand_in(&many, at(2026, 1, 1, 0, 0), at(2027, 1, 1, 0, 0));
         assert!(res.occurrences.len() <= MAX_CALENDAR_OCCURRENCES);
         assert!(res.uncertain);
+    }
+
+    #[test]
+    fn malicious_vtimezone_observances_and_year_0001_yearly_rrule_finish_fast() {
+        let mut ics = String::from("BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Evil/Zone\r\n");
+        for i in 0..200 {
+            let year = 1900 + i;
+            ics.push_str(&format!(
+                "BEGIN:STANDARD\r\nDTSTART:{year:04}1025T030000\r\n\
+                 TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+                 RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\n"
+            ));
+        }
+        ics.push_str(
+            "END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:year1\r\n\
+             DTSTART;TZID=Evil/Zone:00010101T090000\r\n\
+             DTEND;TZID=Evil/Zone:00010101T100000\r\nSUMMARY:Ancient\r\n\
+             RRULE:FREQ=YEARLY;COUNT=99999999;BYDAY=MO,TU,WE,TH,FR,SA,SU\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        let t0 = std::time::Instant::now();
+        let res = expand_in(&ics, at(2026, 1, 1, 0, 0), at(2027, 1, 1, 0, 0));
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(250),
+            "pathological VTIMEZONE + year-0001 RRULE took too long: {:?}",
+            t0.elapsed()
+        );
+        assert!(res.uncertain);
+    }
+
+    #[test]
+    fn dtstart_is_included_even_when_not_matching_rrule_unless_exdate() {
+        // DTSTART is Wednesday 2026-10-28, while RRULE is Mondays with COUNT=3:
+        // RFC 5545 §3.8.5.3 requires {Wed Oct 28, Mon Nov 2, Mon Nov 9}.
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:mismatched\r\n\
+            DTSTART:20261028T100000Z\r\nDTEND:20261028T110000Z\r\nSUMMARY:Sync\r\n\
+            RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let res = expand_in(ics, at(2026, 10, 1, 0, 0), at(2026, 12, 1, 0, 0));
+        assert!(!res.uncertain);
+        let starts: Vec<i64> = res.occurrences.iter().map(|o| o.start).collect();
+        assert_eq!(
+            starts,
+            vec![
+                at(2026, 10, 28, 10, 0),
+                at(2026, 11, 2, 10, 0),
+                at(2026, 11, 9, 10, 0),
+            ]
+        );
+
+        // If DTSTART is excluded via EXDATE, it is omitted.
+        let with_exdate = ics.replace("END:VEVENT", "EXDATE:20261028T100000Z\r\nEND:VEVENT");
+        let res = expand_in(&with_exdate, at(2026, 10, 1, 0, 0), at(2026, 12, 1, 0, 0));
+        let starts: Vec<i64> = res.occurrences.iter().map(|o| o.start).collect();
+        assert_eq!(starts, vec![at(2026, 11, 2, 10, 0), at(2026, 11, 9, 10, 0)]);
     }
 }
