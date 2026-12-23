@@ -354,9 +354,15 @@ fn source_info(id: i64) -> Result<CalendarSourceInfo, EngineError> {
 /// Disconnects a source: its calendars and events are forgotten here,
 /// and stay on their server.
 pub fn disconnect_calendar(source_id: i64) -> Result<(), EngineError> {
+    disconnect(source_id, credentials::forget_key)
+}
+
+fn disconnect(source_id: i64, forget_key: impl FnOnce(&str)) -> Result<(), EngineError> {
+    store()?.delete_calendar_source(source_id)?;
+    // The keychain can take long to answer, or ask the person: the store is
+    // not held meanwhile (the guard above went with its statement).
+    forget_key(&credentials::calendar_key(source_id));
     let store = store()?;
-    store.delete_calendar_source(source_id)?;
-    credentials::forget_key(&credentials::calendar_key(source_id));
     if let Some(default) = default_calendar(&store)? {
         if !store.calendars()?.iter().any(|c| c.id == default) {
             store.set_setting(DEFAULT, "")?;
@@ -852,5 +858,30 @@ mod tests {
             username: String::new(),
         };
         assert_eq!(mail_host(&jmap).as_deref(), Some("api.example.com"));
+    }
+
+    #[test]
+    fn the_store_is_free_while_the_keychain_forgets_a_calendar() {
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+        let id = store()
+            .unwrap()
+            .add_calendar_source("caldav", "Gone", "https://dav.example.com/", "alex", None)
+            .unwrap();
+        let mut asked = None;
+        disconnect(id, |key| {
+            // Another call of the app, while the keychain takes its time.
+            // It would never come back were the store still held.
+            let sources = std::thread::spawn(|| store().unwrap().calendar_sources().unwrap());
+            let started = std::time::Instant::now();
+            while !sources.is_finished() {
+                assert!(started.elapsed().as_secs() < 5, "the store is held");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(sources.join().unwrap().iter().all(|s| s.id != id));
+            asked = Some(key.to_owned());
+        })
+        .unwrap();
+        assert_eq!(asked, Some(credentials::calendar_key(id)));
     }
 }

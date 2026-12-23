@@ -244,6 +244,27 @@ test('malformed multipart forms return a client error', async () => {
   assert.deepEqual(await response.json(), { error: 'form' });
 });
 
+test('a report that is JSON but not an object is a client error', async () => {
+  for (const meta of ['null', '7', '"text"', 'true', '[]', '[{"installId":"x"}]', '{']) {
+    const form = new FormData();
+    form.set('report', meta);
+    const response = await sendReport(env(), form);
+    assert.equal(response.status, 400, meta);
+    assert.deepEqual(await response.json(), { error: 'report' });
+  }
+  const challenge = await worker.fetch(post('/challenge', 'null', { 'cf-connecting-ip': IP }), env());
+  assert.equal(challenge.status, 400);
+});
+
+test('a ticket is a body and a signature, nothing more', async () => {
+  const e = env();
+  const { ticket } = await ticketFor(e);
+  assert.ok(await verify(e, ticket));
+  for (const forged of [`${ticket}.`, `${ticket}.more`, `.${ticket}`, ticket.split('.')[0], '', '.', null, {}]) {
+    assert.equal(await verify(e, forged), null, String(forged));
+  }
+});
+
 test('a valid report opens the issue once, with its attachments in R2 and nothing in git', async () => {
   const e = env();
   const calls = mockGitHub();

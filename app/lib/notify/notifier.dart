@@ -1,7 +1,7 @@
 import 'dart:async' show unawaited;
 import 'dart:io' show File, Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../dev_copy.dart';
@@ -96,6 +96,23 @@ const noticeActions = ['reply', 'archive', 'snooze', 'delete', 'read'];
   final text = typed is String && typed.trim().isNotEmpty ? typed.trim() : null;
   return (payload: payload, action: action, text: text);
 }
+
+/// The buttons on Windows, each with the notice's [sealed] payload in its
+/// arguments ([readNoticeResponse]), as the notice itself carries it: what
+/// a button brings back has its seal checked too. Windows shows five at
+/// most: Send, Archive, Snooze, Mark read and Delete.
+@visibleForTesting
+List<WindowsAction> windowsActions(NoticeButtons buttons, String sealed) => [
+  WindowsAction(
+    content: buttons.send,
+    arguments: 'reply\t$sealed',
+    inputId: 'reply',
+  ),
+  WindowsAction(content: buttons.archive, arguments: 'archive\t$sealed'),
+  WindowsAction(content: buttons.snooze, arguments: 'snooze\t$sealed'),
+  WindowsAction(content: buttons.markRead, arguments: 'read\t$sealed'),
+  WindowsAction(content: buttons.delete, arguments: 'delete\t$sealed'),
+];
 
 /// Acts on a clicked notice or one of its buttons, once its payload's
 /// seal checks ([NoticeSeal]): a payload made up by another app opens
@@ -403,33 +420,7 @@ class SystemNotifier implements Notifier {
                   placeHolderContent: buttons.replyHint,
                 ),
             ],
-            actions: [
-              if (buttons != null) ...[
-                WindowsAction(
-                  content: buttons.send,
-                  arguments: 'reply\t${n.payload}',
-                  inputId: 'reply',
-                ),
-                WindowsAction(
-                  content: buttons.archive,
-                  arguments: 'archive\t${n.payload}',
-                ),
-                WindowsAction(
-                  content: buttons.snooze,
-                  arguments: 'snooze\t${n.payload}',
-                ),
-                // Windows shows five buttons at most: Send, Archive, Snooze,
-                // Mark read and Delete.
-                WindowsAction(
-                  content: buttons.markRead,
-                  arguments: 'read\t${n.payload}',
-                ),
-                WindowsAction(
-                  content: buttons.delete,
-                  arguments: 'delete\t${n.payload}',
-                ),
-              ],
-            ],
+            actions: buttons == null ? [] : windowsActions(buttons, sealed),
           ),
         ),
       );
