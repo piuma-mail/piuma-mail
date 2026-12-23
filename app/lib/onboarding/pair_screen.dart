@@ -197,7 +197,7 @@ class _PairScreenState extends State<PairScreen> {
             children: [
               if (back != null)
                 Transform.translate(
-                  offset: towardStart(context, 10),
+                  offset: const Offset(-10, 0),
                   child: PiumaPressable(
                     onTap: back,
                     semanticLabel: l.back,

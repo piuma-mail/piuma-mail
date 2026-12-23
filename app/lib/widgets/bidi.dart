@@ -3,16 +3,6 @@ import 'package:flutter/widgets.dart';
 // Keeps a name written the other way, or the direction controls a sender
 // hid in it, from scrambling the sentence around it.
 
-/// Whether the layout around [context] reads right to left.
-bool isRtl(BuildContext context) =>
-    Directionality.maybeOf(context) == TextDirection.rtl;
-
-/// [px] toward the reading start, for an optical nudge that lines a
-/// control's glyph up with the text above it: left in English, right in
-/// Arabic.
-Offset towardStart(BuildContext context, double px) =>
-    Offset(isRtl(context) ? px : -px, 0);
-
 /// [text] with its own direction controls made harmless, for any string
 /// that comes from outside: a sender's name or address, a subject, a
 /// link's text, an attachment's or a server folder's name.
@@ -62,7 +52,9 @@ String isolate(String text) =>
 /// interface reads right to left. Left-to-right text in a left-to-right
 /// interface is left as it is.
 String bidiArg(BuildContext context, String text) =>
-    isRtl(context) || _hasRtl(text) ? isolate(text) : safeBidi(text);
+    Directionality.maybeOf(context) == TextDirection.rtl || _hasRtl(text)
+    ? isolate(text)
+    : safeBidi(text);
 
 /// Whether [text] has a character from the blocks Unicode sets aside for
 /// right-to-left scripts, or a RIGHT-TO-LEFT MARK. Whole blocks, digits and

@@ -1947,15 +1947,9 @@ class _RecipientsFieldState extends State<_RecipientsField> {
       controller: _list,
       overlayChildBuilder: (context) => CompositedTransformFollower(
         link: _link,
-        // Under the field's start: its left edge in a left-to-right
-        // layout, its right edge in a right-to-left one. The follower
-        // works in screen coordinates.
-        targetAnchor: isRtl(context)
-            ? Alignment.bottomRight
-            : Alignment.bottomLeft,
-        offset: isRtl(context)
-            ? Offset(12 - _listWidth(context), 2)
-            : const Offset(-12, 2),
+        // Under the field's start.
+        targetAnchor: Alignment.bottomLeft,
+        offset: const Offset(-12, 2),
         child: Align(
           alignment: Alignment.topLeft,
           child: TextFieldTapRegion(
@@ -2493,7 +2487,7 @@ class _SignaturePicker extends StatelessWidget {
       shown == null ? l.noSignature : bidiArg(context, shown.label),
     );
     Widget chip(bool open, VoidCallback onTap) => Transform.translate(
-      offset: towardStart(context, 8),
+      offset: const Offset(-8, 0),
       child: PiumaPressable(
         onTap: onTap,
         semanticLabel: label,

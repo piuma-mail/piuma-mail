@@ -2835,7 +2835,7 @@ class _ColorPicker extends StatelessWidget {
                 // fit, down from 44.
                 LayoutBuilder(
                   builder: (context, box) => Transform.translate(
-                    offset: towardStart(context, 10),
+                    offset: const Offset(-10, 0),
                     child: Row(
                       children: dotsIn(
                         min(44, box.maxWidth / PiumaAccountColors.all.length),

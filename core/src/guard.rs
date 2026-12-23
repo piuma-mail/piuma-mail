@@ -9,17 +9,18 @@
 //! starts.
 
 use std::cell::Cell;
+use std::io::Write as _;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, Once};
 
 thread_local! {
     /// Where the last panic on this thread happened, from the hook.
-    static LAST: Cell<Option<(&'static str, u32)>> = const { Cell::new(None) };
+    static LAST: Cell<Option<(String, u32)>> = const { Cell::new(None) };
 }
 
 /// Where the last panic on any thread happened, for a task's supervisor,
 /// which learns of it on another thread.
-static LAST_ANYWHERE: Mutex<Option<(&'static str, u32)>> = Mutex::new(None);
+static LAST_ANYWHERE: Mutex<Option<(String, u32)>> = Mutex::new(None);
 
 static HOOK: Once = Once::new();
 
@@ -41,18 +42,16 @@ pub fn install() {
     HOOK.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            let place = info.location().map(|l| (l.file(), l.line()));
-            if let Some((file, line)) = place {
-                // `file()` borrows from the panic; keep only file names the
-                // binary holds, which are 'static.
-                let file: &'static str = static_file(file);
-                LAST.with(|c| c.set(Some((file, line))));
-                *LAST_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, line));
+            let place = info.location().map(|l| (log_name(l.file()), l.line()));
+            // Nothing here may panic: that would abort the app.
+            if place.is_some() {
+                let _ = LAST.try_with(|c| c.set(place.clone()));
+                *LAST_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()) = place.clone();
             }
             if FULL_MESSAGES {
                 previous(info);
             } else {
-                eprintln!("{}", place_only(place));
+                let _ = writeln!(std::io::stderr(), "{}", place_only(place.as_ref()));
             }
         }));
     });
@@ -63,112 +62,28 @@ pub fn install() {
 const FULL_MESSAGES: bool = cfg!(debug_assertions);
 
 /// What a release build prints for a panic: where, never what.
-fn place_only(place: Option<(&str, u32)>) -> String {
+fn place_only(place: Option<&(String, u32)>) -> String {
     match place {
         Some((file, line)) => format!("panic at {file}:{line}"),
         None => "panic".to_owned(),
     }
 }
 
-/// The source file of a panic, as a 'static string: locations from
-/// `#[track_caller]` and `panic!` are always 'static in practice, but the
-/// type doesn't say so; anything else is named "unknown".
-fn static_file(file: &str) -> &'static str {
-    // The crate's own files are the ones worth naming.
-    const KNOWN: &[&str] = &[
-        "reading.rs",
-        "original.rs",
-        "vault.rs",
-        "invite.rs",
-        "calendar.rs",
-        "imap.rs",
-        // The modules of imap.rs, in imap/.
-        "attachments.rs",
-        "changes.rs",
-        "fetch_message.rs",
-        "folder_names.rs",
-        "folder_search.rs",
-        "folders.rs",
-        "login.rs",
-        "message_body.rs",
-        "preview_line.rs",
-        "space_notes.rs",
-        "summary.rs",
-        "sync_round.rs",
-        "uid_commands.rs",
-        "watcher.rs",
-        "jmap.rs",
-        "store.rs",
-        "accounts.rs",
-        "address_books.rs",
-        "address_groups.rs",
-        "bodies.rs",
-        "calendars.rs",
-        "changes.rs",
-        "conversations.rs",
-        "correspondents.rs",
-        "folders.rs",
-        "labels.rs",
-        "maintenance.rs",
-        "messages.rs",
-        "migrate.rs",
-        "newsletters.rs",
-        "outgoing.rs",
-        "receipts.rs",
-        "schema.rs",
-        "searches.rs",
-        "senders.rs",
-        "server_found.rs",
-        "settings.rs",
-        "signatures.rs",
-        "snoozes.rs",
-        "storage.rs",
-        "vault_cards.rs",
-        "brief.rs",
-        "language.rs",
-        "signature.rs",
-        "dates.rs",
-        "notify.rs",
-        "preview.rs",
-        "files.rs",
-        "sender_auth.rs",
-        "newsletter.rs",
-        "rich.rs",
-        "impostor.rs",
-        "remote.rs",
-        "engine.rs",
-        "guard.rs",
-        // The bridge's modules, `app/rust/src/engine/`.
-        "account_folders.rs",
-        "account_setup.rs",
-        "briefs.rs",
-        "composing.rs",
-        "connections.rs",
-        "drafting.rs",
-        "errors.rs",
-        "invitations.rs",
-        "mail_lists.rs",
-        "message_actions.rs",
-        "message_reading.rs",
-        "newsletter_list.rs",
-        "notices.rs",
-        "preferences.rs",
-        "search_results.rs",
-        "sender_pictures.rs",
-        "sending.rs",
-        "signature_info.rs",
-        "startup.rs",
-        "translation.rs",
-        "vault_board.rs",
-        "waiting_mail.rs",
-        "watchers.rs",
-    ];
-    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
-    KNOWN
+/// The source file of a panic as the log names it: relative to the
+/// repository for our own files ("core/src/store/changes.rs", since two
+/// modules can share a file name), "library" for anything else, whose path
+/// would tell where the build machine keeps its files.
+fn log_name(file: &str) -> String {
+    // Cargo compiles the workspace's crates with paths relative to its root.
+    let file = file.replace('\\', "/");
+    if ["core/src/", "app/rust/src/"]
         .iter()
-        .find(|k| **k == name)
-        .copied()
-        .unwrap_or("library")
+        .any(|ours| file.starts_with(ours))
+    {
+        file
+    } else {
+        "library".to_owned()
+    }
 }
 
 /// Runs `f`; if it panics, logs the step and where it stopped, and
@@ -187,10 +102,11 @@ pub fn shielded<T>(step: &str, fallback: impl FnOnce() -> T, f: impl FnOnce() ->
 /// " at file:line" of the last panic on any thread, or nothing when the
 /// hook didn't see it.
 pub fn last_panic_place() -> String {
-    LAST_ANYWHERE
+    let place = LAST_ANYWHERE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
+        .take();
+    place
         .map(|(file, line)| format!(" at {file}:{line}"))
         .unwrap_or_default()
 }
@@ -270,10 +186,41 @@ mod tests {
     }
 
     #[test]
+    fn a_place_is_named_from_the_repository_root() {
+        install();
+        shielded("named step", || (), || panic!("boom"));
+        assert!(crate::feedback::recent_log().contains("panic in named step at core/src/guard.rs:"));
+
+        assert_eq!(
+            log_name("core/src/store/changes.rs"),
+            "core/src/store/changes.rs"
+        );
+        assert_eq!(
+            log_name(r"app\rust\src\engine\errors.rs"),
+            "app/rust/src/engine/errors.rs"
+        );
+        assert_eq!(
+            log_name("/home/anna/.cargo/registry/src/index/foo-1.0.0/src/lib.rs"),
+            "library"
+        );
+        assert_eq!(
+            log_name("/rustc/abc/library/core/src/slice/index.rs"),
+            "library"
+        );
+    }
+
+    #[test]
     fn a_release_build_prints_the_place_only() {
         assert_eq!(
-            place_only(Some(("core/src/reading.rs", 902))),
+            place_only(Some(&(log_name("core/src/reading.rs"), 902))),
             "panic at core/src/reading.rs:902"
+        );
+        assert_eq!(
+            place_only(Some(&(
+                log_name("/home/anna/.cargo/registry/src/i/foo-1.0.0/src/lib.rs"),
+                7
+            ))),
+            "panic at library:7"
         );
         assert_eq!(place_only(None), "panic");
     }

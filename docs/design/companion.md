@@ -111,10 +111,10 @@ flowchart LR
 - **`companion/`**: a new binary crate in the Cargo workspace, next to `core` and `app/rust`. It owns
   the HTTP server, authentication and the web API, and links `piuma-core` like `app/rust` does. It
   never re-implements protocol or mail logic.
-- **The engine runtime** is what `app/rust/src/api/engine.rs` does today for the app: one opened
+- **The engine runtime** is what `app/rust/src/engine/` does today for the app: one opened
   store, a watcher per account (IDLE/push, pending changes, outbox), the space round. Today it lives
-  in process-wide statics of the bridge crate (`ENGINE` at `engine.rs:50`, `WATCHERS` at
-  `engine.rs:1647`, `SYNC_SINK` at `engine.rs:1641`, `outbox_sender()` at `engine.rs:4283`). For the
+  in process-wide statics of the bridge crate (`ENGINE` in `connections.rs`, `WATCHERS` and
+  `SYNC_SINK` in `watchers.rs`, `outbox_sender()` in `sending.rs`). For the
   companion it moves into `piuma-core` as a plain type (see [What to change now](#what-to-change-now)),
   which both the bridge and the companion own an instance of.
 - **The web app**: `flutter build web` of `app/`, served as static files by the companion.
@@ -148,15 +148,15 @@ The companion joins the person's sync space **as a device**, with the machinery 
    approves it on a linked device. Instead of the 6 digits, the person can paste the long one-time code
    of a linked device's QR invite (`core/src/pair_qr.rs`), since a server has no camera.
 3. A linked device adds it to the membership log with a signed `Op::Add`
-   (`core/src/space_log.rs:98`), and seals the content key for its X25519 key, like any device.
-4. The companion's `Device` (`core/src/space.rs:144`) gets `kind = "companion"`, so Settings › Devices &
+   (`core/src/space_log.rs`), and seals the content key for its X25519 key, like any device.
+4. The companion's `Device` (`core/src/space.rs`) gets `kind = "companion"`, so Settings › Devices &
    sync shows it as such, and the app knows it can take handoffs and serve as a transport. Its address
    does **not** go in `Device`: that struct has no field for it and no catch-all for unknown fields, so
    an older build that rewrites `Content.devices` would drop it. The address is a synced settings row
    (`companion.url`, keyed by the companion's device id), and devices accept only an `https://` URL.
 
-Names and kinds in `Content.devices` (`core/src/space.rs:258`) are not signed by the log: the log's
-`Member` (`core/src/space_log.rs:55`) has only the id and the two keys, and any full member can rewrite
+Names and kinds in `Content.devices` (`core/src/space.rs`) are not signed by the log: the log's
+`Member` (`core/src/space_log.rs`) has only the id and the two keys, and any full member can rewrite
 the names when it writes the space. So the membership notices (PR 0.5) never trust a name read from the
 space alone: each device keeps a local, append-only **device directory** (id, name and kind as first
 seen, first-seen time), and a notice shows the first-seen name. Log entries carry no timestamp, so the
@@ -181,7 +181,7 @@ The split the maintainer asked for already exists:
 - `core/src/space_merge.rs` merges rows with hybrid logical clocks and tombstones and "knows nothing
   of IMAP".
 - `core/src/space_trust.rs` and `core/src/space_log.rs` decide which copies count, by who signed them.
-- `core/src/space_sync.rs:93` defines the transport:
+- `core/src/space_sync.rs` defines the transport:
 
   ```rust
   pub trait Transport: Send {
@@ -191,7 +191,7 @@ The split the maintainer asked for already exists:
   }
   ```
 
-  with `Folder` (`space_sync.rs:117`, the hidden IMAP/JMAP folder) and `Memory` (`space_sync.rs:157`,
+  with `Folder` (`space_sync.rs`, the hidden IMAP/JMAP folder) and `Memory` (`space_sync.rs`,
   tests) as implementations.
 
 The companion adds a third implementation, `Companion`: the same three calls over HTTPS
@@ -214,7 +214,7 @@ Two small additions make it worth having:
   a device without the companion's address, or a companion that is down, changes nothing. Rules that
   keep this correct with today's code:
   - **Note ids are per transport.** `notes()` returns ids that only that transport understands and that
-    are fed back to `remove()` (`space_sync.rs:93-98`, the pruning at `:634` and `:942`). A multi-
+    are fed back to `remove()` (`space_sync.rs`, where the round prunes). A multi-
     transport wrapper namespaces them (`folder:…`, `companion:…`) and sends each `remove()` only to the
     transport that issued the id.
   - **The folder is primary; the others are best-effort.** A failed write or read on a secondary
@@ -229,7 +229,7 @@ sessions and SQLite cache.
 ### What exists
 
 `core/src/outbox.rs` is already durable: a message is written to the `outbox` table
-(`store.rs:473`) before anything goes to the server; one sender claims a row in one SQL update
+(`core/src/store/outgoing.rs`) before anything goes to the server; one sender claims a row in one SQL update
 (`sending`), renews the claim every `HEARTBEAT` (60 s), and a claim silent for `STALE_CLAIM` (10 min)
 becomes `unknown`, never `queued`, so nothing goes twice. `send_at` holds Undo send and Send later.
 Each process names itself with `outbox_sender()`.
@@ -241,7 +241,7 @@ only by an acknowledged exchange, never by a timeout. That keeps the outbox's "n
 across machines.
 
 Two new outbox states on the device, both **never claimed by the local sender**
-(`claim_outgoing` and `due_outgoing`, `core/src/store.rs:6064-6087`, only take `queued`):
+(`claim_outgoing` and `due_outgoing`, `core/src/store/outgoing.rs`, only take `queued`):
 
 - **`offering`**: an offer is out and its answer not known yet. Written, with a fresh random
   `offer_nonce`, **before** the Offer leaves the device. Nobody may send the row while it is here: the
@@ -278,9 +278,9 @@ Whenever a row returns to `queued` (`Declined`, `Released`, an authoritative `No
 local row. So does any `retry_outgoing` (Send again) of a row, whatever its state.
 
 **A handed row is never settled automatically.** Today `outbox::send` starts with `settle_unknown`
-(`core/src/outbox.rs:326-350`), which asks the server whether an `unknown` message went and, on "no",
-puts it back in the queue (`Store::settle_unknown`, `core/src/store.rs:6242-6258`, for a row with no
-claim). On JMAP "no" only means "no submission found" (`core/src/remote.rs:907-914`), which is also the
+(`core/src/outbox.rs`), which asks the server whether an `unknown` message went and, on "no",
+puts it back in the queue (`Store::settle_unknown`, `core/src/store/outgoing.rs`, for a row with no
+claim). On JMAP "no" only means "no submission found" (`core/src/remote.rs`), which is also the
 answer while the companion has not sent *yet*. So a row that was ever offered (its `offer_nonce` is set,
 or `owner` names the companion) is excluded from that path on both sides:
 
@@ -307,15 +307,15 @@ raises `seq` **in the same SQLite transaction** as the outbox update or delete, 
 `TakeBack` never sees the row gone without its outcome (and answers `NotFound`, then `unknown` on the
 device, for a message that went). Today these are separate steps or have no history at all:
 
-- `Store::sent_outgoing` (`core/src/store.rs:6168`) deletes the row, or moves it to `unfiled`;
-- `Store::settle_unknown` with `sent == true` (`store.rs:6243`) deletes it; the caller,
-  `outbox::settle_unknown` (`core/src/outbox.rs:326-350`), returns nothing, so nothing runs `after_sent`
+- `Store::sent_outgoing` (`core/src/store/outgoing.rs`) deletes the row, or moves it to `unfiled`;
+- `Store::settle_unknown` with `sent == true` (`store/outgoing.rs`) deletes it; the caller,
+  `outbox::settle_unknown` (`core/src/outbox.rs`), returns nothing, so nothing runs `after_sent`
   (deleting the Drafts copy) or reports `Sent` for it. It returns a `Vec<outbox::Sent>` (with `saved`
   and the `message_id`, read before the delete) holding only the rows whose `DELETE` affected exactly
   one row, and the runtime treats them like a send that just finished. A `was_sent` answer that arrives
   after the row left by another path (a take-back answered `ReleasedUnknown`) thus deletes nothing,
   returns nothing and can't overwrite that outcome in the history;
-- the removal of a `Refused` row (`refused_outgoing`, `store.rs:6218`, keeps the row today; on the
+- the removal of a `Refused` row (`refused_outgoing`, `store/outgoing.rs`, keeps the row today; on the
   companion a handed row leaves the active outbox, see above).
 
 On the companion each of these, for a row with `handed_from` set, is one transaction: outbox change +
@@ -330,10 +330,10 @@ filed.
 Handoffs travel **only over the companion's signed device API** (HTTPS,
 [Device API authentication](#device-api-authentication)), not through the hidden folder. A message with
 attachments can be many megabytes, and a folder note is capped: notes over `SPACE_NOTE_MAX` (16 MiB) are
-skipped and all notes share `SPACE_NOTES_BUDGET` (64 MiB), newest first (`core/src/imap.rs:259-261`,
-`space_notes_within` at `:2973`; `core/src/jmap.rs:302-304`). An offer note would carry the message twice
-(`Outgoing` holds the draft's files and the ready MIME, `core/src/outbox.rs:80-85`) and be base64-encoded
-again by `Note::to_message` (`core/src/space.rs:1008`): large offers would be skipped silently, and newer
+skipped and all notes share `SPACE_NOTES_BUDGET` (64 MiB), newest first (`core/src/imap/space_notes.rs`,
+`space_notes_within`; `core/src/jmap.rs`). An offer note would carry the message twice
+(`Outgoing` holds the draft's files and the ready MIME, `core/src/outbox.rs`) and be base64-encoded
+again by `Note::to_message` (`core/src/space.rs`): large offers would be skipped silently, and newer
 ones could push the space note itself out of the budget, so every device would read no space at all. When
 the companion is unreachable there is no handoff: the row stays `queued` and the device sends it itself.
 
@@ -358,8 +358,8 @@ sequenceDiagram
 ```
 
 - **Offer** carries only what sending needs: the `Ready` message (the exact bytes the person approved:
-  signature, S/MIME, PEC options already applied on the device), the account's **global id** from the
-  space (local `AccountId`s, `outbox.rs:81`, differ per machine), the saved Drafts copy `(mailbox, uid)`
+  signature and headers already applied on the device), the account's **global id** from the
+  space (local `AccountId`s, `outbox.rs`, differ per machine), the saved Drafts copy `(mailbox, uid)`
   and `send_at`. Not the `Draft`: the device keeps it for take-back and editing. It also carries the
   row's `offer_epoch` (a device always has a watermark before it offers,
   [above](#the-rule-one-owner-per-message)).
@@ -406,10 +406,10 @@ sequenceDiagram
   [authority rule](#notfound-needs-authority).
 - **Reports**: `Sent`, `Waiting{reason}` (the server deferred it or can't be reached; the companion
   retries), `Refused{reason}` and `Unknown{reason}` mirror the companion's outcome into the device's
-  outbox list, so the person sees the same states as for a local send (`app/rust/src/api/engine.rs:4162`,
+  outbox list, so the person sees the same states as for a local send (`app/rust/src/engine/sending.rs`,
   `delivery_of`); what each does to ownership is [above](#the-rule-one-owner-per-message). After `Sent`,
   the companion deletes the saved Drafts copy. On a device that is not `outbox::send_one` but the
-  bridge's `after_sent` (`app/rust/src/api/engine.rs:4504-4514`), so PR 0.2 moves that step into the
+  bridge's `after_sent` (`app/rust/src/engine/sending.rs`), so PR 0.2 moves that step into the
   runtime the companion shares.
 - **What is handed**: automatically, every Send later row whose time is beyond the Undo window
   (`undo = false`), whenever a companion is linked
@@ -473,7 +473,7 @@ the companion serves any request:
   neither send a message a device already took back nor resend one it had already sent;
 - move the companion's own rows (from the webmail) that are `queued`, `sending` or `unknown` to
   `unknown` with the error "restored from backup", with `claim` and `claimed_at` cleared (no sender of
-  the restored store holds them, and `Store::retry_outgoing`, `core/src/store.rs:6263-6269`, only takes a
+  the restored store holds them, and `Store::retry_outgoing`, `core/src/store/outgoing.rs`, only takes a
   row with no claim, while `expire_claims` keeps it), marked so that `settle_unknown` never requeues them
   (like an offered row): they may have gone, or been cancelled, after the backup was taken. The person
   sees them in the webmail's outbox with **Send again** or **Delete**. `refused` rows stay as they are;
@@ -516,8 +516,8 @@ store's `seq` is lower than the one in a small marker file it rewrites outside S
 ### The app on the web
 
 The Flutter app already separates drawing from data: `MailSource` (`app/lib/mail/mail_source.dart`)
-is implemented by `EngineMailSource` (`app/lib/mail/engine_source.dart:54`, through
-flutter_rust_bridge) and by `DemoMailSource` (`app/lib/mail/demo_source.dart:16`). The webmail adds a
+is implemented by `EngineMailSource` (`app/lib/mail/engine_source.dart`, through
+flutter_rust_bridge) and by `DemoMailSource` (`app/lib/mail/demo_source.dart`). The webmail adds a
 third, `CompanionMailSource`, which calls the companion's JSON API and listens to one WebSocket for
 the events the watchers already emit (`SyncEvent`). The API mirrors the bridge functions in
 `app/rust/src/api/` closely, so the companion's handlers are thin wrappers around the same engine
@@ -559,10 +559,10 @@ is why the webmail can be safer than a classic one.
 
 The "original layout" view needs HTML. On the devices it is the engine's cleaned document
 (`core/src/original.rs`: scripts, frames, forms, SVG, handlers removed; `default-src 'none'` CSP at
-`original.rs:212`) in a system web view (`app/lib/inbox/original_view.dart`). On the web:
+`original.rs`) in a system web view (`app/lib/inbox/original_view.dart`). On the web:
 
 1. The engine cleans the message with the same function and tests, in a **web variant**: the device
-   document sets `overflow-y:hidden` (`original.rs:215`) because the native web view is resized to its
+   document sets `overflow-y:hidden` (`original.rs`) because the native web view is resized to its
    content by script, and a scriptless opaque iframe can't be measured. The web variant scrolls itself
    (`overflow-y:auto`) inside a frame bounded by the viewport.
 2. The browser shows it in an `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">`:
@@ -596,7 +596,7 @@ The "original layout" view needs HTML. On the devices it is the engine's cleaned
    - accepts only `http`, `https` and `mailto` destinations (`mailto` opens compose in the app);
      anything else is shown as text and not followed;
    - shows the full destination and, when the link text names another host, the warning the app shows
-     today (`reading::suspicious`, `core/src/reading.rs:538`);
+     today (`reading::suspicious`, `core/src/reading.rs`);
    - never redirects by itself: the person clicks "Continue", a plain link with
      `rel="noopener noreferrer"` under `Referrer-Policy: no-referrer`.
 6. The content path lives on the companion's own hostname
@@ -687,7 +687,7 @@ in = owner), avoids cross-user isolation bugs, and matches the app (one person, 
   nothing to guess.
 - **Fallback: password + TOTP**, both required. Passwords at least 12 characters, checked against a
   local list of common passwords, kept as Argon2id (same parameters as the app lock PIN,
-  `core/src/app_lock.rs:19`: 19 MiB per hash). The last accepted TOTP time step is stored, so a code
+  `core/src/app_lock.rs`: 19 MiB per hash). The last accepted TOTP time step is stored, so a code
   can't be used twice.
 - **Recovery codes**: 10, each at least 128 bits with a short id prefix (the server finds the row by
   the id, then checks the Argon2id hash of the rest), single-use, shown once.
@@ -733,7 +733,7 @@ current members of the membership log (`core/src/space_log.rs`, `Member::sign`).
 refused at its next request.
 
 - Signed bytes: a domain-separation prefix (`piuma-companion-request-v1\0`), then one unambiguous
-  encoding of the fields (a JSON array, as `Entry::message` does in `core/src/space_log.rs:140`, or
+  encoding of the fields (a JSON array, as `Entry::message` does in `core/src/space_log.rs`, or
   length-prefixed fields; never plain concatenation): method, path, the canonical query, SHA-256 of the
   body, a timestamp, a random 128-bit nonce, the device id, and the **target**: the companion's device
   id and the host of its public URL. A request signed for one companion can't be replayed to another.
@@ -1124,9 +1124,9 @@ the companion never comes.
 | PR | Change | Where | Why now |
 |---|---|---|---|
 | 0.1 | A `Credentials` trait in `core` with the keychain implementation behind it | `app/rust/src/credentials.rs` → `core` trait + bridge impl | The runtime of PR 0.2 needs credentials without the bridge; a server backend becomes a new impl, not a fork |
-| 0.2 | Move the engine runtime (opened store, watcher registry, event sink, sender name) from statics in the bridge into a `piuma_core::runtime::Runtime` type that takes a `Credentials`; the bridge keeps one instance | `app/rust/src/api/engine.rs` (`ENGINE`, `WATCHERS`, `SYNC_SINK`, `outbox_sender`) → `core/src/` | The companion links `piuma-core`, not the FRB crate; also makes watchers testable without the bridge |
-| 0.3 | `Transport` gains an optional `changes()` (default: none); a space can have more than one transport: reads take the union, writes go to all; note ids namespaced per transport and `remove()` sent only to the issuer; the folder is primary, others best-effort; `relocate()` only on the folder | `core/src/space_sync.rs:93`, the pruning at `:634` and `:942` | Keeps the folder the transport of record while allowing a second one; tests with two `Memory` transports |
-| 0.4 | Outbox: an `owner` column (null = this device), `offer_nonce` and `keep_local` columns, and the `offering` and `handed` states. Old builds already read an unknown state as waiting (`State::from_column`) and never claim it (`claim_outgoing`/`due_outgoing` take only `queued`); the real work is giving the new states their own answers in `send_one`'s refusal match (`outbox.rs:216-223`, today they would read as "not yet") and in the bridge's deliver loop (`engine.rs:4241-4271`, today they would wait out the deadline); `Store::settle_unknown` never requeues (`sent == false`) a row with `owner` or `offer_nonce` set (nor one marked "restored from backup"); `Store::take_outgoing` (`store.rs:6039`) and the bridge's `take_outgoing` (`engine.rs:4357-4369`, today it would answer "already sent") get their own answer for `offering`/`handed` ("on your server: take it back first"); so does the bridge's `retry_outgoing` (`engine.rs:4437-4448`, today the store's refusal reads as "being sent"), and `Store::retry_outgoing` (any retry, whatever the state) clears `owner`, `offer_nonce`, `offer_epoch`, `offered_after_seq` and the "restored from backup" marker (a fresh local row), as does a refusal; `Store::settle_unknown` with `sent == true` reports whether its `DELETE` removed the row, and `outbox::settle_unknown` returns `Vec<outbox::Sent>` (with `saved` and `message_id`) for those only, so the caller runs `after_sent` for them; `UNSENT_STATES` (`store.rs:1764`, what account removal waits on) gains `offering` and `handed`. The row columns of the watermark (`offer_epoch`, `offered_after_seq`) land here too, unused until Phase 5; the per-companion watermark and the companion's history tables come with Phase 5 | `core/src/outbox.rs`, `core/src/store.rs` migration, `app/rust/src/api/engine.rs` | A migration now costs less than later; tests that no local sender, settle or take ever moves an `offering` or `handed` row, or an `unknown` one that was offered |
+| 0.2 | Move the engine runtime (opened store, watcher registry, event sink, sender name) from statics in the bridge into a `piuma_core::runtime::Runtime` type that takes a `Credentials`; the bridge keeps one instance | `app/rust/src/engine/` (`ENGINE`, `WATCHERS`, `SYNC_SINK`, `outbox_sender`) → `core/src/` | The companion links `piuma-core`, not the FRB crate; also makes watchers testable without the bridge |
+| 0.3 | `Transport` gains an optional `changes()` (default: none); a space can have more than one transport: reads take the union, writes go to all; note ids namespaced per transport and `remove()` sent only to the issuer; the folder is primary, others best-effort; `relocate()` only on the folder | `core/src/space_sync.rs`, where the round prunes | Keeps the folder the transport of record while allowing a second one; tests with two `Memory` transports |
+| 0.4 | Outbox: an `owner` column (null = this device), `offer_nonce` and `keep_local` columns, and the `offering` and `handed` states. Old builds already read an unknown state as waiting (`State::from_column`) and never claim it (`claim_outgoing`/`due_outgoing` take only `queued`); the real work is giving the new states their own answers in `send_one`'s refusal match (`outbox.rs`, today they would read as "not yet") and in the bridge's deliver loop (`engine/sending.rs`, today they would wait out the deadline); `Store::settle_unknown` never requeues (`sent == false`) a row with `owner` or `offer_nonce` set (nor one marked "restored from backup"); `Store::take_outgoing` (`store/outgoing.rs`) and the bridge's `take_outgoing` (`engine/sending.rs`, today it would answer "already sent") get their own answer for `offering`/`handed` ("on your server: take it back first"); so does the bridge's `retry_outgoing` (`engine/sending.rs`, today the store's refusal reads as "being sent"), and `Store::retry_outgoing` (any retry, whatever the state) clears `owner`, `offer_nonce`, `offer_epoch`, `offered_after_seq` and the "restored from backup" marker (a fresh local row), as does a refusal; `Store::settle_unknown` with `sent == true` reports whether its `DELETE` removed the row, and `outbox::settle_unknown` returns `Vec<outbox::Sent>` (with `saved` and `message_id`) for those only, so the caller runs `after_sent` for them; `UNSENT_STATES` (`store/accounts.rs`, what account removal waits on) gains `offering` and `handed`. The row columns of the watermark (`offer_epoch`, `offered_after_seq`) land here too, unused until Phase 5; the per-companion watermark and the companion's history tables come with Phase 5 | `core/src/outbox.rs`, `core/src/store/migrate.rs`, `app/rust/src/engine/sending.rs` | A migration now costs less than later; tests that no local sender, settle or take ever moves an `offering` or `handed` row, or an `unknown` one that was offered |
 | 0.5 | Membership notices and history: every device keeps a local append-only device directory (id, first-seen name, kind and time); shows a notice when the log gains an `Add`, `Remove` or `Phrase` entry, naming the signer from that directory, with "unlink" from the notice; Settings › Devices & sync lists the log's entries with first-seen times. Mockup first (`CONTRIBUTING.md`). (Replaces the member-roles PR of the first draft, dropped with [D5](#d5-the-companion-is-a-full-member-of-the-sync-space).) | `core/src/space_log.rs` (reading entries and signers), `core/src/store.rs` (directory), `app/lib/settings/sync_page.dart` | The main mitigation for a full-member companion must exist before one joins any space; it also helps today against a lost or stolen device |
 | 0.6 | Start web-readiness of `app/`: conditional imports for the ~22 files using `dart:io`/`dart:ffi`; a minimal `app/web/` scaffold (an `index.html` that loads `flutter_bootstrap.js` as a file, no inline script, built with no service worker) so the build can run; a non-blocking CI job `flutter build web` (Phase 3 step 9 finishes it) | `app/lib/**`, `app/web/`, `.github/workflows/` | Stops new code from adding web blockers; no behaviour change on devices |
 | 0.7 | One safe HTTP client for every fetch a message can cause: images, sender pictures, one-click unsubscribe ([Remote images on the server](#remote-images-on-the-server)): resolve and pin, refuse private and reserved ranges, redirects re-checked per hop, `.no_proxy()` | new module in `core/src/`, `images.rs`, `pictures.rs`, `newsletter.rs` | Required before Phase 3 step 10 |

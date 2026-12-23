@@ -905,7 +905,7 @@ class _PhoneList extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Transform.translate(
-                offset: towardStart(context, 10),
+                offset: const Offset(-10, 0),
                 child: PiumaPressable(
                   onTap: onBack,
                   semanticLabel: l.inbox,

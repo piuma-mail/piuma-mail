@@ -174,7 +174,7 @@ class _ListHeader extends StatelessWidget {
         children: [
           if (picked > 0) ...[
             Transform.translate(
-              offset: towardStart(context, 8),
+              offset: const Offset(-8, 0),
               child: Semantics(
                 checked: picked >= total,
                 mixed: picked < total,

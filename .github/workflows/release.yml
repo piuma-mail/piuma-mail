@@ -57,6 +57,11 @@ name: Release
 #     reviewers): the upload and publish jobs wait for approval. Until the
 #     environments exist GitHub creates empty ones on the first run: the
 #     jobs then run without waiting and find no signing secrets.
+#   repository secret:
+#     PIUMA_OAUTH_CLIENTS      the build's own Microsoft and Google sign-in
+#                              clients (CONTRIBUTING.md › Giving a build its
+#                              clients); none when unset. Not a signing
+#                              secret: compile jobs read it
 #   repository variables:
 #     PIUMA_MACOS_SIGNING      "true" to sign and notarise for macOS; else
 #                              the release ships an ad-hoc signed app
@@ -159,14 +164,27 @@ jobs:
 
       - name: Release notes
         run: |
-          since=$(git tag --list 'v*' --merged HEAD --sort=-creatordate | head -1)
-          range="${since:+$since..}HEAD"
-          [ -n "$since" ] || range="HEAD~20..HEAD"
-          git log --first-parent --merges --grep='^Merge pull request' --format=%H "$range" |
-            while read -r c; do
-              title=$(git log -1 --format=%b "$c" | grep -m1 '[^[:space:]]' || true)
-              [ -n "$title" ] && echo "- $title"
-            done > "$RUNNER_TEMP/notes.md"
+          # An early release, too, says what changed since the last beta.
+          # (sed reads to the end: head would break git's pipe.)
+          since=$(git tag --list 'v*' --merged HEAD --sort=-creatordate | sed -n 1p)
+          if [ -n "$since" ]; then range=("$since..HEAD"); else range=(-n 20 HEAD); fi
+          notes=docs/release-notes.md
+          # Written by hand, when they changed since the last release.
+          if [ -s "$notes" ] && { [ -z "$since" ] || ! git diff --quiet "$since" HEAD -- "$notes"; }; then
+            cp "$notes" "$RUNNER_TEMP/notes.md"
+          else
+            # Else the title of each pull request: the body's first line of
+            # a merge commit, the subject of a squashed one.
+            git log --first-parent --format=%H "${range[@]}" |
+              while read -r c; do
+                title=$(git log -1 --format=%s "$c")
+                case "$title" in
+                  "Merge pull request"*) title=$(git log -1 --format=%b "$c" | grep -m1 '[^[:space:]]' || true) ;;
+                  *) title=$(printf '%s' "$title" | sed -E 's/ \(#[0-9]+\)$//') ;;
+                esac
+                [ -z "$title" ] || echo "- $title"
+              done > "$RUNNER_TEMP/notes.md"
+          fi
           [ -s "$RUNNER_TEMP/notes.md" ] || echo "- Small fixes and improvements." > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
 
@@ -237,6 +255,14 @@ jobs:
             echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
             echo "Reports go to $RELAY"
           fi
+      # The OAuth clients of this build (secret PIUMA_OAUTH_CLIENTS), read by
+      # the engine and the Android manifest at compile time. They end up in
+      # the app, so they protect nothing; a secret keeps them out of the log.
+      - name: OAuth clients
+        env:
+          CLIENTS: ${{ secrets.PIUMA_OAUTH_CLIENTS }}
+        shell: bash
+        run: bash tools/ci-oauth-clients.sh
       - name: Build
         env:
           PIUMA_UPDATE_URL: ${{ needs.gate.outputs.feed }}
@@ -432,6 +458,14 @@ jobs:
             echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
             echo "Reports go to $RELAY"
           fi
+      # The OAuth clients of this build (secret PIUMA_OAUTH_CLIENTS), read by
+      # the engine and the Android manifest at compile time. They end up in
+      # the app, so they protect nothing; a secret keeps them out of the log.
+      - name: OAuth clients
+        env:
+          CLIENTS: ${{ secrets.PIUMA_OAUTH_CLIENTS }}
+        shell: bash
+        run: bash tools/ci-oauth-clients.sh
       - name: APK
         working-directory: app
         env:
@@ -560,6 +594,14 @@ jobs:
             echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
             echo "Reports go to $RELAY"
           fi
+      # The OAuth clients of this build (secret PIUMA_OAUTH_CLIENTS), read by
+      # the engine and the Android manifest at compile time. They end up in
+      # the app, so they protect nothing; a secret keeps them out of the log.
+      - name: OAuth clients
+        env:
+          CLIENTS: ${{ secrets.PIUMA_OAUTH_CLIENTS }}
+        shell: bash
+        run: bash tools/ci-oauth-clients.sh
       - name: Build
         working-directory: app
         env:
@@ -621,6 +663,14 @@ jobs:
             echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
             echo "Reports go to $RELAY"
           fi
+      # The OAuth clients of this build (secret PIUMA_OAUTH_CLIENTS), read by
+      # the engine and the Android manifest at compile time. They end up in
+      # the app, so they protect nothing; a secret keeps them out of the log.
+      - name: OAuth clients
+        env:
+          CLIENTS: ${{ secrets.PIUMA_OAUTH_CLIENTS }}
+        shell: bash
+        run: bash tools/ci-oauth-clients.sh
       - name: Build
         working-directory: app
         env:

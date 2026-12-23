@@ -826,12 +826,6 @@ abstract class AppLocalizations {
   /// **'Archived'**
   String get archived;
 
-  /// No description provided for @movedToTrash.
-  ///
-  /// In en, this message translates to:
-  /// **'Moved to Trash'**
-  String get movedToTrash;
-
   /// No description provided for @actionFailed.
   ///
   /// In en, this message translates to:
@@ -2860,12 +2854,6 @@ abstract class AppLocalizations {
   /// **'Vault, {status}'**
   String vaultTileLabel(String status);
 
-  /// No description provided for @vaultSidebarLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Vault, {count} waiting'**
-  String vaultSidebarLabel(int count);
-
   /// No description provided for @vaultDue.
   ///
   /// In en, this message translates to:
@@ -3508,23 +3496,11 @@ abstract class AppLocalizations {
   /// **'No emails from them on this device yet.'**
   String get senderNoMail;
 
-  /// No description provided for @senderMutedToast.
-  ///
-  /// In en, this message translates to:
-  /// **'No more notifications from {name}'**
-  String senderMutedToast(String name);
-
   /// No description provided for @newslettersDoArchive.
   ///
   /// In en, this message translates to:
   /// **'archive'**
   String get newslettersDoArchive;
-
-  /// No description provided for @foldersHeading.
-  ///
-  /// In en, this message translates to:
-  /// **'Folders'**
-  String get foldersHeading;
 
   /// No description provided for @foldersNone.
   ///
@@ -3879,12 +3855,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show availability'**
   String get calShowAvailability;
-
-  /// No description provided for @calAvailabilityShort.
-  ///
-  /// In en, this message translates to:
-  /// **'availability'**
-  String get calAvailabilityShort;
 
   /// No description provided for @calAvailabilityFor.
   ///
@@ -5332,12 +5302,6 @@ abstract class AppLocalizations {
   /// **'No groups yet. A group gathers addresses, even from different accounts, under one color and one signature.'**
   String get groupsNone;
 
-  /// No description provided for @groupsCount.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =0{None} other{{count}}}'**
-  String groupsCount(int count);
-
   /// No description provided for @groupAddresses.
   ///
   /// In en, this message translates to:
@@ -5602,12 +5566,6 @@ abstract class AppLocalizations {
   /// **'{addresses, plural, =1{1 address} other{{addresses} addresses}} · {unread} unread'**
   String groupUnreadLine(int addresses, int unread);
 
-  /// No description provided for @groupsAllLine.
-  ///
-  /// In en, this message translates to:
-  /// **'{groups, plural, =1{1 group} other{{groups} groups}} · {addresses, plural, =1{1 address} other{{addresses} addresses}} · {unread} unread'**
-  String groupsAllLine(int groups, int addresses, int unread);
-
   /// No description provided for @groupOnly.
   ///
   /// In en, this message translates to:
@@ -5661,12 +5619,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Devices & sync'**
   String get syncTitle;
-
-  /// No description provided for @syncSubtitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Your settings on every device, end-to-end encrypted'**
-  String get syncSubtitle;
 
   /// No description provided for @syncOff.
   ///
@@ -6742,24 +6694,6 @@ abstract class AppLocalizations {
   /// **'Original layout'**
   String get originalLayout;
 
-  /// No description provided for @originalLayoutBar.
-  ///
-  /// In en, this message translates to:
-  /// **'Original layout · images and links follow your privacy settings'**
-  String get originalLayoutBar;
-
-  /// No description provided for @backToReadingView.
-  ///
-  /// In en, this message translates to:
-  /// **'Back to reading view'**
-  String get backToReadingView;
-
-  /// No description provided for @readingView.
-  ///
-  /// In en, this message translates to:
-  /// **'Reading view'**
-  String get readingView;
-
   /// No description provided for @replyFromLabel.
   ///
   /// In en, this message translates to:
@@ -7695,12 +7629,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{address} · rings as usual'**
   String quietRingsAsUsual(String address);
-
-  /// No description provided for @quietAccountsHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Accounts switched off ring as usual in the quiet hours.'**
-  String get quietAccountsHint;
 
   /// No description provided for @languageName.
   ///
@@ -9091,7 +9019,7 @@ abstract class AppLocalizations {
   /// No description provided for @bundledReleaseNotes.
   ///
   /// In en, this message translates to:
-  /// **'## Mail, made light\n- Original email layouts with single-page scrolling and image controls\n- Formatting bar and full-editor switch in replies\n- Deliberate horizontal mail swipes\n- Sender warnings for brand impersonation and look-alike domains\n- Vault monthly CSV export with merchant VAT numbers'**
+  /// **'## Mail, made light\n- Simpler: local rules and the special handling of Italian certified mail are gone\n- Contacts from your account’s own server in recipient suggestions\n- Drafts, the outbox and scheduled messages are safer\n- Piuma Sync is more reliable, and says when something went wrong\n- Everything can be reached from the keyboard\n- Starred, Waiting and Snoozed open faster in large mailboxes'**
   String get bundledReleaseNotes;
 
   /// No description provided for @syncHeldTitle.
@@ -10054,12 +9982,6 @@ abstract class AppLocalizations {
   /// **'Conversation unmuted'**
   String get conversationUnmuted;
 
-  /// No description provided for @conversationMutedLine.
-  ///
-  /// In en, this message translates to:
-  /// **'Muted'**
-  String get conversationMutedLine;
-
   /// No description provided for @forwardFilesTitle.
   ///
   /// In en, this message translates to:
@@ -10221,12 +10143,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{name} and {count, plural, =1{1 other} other{{count} others}}'**
   String replyAllNames(String name, int count);
-
-  /// No description provided for @replyAllOthers.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{and 1 other} other{and {count} others}}'**
-  String replyAllOthers(int count);
 
   /// No description provided for @shortcutNextEmail.
   ///
@@ -10491,18 +10407,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Starred'**
   String get messageStarred;
-
-  /// No description provided for @starredMany.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Starred} other{{count} conversations starred}}'**
-  String starredMany(int count);
-
-  /// No description provided for @unstarredMany.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Star removed} other{Stars removed from {count} conversations}}'**
-  String unstarredMany(int count);
 
   /// No description provided for @starFailed.
   ///
@@ -12043,13 +11947,13 @@ abstract class AppLocalizations {
   /// No description provided for @contactsGoogleAppPasswordPhone.
   ///
   /// In en, this message translates to:
-  /// **'You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.'**
+  /// **'You can use your phone’s own contacts in Settings › Privacy & security. Your mail keeps working either way.'**
   String get contactsGoogleAppPasswordPhone;
 
   /// No description provided for @contactsGoogleAppPasswordDesktop.
   ///
   /// In en, this message translates to:
-  /// **'Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way.'**
+  /// **'On your phone, Piuma can use the phone’s own contacts instead. Your mail keeps working either way.'**
   String get contactsGoogleAppPasswordDesktop;
 }
 

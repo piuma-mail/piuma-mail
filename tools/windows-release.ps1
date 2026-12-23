@@ -12,7 +12,7 @@
 #       [-Stage all|build|pack] [-Channel beta|canary] [-Build N] [-Notes notes.md]
 #
 #   -Stage build   only `flutter build windows` (the workflow's build job,
-#                  which holds no secret)
+#                  which holds no signing secret)
 #   -Stage pack    only packaging and signing, from a build already in
 #                  app\build\windows\<arch>\runner\Release (the workflow's
 #                  pack job, which runs no compiler)

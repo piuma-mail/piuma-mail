@@ -3,7 +3,7 @@ name: TestFlight
 # Manual iOS and iPadOS TestFlight build and upload (`workflow_dispatch`).
 #
 # Keeps the same build/sign boundary as `.github/workflows/release.yml`:
-# - `ios-build` runs with zero secrets and read-only permissions, compiles
+# - `ios-build` runs with no signing secrets and read-only permissions, compiles
 #   Flutter + Rust (`aarch64-apple-ios`) + CocoaPods into an unsigned
 #   `.xcarchive`, and uploads it as a short-lived artifact.
 # - `ios-testflight` compiles nothing. It runs in the `signing` environment
@@ -17,6 +17,8 @@ name: TestFlight
 #   repository variable:
 #     PIUMA_IOS_TESTFLIGHT            "true" to run the signing and upload job
 #     PIUMA_REPORT_RELAY              optional fork report relay address
+#   repository secret:
+#     PIUMA_OAUTH_CLIENTS             optional sign-in clients compiled into the app
 #   environment "signing" (deployment branches: main only):
 #     APPLE_IOS_DIST_CERT_P12_B64     Apple Distribution cert + key (.p12, base64)
 #     APPLE_IOS_DIST_CERT_PASSWORD    password for that .p12
@@ -109,6 +111,14 @@ jobs:
             echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
             echo "Reports go to $RELAY"
           fi
+      # The OAuth clients of this build (secret PIUMA_OAUTH_CLIENTS), read by
+      # the engine at compile time. They end up in the app, so they protect
+      # nothing; a secret keeps them out of the log.
+      - name: OAuth clients
+        env:
+          CLIENTS: ${{ secrets.PIUMA_OAUTH_CLIENTS }}
+        shell: bash
+        run: bash tools/ci-oauth-clients.sh
 
       - name: Build unsigned iOS archive
         working-directory: app

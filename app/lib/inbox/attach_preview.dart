@@ -836,12 +836,10 @@ class _AttachPreviewState extends State<AttachPreview> {
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): close,
-        // A PDF's pages turn physically, like its buttons and the swipe;
-        // the photo strip runs the way the layout does.
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-            _pdf ? _turn(_page - 1) : _step(isRtl(context) ? 1 : -1),
+            _pdf ? _turn(_page - 1) : _step(-1),
         const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-            _pdf ? _turn(_page + 1) : _step(isRtl(context) ? -1 : 1),
+            _pdf ? _turn(_page + 1) : _step(1),
       },
       child: Focus(
         autofocus: true,

@@ -72,7 +72,7 @@ Beta builds are published as GitHub prereleases, tagged `v0.1.0-beta.N`, on the 
 | Android | `PiumaMail-android-arm64.apk` | 64-bit ARM phones. Signed with the project's beta key, so each beta installs over the previous one. |
 | macOS | `PiumaMail-macos-universal-unsigned.zip` | Universal app for Apple silicon and Intel Macs. Not signed with an Apple Developer ID yet: on first launch macOS says it could not verify the app; open it from System Settings › Privacy & Security › **Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/Piuma Mail.app"`. After each update macOS asks again for Keychain access to your saved passwords. |
 | Linux (x86_64) | `PiumaMail-linux-x86_64.AppImage` | 64-bit Intel and AMD PCs. Make the file executable (`chmod +x`) and run it. |
-| iOS | — | No builds yet: [build from source](#build-from-source). |
+| iPhone and iPad | — | No public builds yet; TestFlight is being prepared. Until then, [build from source](#build-from-source). |
 
 To keep the Android app up to date, add this repository to [Obtainium](https://github.com/ImranR98/Obtainium) and turn on **Include prereleases**; otherwise download each new APK by hand.
 
@@ -152,7 +152,7 @@ This describes implementations in this repository, not a tested-provider list. M
 | Mail connections | IMAP/SMTP, JMAP, account discovery and manual setup | Validate real-provider behavior; do not assume every provider or authentication method works |
 | Everyday mail | Unified inbox, reading, composing, drafts, attachments, search, archive and Undo | Core flows remain in development; test with a disposable mailbox before relying on them |
 | Organization | Newsletters, Vault, labels, snooze and attachment views | Coverage varies by feature and provider |
-| Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows, Android, Linux (AppImage) and macOS (not yet signed with a Developer ID); iOS is build-from-source, and iPhone/iPad readiness is not claimed |
+| Platforms | Windows, macOS, Linux, Android and iOS projects; desktop, phone and tablet layouts | Beta builds exist for Windows, Android, Linux (AppImage) and macOS (not yet signed with a Developer ID); iPhone and iPad have a TestFlight workflow but no published build yet |
 | Updates | The Windows app updates itself from GitHub prereleases | Android updates come from a new APK (by hand or through Obtainium) |
 | Microsoft 365 / Proton | Dedicated Graph and Bridge flows deferred | Not advertised as available integrations |
 | Optional companion | A future direction for instant iPhone notifications and reliable sending while the app is closed | Not an available service or a current dependency |
