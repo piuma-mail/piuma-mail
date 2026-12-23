@@ -2140,6 +2140,10 @@ class AppLocalizationsFr extends AppLocalizations {
       'Envoyé depuis cet appareil à cette heure-là. S’il est éteint, l’envoi part dès qu’il se rallume.';
 
   @override
+  String get sendLaterNoteIos =>
+      'Envoyé lorsque Piuma est ouverte. Piuma n’utilise aucun serveur intermédiaire : si l’app est fermée à cette heure-là, l’envoi part dès son ouverture.';
+
+  @override
   String scheduledToast(String when) {
     return 'Programmé pour $when';
   }

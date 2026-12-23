@@ -547,6 +547,7 @@
   "scheduleOn": "Programma per {day} alle {time}",
   "@scheduleOn": {"placeholders": {"day": {"type": "String"}, "time": {"type": "String"}}},
   "sendLaterNote": "La invia questo dispositivo a quell’ora. Se è spento, parte appena si riaccende.",
+  "sendLaterNoteIos": "Parte quando Piuma è aperta. Piuma non usa server propri: se a quell’ora l’app è chiusa, la invia appena la riapri.",
   "scheduledToast": "Programmata per {when}",
   "@scheduledToast": {"placeholders": {"when": {"type": "String"}}},
   "paletteLabel": "Palette comandi",

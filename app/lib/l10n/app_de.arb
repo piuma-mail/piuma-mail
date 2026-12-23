@@ -538,6 +538,7 @@
   "scheduleTomorrow": "Für morgen um {time} planen",
   "scheduleOn": "Für {day} um {time} planen",
   "sendLaterNote": "Wird zu dieser Zeit von diesem Gerät gesendet. Ist es dann aus, geht sie raus, sobald es wieder an ist.",
+  "sendLaterNoteIos": "Wird gesendet, wenn Piuma geöffnet ist. Da Piuma keinen eigenen Server nutzt, geht sie raus, sobald du die App danach öffnest.",
   "scheduledToast": "Geplant für {when}",
   "paletteLabel": "Befehlspalette",
   "paletteHint": "Suchen oder Befehl ausführen",

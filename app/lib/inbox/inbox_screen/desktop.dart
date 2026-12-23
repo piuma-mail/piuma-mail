@@ -11,155 +11,161 @@ extension _InboxDesktop on _InboxScreenState {
     _stacked = _tabletTall || (!_tablet && width < stackBelow);
     return Scaffold(
       backgroundColor: c.bg,
-      body: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_tabletTall)
-            const SizedBox.shrink()
-          else if (_tablet)
-            TabletRail(
-              accounts: widget.source.accounts,
-              folder: _folder,
-              unread: _unread,
-              account: _account,
-              mailbox: _mailbox != null,
-              onCompose: _openCompose,
-              onFolder: _showFolder,
-              onAccounts: _openAccounts,
-            )
-          else
-            SizedBox(
-              width: rail ? Sidebar.railWidth : 240,
-              child: Sidebar(
-                rail: rail,
+      body: SafeArea(
+        top: _tablet || _tabletTall,
+        bottom: _tablet || _tabletTall,
+        left: false,
+        right: false,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_tabletTall)
+              const SizedBox.shrink()
+            else if (_tablet)
+              TabletRail(
                 accounts: widget.source.accounts,
-                unread: _unread,
-                drafts: _drafts,
-                snoozed: _snoozed > 0 ? _snoozed : null,
-                waiting: _waiting.all > 0 ? _waiting.long : null,
-                onAddAccount: widget.onAddAccount,
-                onCompose: _openCompose,
-                onSearch: _openSearch,
-                onSettings: () => _openSettings(),
                 folder: _folder,
-                onFolder: _showFolder,
+                unread: _unread,
                 account: _account,
-                onAccount: _showAccount,
-                folders: _ownFolders,
-                mailbox: _mailbox,
-                onMailbox: _showMailbox,
-                groups: _groups,
-                groupUnread: _groupUnread,
-                group: _listGroup,
-                onGroup: _showGroup,
-                onNewGroup: () =>
-                    _openSettings(section: SettingsSection.groups),
-                labels: _labels,
-                label: _folder == MailFolder.label ? _labelKeyword : null,
-                onLabel: _showLabel,
-                onNewLabel: () =>
-                    showLabelEditor(context, source: widget.source),
-                savedSearches: _saved,
-                onSavedSearch: (s) => _openSearch(s.query),
-                onEditSavedSearch: (s) => showSavedSearchEditor(
-                  context,
-                  source: widget.source,
-                  saved: s,
-                ),
-                newsletters: _letters.$1 > 0 ? _letters.$2 : null,
-                vault: _hasVault
-                    ? VaultView(_vaultCards, widget.now()).waiting
-                    : null,
-                attachments: _files.isNotEmpty
-                    ? newFiles(_files, widget.now())
-                    : null,
-                syncedDevices: _synced,
-                starred: _starred > 0 ? _starred : null,
-                onDropRows: _dropRows,
-              ),
-            ),
-          Expanded(
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: _tabletTall && _boardShown
-                      // The boards have no list header: the sections
-                      // sit over them.
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            ColoredBox(
-                              color: c.surface,
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  20,
-                                  24,
-                                  20,
-                                  12,
-                                ),
-                                child: _tallSections(),
-                              ),
-                            ),
-                            Expanded(child: _main(context, rail: rail)),
-                          ],
-                        )
-                      : _main(context, rail: rail),
-                ),
-                if (_searching) ...[
-                  Positioned.fill(
-                    child: GestureDetector(
-                      onTap: _closeSearch,
-                      child: ColoredBox(color: c.scrim),
-                    ),
+                mailbox: _mailbox != null,
+                onCompose: _openCompose,
+                onFolder: _showFolder,
+                onAccounts: _openAccounts,
+              )
+            else
+              SizedBox(
+                width: rail ? Sidebar.railWidth : 240,
+                child: Sidebar(
+                  rail: rail,
+                  accounts: widget.source.accounts,
+                  unread: _unread,
+                  drafts: _drafts,
+                  snoozed: _snoozed > 0 ? _snoozed : null,
+                  waiting: _waiting.all > 0 ? _waiting.long : null,
+                  onAddAccount: widget.onAddAccount,
+                  onCompose: _openCompose,
+                  onSearch: _openSearch,
+                  onSettings: () => _openSettings(),
+                  folder: _folder,
+                  onFolder: _showFolder,
+                  account: _account,
+                  onAccount: _showAccount,
+                  folders: _ownFolders,
+                  mailbox: _mailbox,
+                  onMailbox: _showMailbox,
+                  groups: _groups,
+                  groupUnread: _groupUnread,
+                  group: _listGroup,
+                  onGroup: _showGroup,
+                  onNewGroup: () =>
+                      _openSettings(section: SettingsSection.groups),
+                  labels: _labels,
+                  label: _folder == MailFolder.label ? _labelKeyword : null,
+                  onLabel: _showLabel,
+                  onNewLabel: () =>
+                      showLabelEditor(context, source: widget.source),
+                  savedSearches: _saved,
+                  onSavedSearch: (s) => _openSearch(s.query),
+                  onEditSavedSearch: (s) => showSavedSearchEditor(
+                    context,
+                    source: widget.source,
+                    saved: s,
                   ),
+                  newsletters: _letters.$1 > 0 ? _letters.$2 : null,
+                  vault: _hasVault
+                      ? VaultView(_vaultCards, widget.now()).waiting
+                      : null,
+                  attachments: _files.isNotEmpty
+                      ? newFiles(_files, widget.now())
+                      : null,
+                  syncedDevices: _synced,
+                  starred: _starred > 0 ? _starred : null,
+                  onDropRows: _dropRows,
+                ),
+              ),
+            Expanded(
+              child: Stack(
+                children: [
                   Positioned.fill(
-                    child: Padding(
-                      padding: const EdgeInsets.all(18),
-                      child: Center(
-                        child: PiumaEnter(
-                          child: SearchPanel(
-                            key: ValueKey(_searchQuery),
-                            source: widget.source,
-                            now: widget.now,
-                            initialQuery: _searchQuery,
-                            initialAccount: _account,
-                            initialGroup: _groupOf(_listGroup),
-                            onClose: _closeSearch,
-                            onOpen: _openFound,
-                            onReply: (row, body) {
-                              _closeSearch();
-                              _reply(row, body);
-                            },
-                            onArchive: (row) =>
-                                _act([row], MessageAction.archive),
-                            onOpenWindow: widget.onOpenWindow,
+                    child: _tabletTall && _boardShown
+                        // The boards have no list header: the sections
+                        // sit over them.
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ColoredBox(
+                                color: c.surface,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    20,
+                                    24,
+                                    20,
+                                    12,
+                                  ),
+                                  child: _tallSections(),
+                                ),
+                              ),
+                              Expanded(child: _main(context, rail: rail)),
+                            ],
+                          )
+                        : _main(context, rail: rail),
+                  ),
+                  if (_searching) ...[
+                    Positioned.fill(
+                      child: GestureDetector(
+                        onTap: _closeSearch,
+                        child: ColoredBox(color: c.scrim),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Center(
+                          child: PiumaEnter(
+                            child: SearchPanel(
+                              key: ValueKey(_searchQuery),
+                              source: widget.source,
+                              now: widget.now,
+                              initialQuery: _searchQuery,
+                              initialAccount: _account,
+                              initialGroup: _groupOf(_listGroup),
+                              onClose: _closeSearch,
+                              onOpen: _openFound,
+                              onReply: (row, body) {
+                                _closeSearch();
+                                _reply(row, body);
+                              },
+                              onArchive: (row) =>
+                                  _act([row], MessageAction.archive),
+                              onOpenWindow: widget.onOpenWindow,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ],
-                if (_palette) ...[
-                  Positioned.fill(
-                    child: GestureDetector(
-                      onTap: _closePalette,
-                      child: ColoredBox(color: c.scrim),
-                    ),
-                  ),
-                  Positioned.fill(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 110, 16, 16),
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: PiumaEnter(child: _commandPalette(context)),
+                  ],
+                  if (_palette) ...[
+                    Positioned.fill(
+                      child: GestureDetector(
+                        onTap: _closePalette,
+                        child: ColoredBox(color: c.scrim),
                       ),
                     ),
-                  ),
+                    Positioned.fill(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 110, 16, 16),
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: PiumaEnter(child: _commandPalette(context)),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -2135,6 +2135,10 @@ class AppLocalizationsDe extends AppLocalizations {
       'Wird zu dieser Zeit von diesem Gerät gesendet. Ist es dann aus, geht sie raus, sobald es wieder an ist.';
 
   @override
+  String get sendLaterNoteIos =>
+      'Wird gesendet, wenn Piuma geöffnet ist. Da Piuma keinen eigenen Server nutzt, geht sie raus, sobald du die App danach öffnest.';
+
+  @override
   String scheduledToast(String when) {
     return 'Geplant für $when';
   }

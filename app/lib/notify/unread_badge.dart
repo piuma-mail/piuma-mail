@@ -1,11 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// How many emails are unread, where the system shows it: the Dock's badge
-/// on macOS, an overlay on the taskbar button on Windows, the window's
-/// title on Linux ("Piuma Mail (3)"). On Android the notifications carry
-/// it (`AndroidNotificationDetails.number`), for launchers that show a
-/// count. A platform without the channel (tests, the web) ignores it.
+/// How many emails are unread, where the system shows it: the app icon's
+/// badge on iOS and the Dock on macOS, an overlay on the taskbar button on
+/// Windows, the window's title on Linux ("Piuma Mail (3)"). On Android the
+/// notifications carry it (`AndroidNotificationDetails.number`), for
+/// launchers that show a count. A platform without the channel (tests, the
+/// web) ignores it.
 class UnreadBadge {
   UnreadBadge._();
 

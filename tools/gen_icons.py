@@ -216,6 +216,11 @@ def main() -> None:
         px = Image.open(png).size[0]
         flat(draw(px, radius=0)).save(png)
 
+    # iOS launch screen and App Lock cover: rounded mark over systemBackground.
+    launch_dir = APP / "ios" / "Runner" / "Assets.xcassets" / "LaunchImage.imageset"
+    for name, px in {"LaunchImage.png": 80, "LaunchImage@2x.png": 160, "LaunchImage@3x.png": 240}.items():
+        draw(px).save(launch_dir / name)
+
     # macOS: the tile sits inside the canvas, with the usual shadow room.
     for png in (APP / "macos" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset").glob("*.png"):
         px = Image.open(png).size[0]

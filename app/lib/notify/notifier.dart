@@ -213,20 +213,91 @@ abstract class Notifier {
 
 Notifier notifier = SystemNotifier();
 
-/// Asks Android 13 and later to allow notices; elsewhere nothing to ask.
-/// Tests replace it.
+/// Whether this platform asks for notification permission after the first
+/// account is added (rather than at launch before onboarding).
+bool get needsDarwinNoticePrompt =>
+    !kIsWeb && (Platform.isIOS || Platform.isMacOS);
+
+/// Asks Android 13+, iOS and macOS to allow notices; elsewhere nothing to
+/// ask. Tests replace it.
 Future<void> Function() askNoticePermission = () async {
-  if (kIsWeb || !Platform.isAndroid) return;
+  if (kIsWeb) return;
   try {
-    await FlutterLocalNotificationsPlugin()
-        .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin
-        >()
-        ?.requestNotificationsPermission();
+    final plugin = FlutterLocalNotificationsPlugin();
+    if (Platform.isAndroid) {
+      await plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >()
+          ?.requestNotificationsPermission();
+    } else if (Platform.isIOS) {
+      await plugin
+          .resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin
+          >()
+          ?.requestPermissions(alert: true, badge: true, sound: true);
+    } else if (Platform.isMacOS) {
+      await plugin
+          .resolvePlatformSpecificImplementation<
+            MacOSFlutterLocalNotificationsPlugin
+          >()
+          ?.requestPermissions(alert: true, badge: true, sound: true);
+    }
   } catch (_) {
-    // Asked another time from Android's own settings.
+    // Asked another time from the system's own settings.
   }
 };
+
+/// Darwin notification setup: never prompts before onboarding (permissions
+/// are requested via [askNoticePermission] after the first account is
+/// connected), and every mutating notification action requires unlocking
+/// the device so mail cannot be altered from a locked Lock Screen.
+@visibleForTesting
+DarwinInitializationSettings darwinNotificationSettings(
+  NoticeButtons? buttons,
+) => DarwinInitializationSettings(
+  requestAlertPermission: false,
+  requestBadgePermission: false,
+  requestSoundPermission: false,
+  notificationCategories: [
+    if (buttons != null)
+      DarwinNotificationCategory(
+        'mail',
+        actions: [
+          DarwinNotificationAction.text(
+            'reply',
+            buttons.reply,
+            buttonTitle: buttons.send,
+            placeholder: buttons.replyHint,
+            options: {DarwinNotificationActionOption.authenticationRequired},
+          ),
+          DarwinNotificationAction.plain(
+            'archive',
+            buttons.archive,
+            options: {DarwinNotificationActionOption.authenticationRequired},
+          ),
+          DarwinNotificationAction.plain(
+            'snooze',
+            buttons.snooze,
+            options: {DarwinNotificationActionOption.authenticationRequired},
+          ),
+          DarwinNotificationAction.plain(
+            'read',
+            buttons.markRead,
+            options: {DarwinNotificationActionOption.authenticationRequired},
+          ),
+          DarwinNotificationAction.plain(
+            'delete',
+            buttons.delete,
+            options: {
+              DarwinNotificationActionOption.destructive,
+              DarwinNotificationActionOption.authenticationRequired,
+            },
+          ),
+        ],
+      ),
+  ],
+);
 
 /// The app's icon, installed next to the program (`windows/CMakeLists.txt`).
 String? _windowsIcon() {
@@ -258,30 +329,7 @@ class SystemNotifier implements Notifier {
     void respond(NotificationResponse r) =>
         unawaited(handleNoticeResponse(r, onOpen: onOpen, buttons: buttons));
 
-    final darwin = DarwinInitializationSettings(
-      notificationCategories: [
-        if (buttons != null)
-          DarwinNotificationCategory(
-            'mail',
-            actions: [
-              DarwinNotificationAction.text(
-                'reply',
-                buttons.reply,
-                buttonTitle: buttons.send,
-                placeholder: buttons.replyHint,
-              ),
-              DarwinNotificationAction.plain('archive', buttons.archive),
-              DarwinNotificationAction.plain('snooze', buttons.snooze),
-              DarwinNotificationAction.plain('read', buttons.markRead),
-              DarwinNotificationAction.plain(
-                'delete',
-                buttons.delete,
-                options: {DarwinNotificationActionOption.destructive},
-              ),
-            ],
-          ),
-      ],
-    );
+    final darwin = darwinNotificationSettings(buttons);
     try {
       _ready =
           await _plugin.initialize(

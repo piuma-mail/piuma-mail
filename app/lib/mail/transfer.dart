@@ -229,10 +229,16 @@ mixin TransferExtras {
   bool _cancelled = false;
   TransferJob? _job;
 
-  /// Where a written file settles: a phone's moves into Downloads (a
-  /// content:// address comes back); elsewhere it stays. Tests replace it.
-  static Future<String> Function(String path) settle = (path) async =>
-      await PhoneFiles.toDownloads(path) ?? path;
+  /// Where a written file settles: on Android it moves into Downloads (a
+  /// content:// address comes back); on iOS it opens the Share Sheet
+  /// immediately (returning `''` once delivered, or `null` if dismissed);
+  /// elsewhere it stays. Tests replace it.
+  static Future<String?> Function(String path) settle = (path) async {
+    if (PhoneFiles.ios) {
+      return await PhoneFiles.share(path) ? '' : null;
+    }
+    return await PhoneFiles.toDownloads(path) ?? path;
+  };
 
   /// The import or export under way, or the last one until
   /// [forgetTransfer]: what Settings › Import and export shows.
@@ -293,16 +299,26 @@ mixin TransferExtras {
         r.done == 0) {
       return r;
     }
-    final moved = await settle(path).catchError((_) => path);
-    return TransferResult(
-      export: r.export,
-      done: r.done,
-      rebuilt: r.rebuilt,
-      skipped: r.skipped,
-      skippedCount: r.skippedCount,
-      offline: r.offline,
-      path: moved,
-    );
+    try {
+      final moved = await settle(path);
+      if (moved == null) {
+        return TransferResult(export: r.export, cancelled: true);
+      }
+      return TransferResult(
+        export: r.export,
+        done: r.done,
+        rebuilt: r.rebuilt,
+        skipped: r.skipped,
+        skippedCount: r.skippedCount,
+        offline: r.offline,
+        path: moved.isEmpty ? null : moved,
+      );
+    } catch (e) {
+      if (PhoneFiles.ios) {
+        return TransferResult(export: r.export, error: '$e');
+      }
+      return r;
+    }
   }
 
   /// Asks [job] to stop between two messages: only the one under way,

@@ -3340,6 +3340,12 @@ abstract class AppLocalizations {
   /// **'Sent from this device at that time. If it’s off then, it goes as soon as it’s back on.'**
   String get sendLaterNote;
 
+  /// No description provided for @sendLaterNoteIos.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent when Piuma is open. Piuma uses no server of its own, so if the app is closed at that time, it goes out as soon as you open it.'**
+  String get sendLaterNoteIos;
+
   /// No description provided for @scheduledToast.
   ///
   /// In en, this message translates to:

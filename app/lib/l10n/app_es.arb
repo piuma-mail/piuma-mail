@@ -538,6 +538,7 @@
   "scheduleTomorrow": "Programar para mañana a las {time}",
   "scheduleOn": "Programar para el {day} a las {time}",
   "sendLaterNote": "Se envía desde este dispositivo a esa hora. Si está apagado, sale en cuanto se encienda.",
+  "sendLaterNoteIos": "Se envía cuando Piuma está abierta. Piuma no usa servidores propios, así que si la app está cerrada a esa hora, sale en cuanto la abras.",
   "scheduledToast": "Programado para {when}",
   "paletteLabel": "Paleta de comandos",
   "paletteHint": "Busca o ejecuta un comando",

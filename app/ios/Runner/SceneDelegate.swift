@@ -20,13 +20,36 @@ class SceneDelegate: FlutterSceneDelegate {
 
   override init() {
     super.init()
-    // Notifications rather than overrides: FlutterSceneDelegate keeps its
-    // own scene callbacks for the plugins.
     NotificationCenter.default.addObserver(
       self, selector: #selector(leaving), name: UIScene.willDeactivateNotification,
       object: nil)
     NotificationCenter.default.addObserver(
       self, selector: #selector(back), name: UIScene.didActivateNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(enteredBackground), name: UIScene.didEnterBackgroundNotification,
+      object: nil)
+  }
+
+  override func scene(
+    _ scene: UIScene,
+    willConnectTo session: UISceneSession,
+    options connectionOptions: UIScene.ConnectionOptions
+  ) {
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+    if !connectionOptions.urlContexts.isEmpty {
+      Shell.open(connectionOptions.urlContexts.map(\.url))
+    }
+  }
+
+  override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    super.scene(scene, openURLContexts: URLContexts)
+    if !URLContexts.isEmpty {
+      Shell.open(URLContexts.map(\.url))
+    }
+  }
+
+  @objc private func enteredBackground() {
+    BackgroundRefresh.schedule()
   }
 
   @objc private func leaving() {

@@ -15,10 +15,15 @@ extension _InboxNotices on _InboxScreenState {
   }
 
   /// After the first account, once: how new mail arrives with the app
-  /// closed (`AndroidBackground`).
+  /// closed (`AndroidBackground`), or notification permission on Apple
+  /// platforms (deferred past onboarding).
   Future<void> _askBackground() async {
     final source = widget.source;
-    if (!source.backgroundChoice || source.accounts.isEmpty) return;
+    if (source.accounts.isEmpty) return;
+    if (!source.backgroundChoice) {
+      if (needsDarwinNoticePrompt) await askNoticePermission();
+      return;
+    }
     if (await source.backgroundDelivery() != null || !mounted) return;
     await askBackgroundDelivery(
       context,
