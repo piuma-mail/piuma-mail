@@ -3983,7 +3983,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String pairCodeBody(String name) {
-    return 'Abre Piuma en $name e introduce el código.';
+    return 'Abre Ajustes › Dispositivos y sincronización en $name e introduce el código.';
   }
 
   @override
@@ -6275,9 +6275,9 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String pairCodeBodyDevice(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
-      'phone': 'Abre Piuma en tu teléfono e introduce el código.',
-      'tablet': 'Abre Piuma en tu tableta e introduce el código.',
-      'other': 'Abre Piuma en tu ordenador e introduce el código.',
+      'phone': 'Abre Ajustes › Dispositivos y sincronización en tu teléfono e introduce el código.',
+      'tablet': 'Abre Ajustes › Dispositivos y sincronización en tu tableta e introduce el código.',
+      'other': 'Abre Ajustes › Dispositivos y sincronización en tu ordenador e introduce el código.',
     });
     return '$_temp0';
   }
@@ -8134,5 +8134,139 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String contactAddressWithLabel(String email, String label) {
     return '$email · $label';
+  }
+
+  @override
+  String get syncExistingTitle => 'Encontramos un espacio existente';
+
+  @override
+  String syncExistingBody(String email) {
+    return '$email ya guarda un espacio de sincronización cifrado. Vincula este dispositivo para mantener tus cuentas y ajustes existentes, o empieza de nuevo con un espacio nuevo.';
+  }
+
+  @override
+  String get syncExistingLink => 'Vincular a tu espacio existente';
+
+  @override
+  String get syncStartOver => 'Empezar de nuevo';
+
+  @override
+  String get syncStartOverAsk => '¿Empezar de nuevo con un espacio nuevo?';
+
+  @override
+  String syncStartOverBody(String email) {
+    return 'Esto reemplaza permanentemente el espacio cifrado en $email por las cuentas y ajustes de este dispositivo. Los demás dispositivos que lo usan dejarán de sincronizarse.';
+  }
+
+  @override
+  String get syncLookupFailedTitle =>
+      'No se pudo comprobar si existe un espacio de sincronización';
+
+  @override
+  String syncLookupFailedBody(String email) {
+    return 'Tu cuenta está conectada, pero Piuma no pudo comprobar si $email ya tiene un espacio de sincronización. Inténtalo de nuevo ahora o vincúlalo más tarde en Ajustes › Dispositivos y sincronización.';
+  }
+
+  @override
+  String get syncTurnedOffLocal =>
+      'La sincronización está desactivada en este dispositivo. Como Piuma no pudo acceder a tu espacio, los otros dispositivos seguirán mostrando este dispositivo hasta que lo desvincules desde uno de ellos.';
+
+  @override
+  String get accountRemoveSyncHome =>
+      'Este buzón guarda tu espacio de sincronización cifrado. Mueve la sincronización a otro buzón o desactívala antes de eliminar la cuenta.';
+
+  @override
+  String accountRemoveMoveSync(String email) {
+    return 'Mover la sincronización a $email';
+  }
+
+  @override
+  String get accountRemoveTurnOffSync =>
+      'Desactivar sincronización en este dispositivo';
+
+  @override
+  String get syncHomeMissingStatus => 'Falta el buzón de sincronización';
+
+  @override
+  String syncHomeMissingTitle(String email) {
+    return '$email no está configurado en este dispositivo';
+  }
+
+  @override
+  String syncHomeMissingBody(String email) {
+    return 'Tu espacio de sincronización está en $email, que no figura entre las cuentas de este dispositivo. Añade esa cuenta para reanudar la sincronización o desactívala aquí.';
+  }
+
+  @override
+  String get syncHomeMissingAdd => 'Añadir cuenta';
+
+  @override
+  String get syncIdentityLostTitle =>
+      'Falta la clave de sincronización de este dispositivo';
+
+  @override
+  String get syncIdentityLostBody =>
+      'La clave que usaba este dispositivo para abrir tu espacio de sincronización ya no está en el llavero del sistema. Vuelve a vincular este dispositivo desde otro o con tu frase de recuperación, o desactiva la sincronización aquí.';
+
+  @override
+  String syncLastSynced(String ago) {
+    return 'Última sincronización $ago';
+  }
+
+  @override
+  String syncFailWrongPassword(String email) {
+    return 'Vuelve a iniciar sesión en $email para reanudar la sincronización.';
+  }
+
+  @override
+  String get syncFailKeychain =>
+      'No se pudo leer tu clave de sincronización desde el llavero del sistema.';
+
+  @override
+  String get syncFailNoKeyring =>
+      'No hay ningún llavero del sistema en ejecución en este dispositivo, por lo que la sincronización no puede guardar su clave.';
+
+  @override
+  String get syncErrorTitle => 'No se pudo sincronizar ahora';
+
+  @override
+  String get syncRetry => 'Intentar de nuevo';
+
+  @override
+  String get syncRowAttention => 'Requiere atención';
+
+  @override
+  String get syncRowOffline => 'Sin conexión';
+
+  @override
+  String get syncRowPaused => 'En pausa';
+
+  @override
+  String get syncClockSkewTitle => 'Comprueba el reloj de este dispositivo';
+
+  @override
+  String get syncClockSkewBody =>
+      'El reloj de este dispositivo difiere mucho del de tus otros dispositivos o del servidor de correo. Ajusta la fecha y hora automáticamente para que los cambios y códigos de vinculación funcionen de forma fiable.';
+
+  @override
+  String get syncKeychainUnavailableStatus =>
+      'Esperando al llavero del sistema';
+
+  @override
+  String get syncKeychainUnavailableTitle =>
+      'El llavero del sistema no está disponible';
+
+  @override
+  String get syncKeychainUnavailableBody =>
+      'Piuma no pudo acceder al llavero del sistema para iniciar la sincronización. Desbloquea el llavero o inténtalo de nuevo — Piuma seguirá reintentándolo automáticamente.';
+
+  @override
+  String pairOAuthBody(String provider) {
+    return 'Este buzón inicia sesión con $provider. Continúa en tu navegador y tu otro dispositivo confirmará automáticamente.';
+  }
+
+  @override
+  String pairOAuthUnavailable(String provider) {
+    return 'Esta compilación no puede iniciar sesión en $provider desde un código QR. Elige Iniciar sesión en su lugar para configurarlo con tu propio ID de cliente.';
   }
 }

@@ -224,8 +224,12 @@ class DemoMailSource extends MailSource {
   List<int> syncHomes() => [for (final a in accounts) a.id];
 
   @override
-  Future<String> turnOnSync(int accountId) async {
+  Future<String> turnOnSync(int accountId, {bool overwrite = false}) async {
+    if (spaceToFind && !overwrite) {
+      throw const SyncFailure(SyncProblem.taken);
+    }
     _turnOn(accounts.firstWhere((a) => a.id == accountId).email);
+    _changes.add(null);
     return demoPhrase;
   }
 
@@ -236,6 +240,7 @@ class DemoMailSource extends MailSource {
       syncedAt: now,
       devices: _sync.devices,
     );
+    _changes.add(null);
   }
 
   @override
@@ -273,7 +278,11 @@ class DemoMailSource extends MailSource {
   }
 
   @override
-  Future<void> turnOffSync() async => _sync = const SyncState();
+  Future<TurnOffOutcome> turnOffSync() async {
+    _sync = const SyncState();
+    _changes.add(null);
+    return const TurnOffOutcome();
+  }
 
   @override
   ValueListenable<List<PairAsk>> get pairAsks => _pairAsks;
@@ -956,6 +965,12 @@ class DemoMailSource extends MailSource {
 
   @override
   Future<void> removeAccount(int accountId) async {
+    final target = accounts.where((a) => a.id == accountId).firstOrNull;
+    if (target != null &&
+        _sync.home != null &&
+        _sync.home!.toLowerCase() == target.email.toLowerCase()) {
+      throw const SyncHomeLeft();
+    }
     if (_unsent.any((u) => u.accountId == accountId)) {
       throw const UnsentMailLeft();
     }

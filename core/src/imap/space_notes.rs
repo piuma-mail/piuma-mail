@@ -45,19 +45,110 @@ impl Connection {
         let _cap = self.limits.cap(SPACE_NOTES_BUDGET, RESPONSE_BUDGET);
         let session = self.session()?;
         let fetches: Vec<Fetch> = session
-            .uid_fetch(uid_set(&wanted), "(UID BODY.PEEK[])")
+            .uid_fetch(uid_set(&wanted), "(UID INTERNALDATE BODY.PEEK[])")
             .await?
             .try_collect()
             .await?;
         let mut notes: Vec<(u32, crate::space::Note)> = fetches
             .iter()
             .filter_map(|f| {
-                let note = crate::space::Note::from_message(f.body()?)?;
+                let mut note = crate::space::Note::from_message(f.body()?)?;
+                if let crate::space::Note::Request(ref mut r) = note {
+                    r.server_at = f.internal_date().map(|d| d.timestamp());
+                }
                 Some((f.uid?, note))
             })
             .collect();
         notes.sort_by_key(|(uid, _)| *uid);
         Ok(notes)
+    }
+
+    /// Pairing-only notes (requests, answers, refusals) from the sync
+    /// folder: inspects only the `X-Piuma-Sync` header first so polling for
+    /// pairing requests never downloads the full encrypted space.
+    pub async fn space_request_notes(&mut self) -> Result<Vec<(u32, crate::space::Note)>> {
+        let names = self.list().await?;
+        let Some(folder) = space_folder_in(&names) else {
+            return Ok(Vec::new());
+        };
+        let session = self.session()?;
+        let mailbox = session.examine(&folder).await?;
+        if mailbox.exists == 0 {
+            return Ok(Vec::new());
+        }
+        let header_query = format!(
+            "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})])",
+            crate::space::HEADER
+        );
+        let headers: Vec<Fetch> = session
+            .fetch("1:*", &header_query)
+            .await?
+            .try_collect()
+            .await?;
+        let pairing_sizes: Vec<(u32, u32)> = headers
+            .iter()
+            .filter_map(|f| {
+                let uid = f.uid?;
+                let size = f.size?;
+                let raw = f.header().or_else(|| f.body())?;
+                let tag = sync_header_tag(raw)?;
+                matches!(tag.as_str(), "request" | "answer" | "refused").then_some((uid, size))
+            })
+            .collect();
+        let wanted = space_notes_within(pairing_sizes);
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _cap = self.limits.cap(SPACE_NOTES_BUDGET, RESPONSE_BUDGET);
+        let session = self.session()?;
+        let fetches: Vec<Fetch> = session
+            .uid_fetch(uid_set(&wanted), "(UID INTERNALDATE BODY.PEEK[])")
+            .await?
+            .try_collect()
+            .await?;
+        let mut notes: Vec<(u32, crate::space::Note)> = fetches
+            .iter()
+            .filter_map(|f| {
+                let mut note = crate::space::Note::from_message(f.body()?)?;
+                if let crate::space::Note::Request(ref mut r) = note {
+                    r.server_at = f.internal_date().map(|d| d.timestamp());
+                }
+                Some((f.uid?, note))
+            })
+            .collect();
+        notes.sort_by_key(|(uid, _)| *uid);
+        Ok(notes)
+    }
+
+    /// A lightweight fingerprint of the sync folder's current contents
+    /// (`uid_validity` and `(uid, size)` pairs), without downloading any
+    /// note bodies. Returns `None` if the folder is missing or empty.
+    pub async fn space_fingerprint(&mut self) -> Result<Option<String>> {
+        let names = self.list().await?;
+        let Some(folder) = space_folder_in(&names) else {
+            return Ok(None);
+        };
+        let session = self.session()?;
+        let mailbox = session.examine(&folder).await?;
+        if mailbox.exists == 0 {
+            return Ok(None);
+        }
+        let uv = mailbox.uid_validity.unwrap_or(0);
+        let fetches: Vec<Fetch> = session
+            .fetch("1:*", "(UID RFC822.SIZE)")
+            .await?
+            .try_collect()
+            .await?;
+        let mut items: Vec<(u32, u32)> = fetches
+            .iter()
+            .filter_map(|f| Some((f.uid?, f.size?)))
+            .collect();
+        items.sort_unstable();
+        let mut out = format!("{uv}:");
+        for (uid, size) in items {
+            out.push_str(&format!("{uid}/{size},"));
+        }
+        Ok(Some(out))
     }
 
     /// Adds a note to the sync space's hidden folder, made when missing.
@@ -108,4 +199,17 @@ pub(super) fn space_notes_within(mut sizes: Vec<(u32, u32)>) -> Vec<u32> {
     }
     wanted.sort_unstable();
     wanted
+}
+
+/// Reads the `X-Piuma-Sync` header value from a fetched header block.
+fn sync_header_tag(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?;
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case(crate::space::HEADER) {
+                return Some(value.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    None
 }

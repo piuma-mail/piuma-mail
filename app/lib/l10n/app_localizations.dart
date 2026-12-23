@@ -6103,7 +6103,7 @@ abstract class AppLocalizations {
   /// No description provided for @pairCodeBody.
   ///
   /// In en, this message translates to:
-  /// **'Open Piuma on {name} and enter the code.'**
+  /// **'Open Settings › Devices & sync on {name} and enter the code.'**
   String pairCodeBody(String name);
 
   /// No description provided for @pairCodeLabel.
@@ -9235,7 +9235,7 @@ abstract class AppLocalizations {
   /// No description provided for @pairCodeBodyDevice.
   ///
   /// In en, this message translates to:
-  /// **'{kind, select, phone{Open Piuma on your phone and enter the code.} tablet{Open Piuma on your tablet and enter the code.} other{Open Piuma on your computer and enter the code.}}'**
+  /// **'{kind, select, phone{Open Settings › Devices & sync on your phone and enter the code.} tablet{Open Settings › Devices & sync on your tablet and enter the code.} other{Open Settings › Devices & sync on your computer and enter the code.}}'**
   String pairCodeBodyDevice(String kind);
 
   /// No description provided for @pairWaitingDevice.
@@ -11715,6 +11715,210 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{email} · {label}'**
   String contactAddressWithLabel(String email, String label);
+
+  /// No description provided for @syncExistingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'We found an existing space'**
+  String get syncExistingTitle;
+
+  /// No description provided for @syncExistingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'{email} already holds an encrypted sync space. Link this device to keep your existing accounts and settings, or start over with a new space.'**
+  String syncExistingBody(String email);
+
+  /// No description provided for @syncExistingLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Link to your existing space'**
+  String get syncExistingLink;
+
+  /// No description provided for @syncStartOver.
+  ///
+  /// In en, this message translates to:
+  /// **'Start over'**
+  String get syncStartOver;
+
+  /// No description provided for @syncStartOverAsk.
+  ///
+  /// In en, this message translates to:
+  /// **'Start over with a new space?'**
+  String get syncStartOverAsk;
+
+  /// No description provided for @syncStartOverBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This permanently replaces the encrypted space in {email} with this device’s accounts and settings. Any other devices using it will stop syncing.'**
+  String syncStartOverBody(String email);
+
+  /// No description provided for @syncLookupFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t check for an existing sync space'**
+  String get syncLookupFailedTitle;
+
+  /// No description provided for @syncLookupFailedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Your account is connected, but Piuma couldn’t check whether {email} already holds a sync space. Try again now or link later in Settings › Devices & sync.'**
+  String syncLookupFailedBody(String email);
+
+  /// No description provided for @syncTurnedOffLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync is now off on this device. Because Piuma couldn’t reach your space, other devices will still list this device until you unlink it from one of them.'**
+  String get syncTurnedOffLocal;
+
+  /// No description provided for @accountRemoveSyncHome.
+  ///
+  /// In en, this message translates to:
+  /// **'This mailbox holds your encrypted sync space. Move sync to another mailbox or turn sync off before removing it.'**
+  String get accountRemoveSyncHome;
+
+  /// No description provided for @accountRemoveMoveSync.
+  ///
+  /// In en, this message translates to:
+  /// **'Move sync to {email}'**
+  String accountRemoveMoveSync(String email);
+
+  /// No description provided for @accountRemoveTurnOffSync.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off sync on this device'**
+  String get accountRemoveTurnOffSync;
+
+  /// No description provided for @syncHomeMissingStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync mailbox missing'**
+  String get syncHomeMissingStatus;
+
+  /// No description provided for @syncHomeMissingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{email} isn’t set up on this device'**
+  String syncHomeMissingTitle(String email);
+
+  /// No description provided for @syncHomeMissingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Your sync space lives in {email}, which isn’t among this device’s accounts. Add that account to resume syncing, or turn sync off here.'**
+  String syncHomeMissingBody(String email);
+
+  /// No description provided for @syncHomeMissingAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add account'**
+  String get syncHomeMissingAdd;
+
+  /// No description provided for @syncIdentityLostTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'This device’s sync key is missing'**
+  String get syncIdentityLostTitle;
+
+  /// No description provided for @syncIdentityLostBody.
+  ///
+  /// In en, this message translates to:
+  /// **'The key this device used to open your sync space is no longer in the system keychain. Link this device again from another device or with your recovery phrase, or turn sync off here.'**
+  String get syncIdentityLostBody;
+
+  /// No description provided for @syncLastSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'Last synced {ago}'**
+  String syncLastSynced(String ago);
+
+  /// No description provided for @syncFailWrongPassword.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to {email} again to resume syncing.'**
+  String syncFailWrongPassword(String email);
+
+  /// No description provided for @syncFailKeychain.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t read your sync key from the system keychain.'**
+  String get syncFailKeychain;
+
+  /// No description provided for @syncFailNoKeyring.
+  ///
+  /// In en, this message translates to:
+  /// **'No system keyring is running on this device, so sync can’t store its key.'**
+  String get syncFailNoKeyring;
+
+  /// No description provided for @syncErrorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t sync right now'**
+  String get syncErrorTitle;
+
+  /// No description provided for @syncRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again'**
+  String get syncRetry;
+
+  /// No description provided for @syncRowAttention.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs attention'**
+  String get syncRowAttention;
+
+  /// No description provided for @syncRowOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline'**
+  String get syncRowOffline;
+
+  /// No description provided for @syncRowPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get syncRowPaused;
+
+  /// No description provided for @syncClockSkewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Check this device’s clock'**
+  String get syncClockSkewTitle;
+
+  /// No description provided for @syncClockSkewBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This device’s clock is far off from your other devices or mail server. Set your date and time automatically so changes and pairing codes work reliably.'**
+  String get syncClockSkewBody;
+
+  /// No description provided for @syncKeychainUnavailableStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for system keychain'**
+  String get syncKeychainUnavailableStatus;
+
+  /// No description provided for @syncKeychainUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'System keychain isn’t available'**
+  String get syncKeychainUnavailableTitle;
+
+  /// No description provided for @syncKeychainUnavailableBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Piuma couldn’t reach the system keychain to start sync. Unlock your keychain or try again — Piuma will keep retrying automatically.'**
+  String get syncKeychainUnavailableBody;
+
+  /// No description provided for @pairOAuthBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This mailbox signs in with {provider}. Continue in your browser, and your other device will confirm automatically.'**
+  String pairOAuthBody(String provider);
+
+  /// No description provided for @pairOAuthUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This build can’t sign in to {provider} from a QR code. Choose Sign in instead to set it up with your own client ID.'**
+  String pairOAuthUnavailable(String provider);
 }
 
 class _AppLocalizationsDelegate

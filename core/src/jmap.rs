@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -349,6 +350,9 @@ pub struct Client {
     capabilities: HashSet<String>,
     /// Jobs the person gave folders of their choice, by local name.
     roles: Vec<(FolderRole, String)>,
+    /// Most recent server wall-clock time (Unix seconds) observed from an
+    /// HTTP `Date` response header, or 0 if the server sent none.
+    last_server_date: AtomicI64,
 }
 
 impl Client {
@@ -376,6 +380,7 @@ impl Client {
                     source,
                 },
             })?;
+        let server_date = response_date(&response).unwrap_or(0);
         let session: Session = read_json(response).await?;
         let account_id = session
             .primary_accounts
@@ -429,6 +434,7 @@ impl Client {
             mailboxes: Vec::new(),
             capabilities,
             roles: Vec::new(),
+            last_server_date: AtomicI64::new(server_date),
         };
         client.refresh_mailboxes().await?;
         Ok(client)
@@ -1560,7 +1566,10 @@ impl Client {
         // newest first (the server lists newest first).
         let mut total: u64 = 0;
         for chunk in ids.chunks(self.max_get) {
-            for e in self.get_emails(chunk, &["id", "blobId", "size"]).await? {
+            for e in self
+                .get_emails(chunk, &["id", "blobId", "size", "receivedAt"])
+                .await?
+            {
                 let (Some(id), Some(blob)) = (email_id(&e), e["blobId"].as_str()) else {
                     continue;
                 };
@@ -1573,7 +1582,10 @@ impl Client {
                     Err(JmapError::Gone) => continue,
                     r => r?,
                 };
-                if let Some(note) = crate::space::Note::from_message(&raw) {
+                if let Some(mut note) = crate::space::Note::from_message(&raw) {
+                    if let crate::space::Note::Request(ref mut r) = note {
+                        r.server_at = received_at(&e);
+                    }
                     found.insert(id, note);
                 }
             }
@@ -1585,6 +1597,86 @@ impl Client {
             .filter_map(|id| found.remove(&id).map(|n| (id, n)))
             .collect();
         Ok(notes)
+    }
+
+    /// Pairing-only notes (requests, answers, refusals) from the sync
+    /// folder: checks `X-Piuma-Sync` in metadata first so polling never
+    /// downloads the full encrypted space blob.
+    pub async fn space_request_notes(&mut self) -> Result<Vec<(String, crate::space::Note)>> {
+        self.refresh_mailboxes().await?;
+        let Some(folder) = self.space_folder() else {
+            return Ok(Vec::new());
+        };
+        let ids = self.query_ids(&folder).await?.ids;
+        let mut found: HashMap<String, crate::space::Note> = HashMap::new();
+        let header_prop = format!("header:{}:asText", crate::space::HEADER);
+        let mut total: u64 = 0;
+        for chunk in ids.chunks(self.max_get) {
+            for e in self
+                .get_emails(
+                    chunk,
+                    &[
+                        "id",
+                        "blobId",
+                        "size",
+                        "receivedAt",
+                        "subject",
+                        &header_prop,
+                    ],
+                )
+                .await?
+            {
+                let (Some(id), Some(blob)) = (email_id(&e), e["blobId"].as_str()) else {
+                    continue;
+                };
+                let tag = e[&header_prop].as_str().map(str::trim);
+                let subject = e["subject"].as_str().unwrap_or("");
+                if matches!(tag, Some("space" | "space2" | "moved"))
+                    || (tag.is_none()
+                        && matches!(
+                            subject,
+                            "Piuma sync (space)" | "Piuma sync (space2)" | "Piuma sync (moved)"
+                        ))
+                {
+                    continue;
+                }
+                let size = e["size"].as_u64().unwrap_or(u64::MAX);
+                if size > SPACE_NOTE_MAX || total + size > SPACE_NOTES_BUDGET {
+                    continue;
+                }
+                total += size;
+                let raw = match self.download(blob).await {
+                    Err(JmapError::Gone) => continue,
+                    r => r?,
+                };
+                if let Some(mut note) = crate::space::Note::from_message(&raw) {
+                    if let crate::space::Note::Request(ref mut r) = note {
+                        r.server_at = received_at(&e);
+                    }
+                    found.insert(id, note);
+                }
+            }
+        }
+        let notes = ids
+            .into_iter()
+            .rev()
+            .filter_map(|id| found.remove(&id).map(|n| (id, n)))
+            .collect();
+        Ok(notes)
+    }
+
+    /// A lightweight fingerprint of the sync folder's current email ids,
+    /// without downloading any blobs. Returns `None` if missing or empty.
+    pub async fn space_fingerprint(&mut self) -> Result<Option<String>> {
+        self.refresh_mailboxes().await?;
+        let Some(folder) = self.space_folder() else {
+            return Ok(None);
+        };
+        let listing = self.query_ids(&folder).await?;
+        if !listing.complete || listing.ids.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(listing.ids.join(",")))
     }
 
     /// Adds a note to the sync space's hidden folder, made when missing.
@@ -2247,14 +2339,37 @@ impl Client {
                 url: self.api_url.clone(),
                 source,
             })?;
+        if let Some(date) = response_date(&response) {
+            self.last_server_date.store(date, Ordering::Relaxed);
+        }
         let answer: Value = read_json(response).await?;
         method_responses(&answer, calls.map(|(name, _)| name))
+    }
+
+    /// Most recent server wall-clock time (Unix seconds) observed from an
+    /// HTTP `Date` header, if the server sent one.
+    pub fn server_now(&self) -> Option<i64> {
+        let ts = self.last_server_date.load(Ordering::Relaxed);
+        (ts > 0).then_some(ts)
     }
 
     /// The settings it was opened with.
     pub fn config(&self) -> &JmapConfig {
         &self.config
     }
+}
+
+/// Parses an HTTP `Date` response header (IMF-fixdate / RFC 2822) into
+/// Unix seconds.
+fn response_date(response: &reqwest::Response) -> Option<i64> {
+    let raw = response
+        .headers()
+        .get(reqwest::header::DATE)?
+        .to_str()
+        .ok()?;
+    let dt = mail_parser::DateTime::parse_rfc822(raw)?;
+    let ts = dt.to_timestamp();
+    (ts > 0).then_some(ts)
 }
 
 /// The message ids of a folder, newest first.

@@ -331,4 +331,13 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Whether a bill card key is marked paid.
+    pub fn is_paid(&self, key: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM vault_paid WHERE key = ?1)",
+            params![key],
+            |r| r.get(0),
+        )?)
+    }
 }

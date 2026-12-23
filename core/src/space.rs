@@ -786,11 +786,28 @@ pub struct PairRequest {
     /// and nobody is asked for digits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
+    /// When the mail server received this request (IMAP INTERNALDATE or
+    /// JMAP receivedAt), in Unix seconds. Used by approving devices so a
+    /// skewed clock on the requesting device doesn't hide its request.
+    #[serde(skip)]
+    pub server_at: Option<i64>,
 }
 
 impl PairRequest {
     pub fn expired(&self, now: i64) -> bool {
         now - self.at > PAIR_TTL
+    }
+
+    /// Expiry check preferring the server's arrival timestamp when known,
+    /// so clock skew on the requesting device (behind or far ahead) doesn't
+    /// prematurely expire its request or keep it alive forever.
+    pub fn expired_at(&self, now: i64) -> bool {
+        let self_reasonable = self.at <= now + PAIR_TTL;
+        let by_self = !self_reasonable || (now - self.at > PAIR_TTL);
+        match self.server_at {
+            Some(server) => by_self && (now - server > PAIR_TTL),
+            None => now - self.at > PAIR_TTL,
+        }
     }
 
     /// Made with a QR invite's code.
@@ -888,6 +905,7 @@ pub fn pair_start(code: &str, device: &Device) -> Pairing {
             at: now(),
             spake: msg,
             invite: None,
+            server_at: None,
         },
     }
 }
@@ -1313,7 +1331,8 @@ mod tests {
                 "account": [{"id": 4, "name": "P", "email": "Matteo@posta.it", "color": "#000",
                               "kind": "imap"}],
                 "signature": [{"id": 9, "account": 4, "label": "Work", "template": "plain"}],
-                "setting": [{"key": "notify.loud.4", "value": "off"},
+                "setting": [{"key": "account.4.sign_in_alert", "value": "off"},
+                            {"key": "notify.loud.4", "value": "off"},
                             {"key": "appearance.theme", "value": "dark"}]
             },
             "passwords": [["matteo@posta.it", "pw"]],
@@ -1346,7 +1365,8 @@ mod tests {
             .values()
             .map(|r| r.v["key"].as_str().unwrap())
             .collect();
-        assert!(keys.contains(&format!("notify.loud.@{account}").as_str()));
+        assert!(keys.contains(&format!("account.@{account}.sign_in_alert").as_str()));
+        assert!(!keys.iter().any(|k| k.starts_with("notify.")));
         assert!(keys.contains(&"appearance.theme"));
         assert_eq!(t[space_merge::SECRETS][&account].v["value"], "pw");
         // Written back, it is the new format, which old builds don't read.

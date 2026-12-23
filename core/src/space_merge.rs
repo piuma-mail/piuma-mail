@@ -30,10 +30,41 @@ pub const FORMAT: u32 = 2;
 /// this build doesn't know, and older devices keep writing.
 pub const SCHEMA: u32 = 1;
 
-/// The pseudo-table of passwords, by the global id of the account or the
-/// connected calendar they belong to. Never kept in the local database:
-/// [Local] keeps a keyed digest in their place.
+/// The pseudo-table of passwords, by the global id of the account, the
+/// connected calendar, or the account's separate address-book sign-in
+/// (`contacts:<account_gid>`). Never kept in the local database: [Local]
+/// keeps a keyed digest in their place.
 pub const SECRETS: &str = "secret";
+
+/// Prefix for an account's separate address-book password in [SECRETS],
+/// so it never collides with the account's own mail password.
+pub const CONTACTS_SECRET_PREFIX: &str = "contacts:";
+
+/// Secret row id for a separate address-book sign-in, scoped to both the
+/// account's global id and the CardDAV `(home, username)` pair so two
+/// devices with different address-book sign-ins for the same account keep
+/// distinct rows and never overwrite each other.
+pub fn contacts_secret_id(account_gid: &str, home: &str, username: &str) -> String {
+    let book_hash = hash_id(&[
+        "contacts",
+        &home.trim().to_lowercase(),
+        &username.trim().to_lowercase(),
+    ]);
+    format!("{CONTACTS_SECRET_PREFIX}{account_gid}:{book_hash}")
+}
+
+/// The account global id referenced by a `contacts:<account_gid>[:<hash>]`
+/// secret row id, or `None` for non-contacts secret ids.
+pub fn contacts_secret_account(gid: &str) -> Option<&str> {
+    let rest = gid.strip_prefix(CONTACTS_SECRET_PREFIX)?;
+    Some(rest.split(':').next().unwrap_or(rest))
+}
+
+/// The owning entity global id of a secret row id (`account` gid for
+/// account/contacts secrets, `calendar_source` gid for calendar secrets).
+pub fn secret_owner(gid: &str) -> &str {
+    contacts_secret_account(gid).unwrap_or(gid)
+}
 
 /// How far ahead of this device's clock a stamp may be, in milliseconds:
 /// later ones are brought back to it, so a device whose clock runs ahead
@@ -210,10 +241,11 @@ pub fn compact(tables: &mut Tables, horizon: i64) {
         rows.retain(|_, r| !(r.del && r.s.t < horizon));
     }
     let live = |gid: &str| {
+        let target = secret_owner(gid);
         tables
             .iter()
             .filter(|(name, _)| name.as_str() != SECRETS)
-            .any(|(_, rows)| rows.get(gid).is_some_and(|r| !r.del))
+            .any(|(_, rows)| rows.get(target).is_some_and(|r| !r.del))
     };
     let orphans: Vec<String> = tables
         .get(SECRETS)
@@ -328,6 +360,30 @@ pub const SYNCED: &[Spec] = &[
         local: &["id"],
     },
     Spec {
+        table: "blocked_sender",
+        key: Key::Natural(&["email"]),
+        refs: &[],
+        local: &[],
+    },
+    Spec {
+        table: "muted_sender",
+        key: Key::Natural(&["email"]),
+        refs: &[],
+        local: &[],
+    },
+    Spec {
+        table: "trusted_sender",
+        key: Key::Natural(&["email"]),
+        refs: &[],
+        local: &[],
+    },
+    Spec {
+        table: "vault_paid",
+        key: Key::Natural(&["key"]),
+        refs: &[],
+        local: &[],
+    },
+    Spec {
         table: "setting",
         key: Key::Natural(&["key"]),
         refs: &[],
@@ -397,8 +453,9 @@ pub fn v1_id(table: &str, id: i64) -> String {
 // ---- Settings ------------------------------------------------------------
 
 /// Settings that stay on their device: hints, searches, the space's own
-/// bookkeeping, what ran here, per-device notices and draft state.
-const LOCAL_SETTINGS: &[&str] = &[
+/// bookkeeping, what ran here, per-device notices, desktop startup,
+/// per-account contacts choices and draft state.
+pub const LOCAL_SETTINGS: &[&str] = &[
     "hint.",
     "search.",
     "space.",
@@ -413,6 +470,16 @@ const LOCAL_SETTINGS: &[&str] = &[
     "calendars.default",
     "storage.",
     "account_restored.",
+    // Per-account local numeric ids for address-book discovery/choice.
+    "contacts.",
+    // Per-device desktop tray / autostart choices.
+    "desktop.",
+    // Per-device notification preferences (mode, quiet hours, loud accounts,
+    // away counters, Vault notification switches).
+    "notify.",
+    "vault.notify_",
+    // Phone-only accelerometer gesture.
+    "feedback.shake",
 ];
 
 /// Settings that name an account and travel, by the account's global id:
@@ -421,11 +488,34 @@ const LOCAL_SETTINGS: &[&str] = &[
 /// keychain), so another device asks to sign in with that provider rather
 /// than for a password. The certificates trusted for an account
 /// (`account.<id>.cert.<host>`) stay on their device.
-const ACCOUNT_SETTINGS: &[(&str, &str)] = &[
-    ("account.", ".sign_in_alert"),
-    ("account.", ".oauth"),
-    ("notify.loud.", ""),
-];
+pub const ACCOUNT_SETTINGS: &[(&str, &str)] =
+    &[("account.", ".sign_in_alert"), ("account.", ".oauth")];
+
+/// How a setting key behaves across devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingScope {
+    /// Never leaves this device.
+    Local,
+    /// Travels with the account, translated through its global id.
+    AccountScoped,
+    /// Travels as-is across devices.
+    Synced,
+}
+
+/// Classifies a local setting key as device-local, account-scoped synced,
+/// or globally synced.
+pub fn classify_setting(key: &str) -> SettingScope {
+    if LOCAL_SETTINGS.iter().any(|p| key.starts_with(p)) {
+        return SettingScope::Local;
+    }
+    if account_in(key).is_some() {
+        return SettingScope::AccountScoped;
+    }
+    if key.starts_with("account.") {
+        return SettingScope::Local;
+    }
+    SettingScope::Synced
+}
 
 /// Marks a global id where a local one stood in a setting's key.
 const GLOBAL: char = '@';
@@ -476,6 +566,7 @@ pub fn setting_in(key: &str, account_local: impl Fn(&str) -> Option<i64>) -> Opt
 pub const ACCOUNT_KEYS: &[(&str, &str)] = &[
     ("account.", ".%"),
     ("notify.loud.", ""),
+    ("contacts.", ""),
     ("rules.sorted.", ""),
     ("labels.local.", ""),
     ("nightly.unopened.", ""),
@@ -669,10 +760,31 @@ pub struct Local {
     /// That device's name (names, when several), for the same notice.
     #[serde(default)]
     pub exposed_device: String,
+    /// Secrets that came in from the space and are still waiting for
+    /// durable confirmation from this device's keychain (gid -> expected
+    /// keyed digest; never plaintext). While pending, scans skip them so an
+    /// old keychain password is never mistaken for a fresh local edit, and
+    /// subsequent rounds re-offer them until confirmed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_secrets: BTreeMap<String, String>,
+    /// This device's keychain secret no longer matches what the space
+    /// expects (or was lost while sync is configured): sync stops without
+    /// overwriting the space until the person links again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_lost: bool,
+    /// The last round saw significant clock skew against the space or
+    /// server (>10 min merge / >5 min pairing).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clock_skew: bool,
     /// Rows to put in again for columns an update added ("table/gid"),
     /// between a look and the merge.
     #[serde(skip)]
     pub catchup: BTreeSet<String>,
+    /// Keyed digests of non-pending secrets observed in this device's
+    /// keychain during the last `space_scan`, so `space_apply` doesn't
+    /// re-write or mark pending a secret the keychain already holds.
+    #[serde(skip)]
+    pub scanned_secret_digests: BTreeMap<String, String>,
 }
 
 impl Local {
@@ -814,10 +926,16 @@ mod tests {
     #[test]
     fn settings_name_accounts_by_their_global_id() {
         let gid = |id: i64| (id == 3).then(|| "abc".to_owned());
-        assert_eq!(
-            setting_out("notify.loud.3", gid).as_deref(),
-            Some("notify.loud.@abc")
-        );
+        // Notification settings stay per device now.
+        assert_eq!(setting_out("notify.loud.3", gid), None);
+        assert_eq!(setting_out("notify.mode", gid), None);
+        assert_eq!(setting_out("vault.notify_due", gid), None);
+        assert_eq!(setting_out("vault.notify_parcels", gid), None);
+        assert_eq!(setting_out("desktop.keep_running", gid), None);
+        assert_eq!(setting_out("desktop.start_at_login", gid), None);
+        assert_eq!(setting_out("contacts.3", gid), None);
+        assert_eq!(setting_out("feedback.shake", gid), None);
+        // Account-scoped synced settings travel by global id.
         assert_eq!(
             setting_out("account.3.sign_in_alert", gid).as_deref(),
             Some("account.@abc.sign_in_alert")
@@ -831,7 +949,7 @@ mod tests {
         assert_eq!(setting_out("account.3.cert.imap.example.org", gid), None);
         assert_eq!(setting_out("draft.signature.3.Drafts.9", gid), None);
         assert_eq!(setting_out("rules.sorted.3", gid), None);
-        assert_eq!(setting_out("notify.loud.4", gid), None);
+        assert_eq!(setting_out("account.4.sign_in_alert", gid), None);
         assert_eq!(
             setting_out("appearance.theme", gid).as_deref(),
             Some("appearance.theme")
@@ -843,12 +961,152 @@ mod tests {
         );
         let local = |g: &str| (g == "abc").then_some(7);
         assert_eq!(
-            setting_in("notify.loud.@abc", local).as_deref(),
-            Some("notify.loud.7")
+            setting_in("account.@abc.sign_in_alert", local).as_deref(),
+            Some("account.7.sign_in_alert")
         );
-        assert_eq!(setting_in("notify.loud.@zzz", local), None);
+        assert_eq!(setting_in("account.@zzz.sign_in_alert", local), None);
         // An old device's local id never lands on another account here.
-        assert_eq!(setting_in("notify.loud.3", local), None);
+        assert_eq!(setting_in("account.3.sign_in_alert", local), None);
+        // Notification settings from an older device never overwrite local ones.
+        assert_eq!(setting_in("notify.loud.@abc", local), None);
+        assert_eq!(setting_in("notify.mode", local), None);
+    }
+
+    /// Every known setting key and prefix in the codebase is explicitly
+    /// classified as Local, AccountScoped, or Synced so no new setting with
+    /// local numeric IDs or device-specific behavior leaks across devices.
+    #[test]
+    fn every_known_setting_key_is_classified() {
+        let local_keys = [
+            "hint.swipe_played",
+            "search.recent",
+            "space.device",
+            "space.devices",
+            "space.home",
+            "space.seen",
+            "space.synced_at",
+            "space.last_error",
+            "space.last_error_at",
+            "space.last_attempt",
+            "space.identity_lost",
+            "nightly.unopened.archived",
+            "nightly.unopened.1",
+            "rules.sorted.1",
+            "rules.not_now",
+            "sign_in.told.1",
+            "labels.local.1",
+            "draft.signature.1.Drafts.42",
+            "calendars.default",
+            "storage.keep_days",
+            "storage.update_backup_to",
+            "account_restored.1",
+            "contacts.1",
+            "desktop.keep_running",
+            "desktop.start_at_login",
+            "notify.mode",
+            "notify.quiet",
+            "notify.quiet_from",
+            "notify.quiet_to",
+            "notify.weekends",
+            "notify.while_quiet",
+            "notify.loud.1",
+            "notify.away.emails",
+            "notify.away.names",
+            "notify.away.people",
+            "vault.notify_parcels",
+            "vault.notify_due",
+            "feedback.shake",
+            "account.1.cert.imap.example.org",
+            "account.1.folders",
+            "account.1.quota",
+            "account.1.junk",
+        ];
+        for key in local_keys {
+            assert_eq!(
+                classify_setting(key),
+                SettingScope::Local,
+                "{key} must stay local"
+            );
+            assert_eq!(setting_out(key, |_| Some("gid".into())), None, "{key}");
+        }
+
+        let account_scoped_keys = ["account.1.sign_in_alert", "account.1.oauth"];
+        for key in account_scoped_keys {
+            assert_eq!(
+                classify_setting(key),
+                SettingScope::AccountScoped,
+                "{key} must be account-scoped"
+            );
+            assert!(
+                setting_out(key, |_| Some("gid".into()))
+                    .unwrap()
+                    .contains("@gid"),
+                "{key}"
+            );
+        }
+
+        let synced_keys = [
+            "appearance.theme",
+            "appearance.compact",
+            "appearance.preview_lines",
+            "appearance.translate_into",
+            "appearance.language",
+            "appearance.open_in",
+            "privacy.block_remote_images",
+            "privacy.stop_pixels",
+            "privacy.clean_links",
+            "privacy.warn_links",
+            "privacy.verified_sender",
+            "privacy.sender_pictures",
+            "privacy.website_icons",
+            "feature.newsletters",
+            "feature.vault",
+            "feature.attachments",
+            "feature.in_short",
+            "feature.translate",
+            "feature.found_dates",
+            "list.order",
+            "list.threads",
+            "list.swipe_right",
+            "list.swipe_left",
+            "compose.reply_below",
+            "compose.quote_selection",
+            "compose.plain.matteo@posta.it",
+            "newsletters.archive_read",
+            "newsletters.archive_unopened",
+            "calendars.conflicts",
+            "calendars.find_dates",
+            "groups.reply_as_written",
+        ];
+        for key in synced_keys {
+            assert_eq!(
+                classify_setting(key),
+                SettingScope::Synced,
+                "{key} must sync globally"
+            );
+            assert_eq!(
+                setting_out(key, |_| Some("gid".into())).as_deref(),
+                Some(key),
+                "{key}"
+            );
+        }
+
+        // Verify every prefix in LOCAL_SETTINGS is represented above.
+        for prefix in LOCAL_SETTINGS {
+            assert!(
+                local_keys.iter().any(|k| k.starts_with(prefix)),
+                "LOCAL_SETTINGS entry {prefix:?} is untested"
+            );
+        }
+        // Verify every pattern in ACCOUNT_SETTINGS is represented above.
+        for (pre, suf) in ACCOUNT_SETTINGS {
+            assert!(
+                account_scoped_keys
+                    .iter()
+                    .any(|k| k.starts_with(pre) && k.ends_with(suf)),
+                "ACCOUNT_SETTINGS entry ({pre:?}, {suf:?}) is untested"
+            );
+        }
     }
 
     #[test]

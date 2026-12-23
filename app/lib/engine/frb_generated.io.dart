@@ -297,6 +297,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ComposeSettings dco_decode_compose_settings(dynamic raw);
 
   @protected
+  ConfirmedSecret dco_decode_confirmed_secret(dynamic raw);
+
+  @protected
   ConnectionSecurity dco_decode_connection_security(dynamic raw);
 
   @protected
@@ -484,6 +487,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CalendarSuggestion> dco_decode_list_calendar_suggestion(dynamic raw);
+
+  @protected
+  List<ConfirmedSecret> dco_decode_list_confirmed_secret(dynamic raw);
 
   @protected
   List<Contact> dco_decode_list_contact(dynamic raw);
@@ -981,6 +987,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TrustedSenderInfo dco_decode_trusted_sender_info(dynamic raw);
 
   @protected
+  TurnOffResult dco_decode_turn_off_result(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -1366,6 +1375,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ComposeSettings sse_decode_compose_settings(SseDeserializer deserializer);
 
   @protected
+  ConfirmedSecret sse_decode_confirmed_secret(SseDeserializer deserializer);
+
+  @protected
   ConnectionSecurity sse_decode_connection_security(
     SseDeserializer deserializer,
   );
@@ -1571,6 +1583,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CalendarSuggestion> sse_decode_list_calendar_suggestion(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ConfirmedSecret> sse_decode_list_confirmed_secret(
     SseDeserializer deserializer,
   );
 
@@ -2188,6 +2205,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TurnOffResult sse_decode_turn_off_result(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -2682,6 +2702,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_confirmed_secret(
+    ConfirmedSecret self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_connection_security(
     ConnectionSecurity self,
     SseSerializer serializer,
@@ -2942,6 +2968,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_calendar_suggestion(
     List<CalendarSuggestion> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_confirmed_secret(
+    List<ConfirmedSecret> self,
     SseSerializer serializer,
   );
 
@@ -3745,6 +3777,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     TrustedSenderInfo self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_turn_off_result(TurnOffResult self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

@@ -3958,7 +3958,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String pairCodeBody(String name) {
-    return 'Open Piuma on $name and enter the code.';
+    return 'Open Settings › Devices & sync on $name and enter the code.';
   }
 
   @override
@@ -6239,9 +6239,12 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String pairCodeBodyDevice(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
-      'phone': 'Open Piuma on your phone and enter the code.',
-      'tablet': 'Open Piuma on your tablet and enter the code.',
-      'other': 'Open Piuma on your computer and enter the code.',
+      'phone':
+          'Open Settings › Devices & sync on your phone and enter the code.',
+      'tablet':
+          'Open Settings › Devices & sync on your tablet and enter the code.',
+      'other':
+          'Open Settings › Devices & sync on your computer and enter the code.',
     });
     return '$_temp0';
   }
@@ -8081,5 +8084,135 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String contactAddressWithLabel(String email, String label) {
     return '$email · $label';
+  }
+
+  @override
+  String get syncExistingTitle => 'We found an existing space';
+
+  @override
+  String syncExistingBody(String email) {
+    return '$email already holds an encrypted sync space. Link this device to keep your existing accounts and settings, or start over with a new space.';
+  }
+
+  @override
+  String get syncExistingLink => 'Link to your existing space';
+
+  @override
+  String get syncStartOver => 'Start over';
+
+  @override
+  String get syncStartOverAsk => 'Start over with a new space?';
+
+  @override
+  String syncStartOverBody(String email) {
+    return 'This permanently replaces the encrypted space in $email with this device’s accounts and settings. Any other devices using it will stop syncing.';
+  }
+
+  @override
+  String get syncLookupFailedTitle =>
+      'Couldn’t check for an existing sync space';
+
+  @override
+  String syncLookupFailedBody(String email) {
+    return 'Your account is connected, but Piuma couldn’t check whether $email already holds a sync space. Try again now or link later in Settings › Devices & sync.';
+  }
+
+  @override
+  String get syncTurnedOffLocal =>
+      'Sync is now off on this device. Because Piuma couldn’t reach your space, other devices will still list this device until you unlink it from one of them.';
+
+  @override
+  String get accountRemoveSyncHome =>
+      'This mailbox holds your encrypted sync space. Move sync to another mailbox or turn sync off before removing it.';
+
+  @override
+  String accountRemoveMoveSync(String email) {
+    return 'Move sync to $email';
+  }
+
+  @override
+  String get accountRemoveTurnOffSync => 'Turn off sync on this device';
+
+  @override
+  String get syncHomeMissingStatus => 'Sync mailbox missing';
+
+  @override
+  String syncHomeMissingTitle(String email) {
+    return '$email isn’t set up on this device';
+  }
+
+  @override
+  String syncHomeMissingBody(String email) {
+    return 'Your sync space lives in $email, which isn’t among this device’s accounts. Add that account to resume syncing, or turn sync off here.';
+  }
+
+  @override
+  String get syncHomeMissingAdd => 'Add account';
+
+  @override
+  String get syncIdentityLostTitle => 'This device’s sync key is missing';
+
+  @override
+  String get syncIdentityLostBody =>
+      'The key this device used to open your sync space is no longer in the system keychain. Link this device again from another device or with your recovery phrase, or turn sync off here.';
+
+  @override
+  String syncLastSynced(String ago) {
+    return 'Last synced $ago';
+  }
+
+  @override
+  String syncFailWrongPassword(String email) {
+    return 'Sign in to $email again to resume syncing.';
+  }
+
+  @override
+  String get syncFailKeychain =>
+      'Couldn’t read your sync key from the system keychain.';
+
+  @override
+  String get syncFailNoKeyring =>
+      'No system keyring is running on this device, so sync can’t store its key.';
+
+  @override
+  String get syncErrorTitle => 'Couldn’t sync right now';
+
+  @override
+  String get syncRetry => 'Try again';
+
+  @override
+  String get syncRowAttention => 'Needs attention';
+
+  @override
+  String get syncRowOffline => 'Offline';
+
+  @override
+  String get syncRowPaused => 'Paused';
+
+  @override
+  String get syncClockSkewTitle => 'Check this device’s clock';
+
+  @override
+  String get syncClockSkewBody =>
+      'This device’s clock is far off from your other devices or mail server. Set your date and time automatically so changes and pairing codes work reliably.';
+
+  @override
+  String get syncKeychainUnavailableStatus => 'Waiting for system keychain';
+
+  @override
+  String get syncKeychainUnavailableTitle => 'System keychain isn’t available';
+
+  @override
+  String get syncKeychainUnavailableBody =>
+      'Piuma couldn’t reach the system keychain to start sync. Unlock your keychain or try again — Piuma will keep retrying automatically.';
+
+  @override
+  String pairOAuthBody(String provider) {
+    return 'This mailbox signs in with $provider. Continue in your browser, and your other device will confirm automatically.';
+  }
+
+  @override
+  String pairOAuthUnavailable(String provider) {
+    return 'This build can’t sign in to $provider from a QR code. Choose Sign in instead to set it up with your own client ID.';
   }
 }

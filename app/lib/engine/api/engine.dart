@@ -1533,6 +1533,10 @@ enum ErrorKind {
   /// `account_unsent`): it isn't removed until that is sent or deleted.
   unsent,
 
+  /// The account holds the sync space: move sync to another mailbox or
+  /// turn sync off before removing it.
+  syncHome,
+
   /// Not enough free room on the disk for what was asked.
   diskFull,
 

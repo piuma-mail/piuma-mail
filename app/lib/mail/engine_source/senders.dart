@@ -64,23 +64,29 @@ mixin _EngineSenders on _EngineState, _EngineFiles {
   }
 
   @override
-  Future<void> setTrusted(String email, bool trusted) =>
-      engine.setSenderTrusted(email: email, trusted: trusted);
+  Future<void> setTrusted(String email, bool trusted) async {
+    await engine.setSenderTrusted(email: email, trusted: trusted);
+    if (!_disposed) _changes.add(null);
+  }
 
   @override
   Future<bool> isMuted(String email) async => engine.senderMuted(email: email);
 
   @override
-  Future<void> setMuted(String email, bool muted) =>
-      engine.setSenderMuted(email: email, muted: muted);
+  Future<void> setMuted(String email, bool muted) async {
+    await engine.setSenderMuted(email: email, muted: muted);
+    if (!_disposed) _changes.add(null);
+  }
 
   @override
   Future<bool> isBlocked(String email) async =>
       engine.senderBlocked(email: email);
 
   @override
-  Future<void> setBlocked(String email, bool blocked) =>
-      engine.setSenderBlocked(email: email, blocked: blocked);
+  Future<void> setBlocked(String email, bool blocked) async {
+    await engine.setSenderBlocked(email: email, blocked: blocked);
+    if (!_disposed) _changes.add(null);
+  }
 
   @override
   Future<List<TrustedSender>> trustedSenders() async => [

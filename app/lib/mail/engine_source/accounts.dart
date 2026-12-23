@@ -165,6 +165,7 @@ mixin _EngineAccounts on _EngineState, _EngineSync {
       await acc.removeAccount(accountId: accountId);
     } on engine.EngineError catch (e) {
       if (e.kind == engine.ErrorKind.unsent) throw const UnsentMailLeft();
+      if (e.kind == engine.ErrorKind.syncHome) throw const SyncHomeLeft();
       rethrow;
     }
     await AndroidPasswords.forget(accountId);

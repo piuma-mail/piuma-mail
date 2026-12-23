@@ -94,6 +94,9 @@ pub enum ErrorKind {
     /// An account still has mail written in it that hasn't gone (see
     /// `account_unsent`): it isn't removed until that is sent or deleted.
     Unsent,
+    /// The account holds the sync space: move sync to another mailbox or
+    /// turn sync off before removing it.
+    SyncHome,
     /// Not enough free room on the disk for what was asked.
     DiskFull,
     /// An address on a server not trusted with the sign-in, or one a

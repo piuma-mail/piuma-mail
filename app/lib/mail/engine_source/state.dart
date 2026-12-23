@@ -6,6 +6,7 @@ mixin _EngineState on MailSource {
   final _changes = StreamController<void>.broadcast();
   final _notices = StreamController<List<MailNotice>>.broadcast();
   final _status = ValueNotifier(SyncStatus.idle);
+  bool _disposed = false;
 
   final _dropped = StreamController<int>.broadcast();
   List<MailAccount> _accounts = const [];
@@ -33,7 +34,9 @@ mixin _EngineState on MailSource {
   Stream<void> get changes => _changes.stream;
 
   /// Another window of the app changed mail: lists read it again.
-  void changedElsewhere() => _changes.add(null);
+  void changedElsewhere() {
+    if (!_disposed) _changes.add(null);
+  }
 
   @override
   Stream<List<MailNotice>> get notices => _notices.stream;
@@ -62,9 +65,10 @@ mixin _EngineState on MailSource {
   /// screen of work. The header's count follows [status] as it comes.
   Timer? _progressTimer;
   void _progressChanged() {
-    if (_progressTimer != null) return;
+    if (_disposed || _progressTimer != null) return;
     _progressTimer = Timer(const Duration(seconds: 1), () {
       _progressTimer = null;
+      if (_disposed) return;
       _changes.add(null);
     });
   }

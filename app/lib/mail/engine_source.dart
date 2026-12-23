@@ -141,11 +141,16 @@ class EngineMailSource extends MailSource
 
   @override
   void dispose() {
+    _disposed = true;
+    _progressTimer?.cancel();
+    _progressTimer = null;
     _outboxRetry.dispose();
     _roundTimer?.cancel();
     _pairTimer?.cancel();
     _askTimer?.cancel();
     _dirtyTimer?.cancel();
+    _retryIdentityTimer?.cancel();
+    _inviteRoundTimer?.cancel();
     _dirtyWatch?.cancel();
     _pairAsks.dispose();
     _sync.cancel();

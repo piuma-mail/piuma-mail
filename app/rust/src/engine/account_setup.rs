@@ -262,6 +262,12 @@ pub(crate) async fn sign_in_again(
         .await
         .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))??;
     credentials::save(id, &password)?;
+    // An explicit local password update supersedes any unconfirmed secret
+    // waiting from an earlier sync round.
+    let _ = piuma_core::space_sync::clear_pending_secret(
+        &engine.store,
+        &piuma_core::space_merge::account_id(&account.email),
+    );
     // Only now: the sign-in went through with them.
     crate::login::trust_all(id, &new_pins)?;
     crate::login::forget_session(id);

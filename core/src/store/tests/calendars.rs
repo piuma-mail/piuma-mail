@@ -13,7 +13,7 @@ fn the_space_tables_go_from_one_store_to_another() {
         .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
         .unwrap();
     mac.add_alias(w, "fatture@studio.it").unwrap();
-    mac.set_setting("notify.mode", "all").unwrap();
+    mac.set_setting("appearance.theme", "dark").unwrap();
     mac.set_setting("hint.swipe_played", "1").unwrap();
     mac.save_address_group(&AddressGroup {
         name: "Work".into(),
@@ -49,8 +49,8 @@ fn the_space_tables_go_from_one_store_to_another() {
     let groups = phone.address_groups().unwrap();
     assert_eq!(groups[0].addresses[0].account, here);
     assert_eq!(
-        phone.setting("notify.mode").unwrap().as_deref(),
-        Some("all")
+        phone.setting("appearance.theme").unwrap().as_deref(),
+        Some("dark")
     );
     // Taken in twice, nothing doubles.
     carry(&mut mac, &mut phone);

@@ -23,11 +23,22 @@ class SyncPage extends StatefulWidget {
     required this.source,
     this.phone = false,
     this.now = DateTime.now,
+    this.onAddAccount,
+    this.initialExistingSpace,
   });
 
   final MailSource source;
   final bool phone;
   final DateTime Function() now;
+
+  /// Opens the add-account flow (used when the sync home mailbox isn't set
+  /// up on this device yet).
+  final VoidCallback? onAddAccount;
+
+  /// Test hook: pre-populates the "existing space found" state without an
+  /// async tap round-trip.
+  @visibleForTesting
+  final SpaceFound? initialExistingSpace;
 
   @override
   State<SyncPage> createState() => _SyncPageState();
@@ -39,17 +50,25 @@ class _SyncPageState extends State<SyncPage> {
   bool _busy = false;
   bool _linking = false;
   String? _error;
+
+  /// S2: an existing space detected in [_home] before turning sync on.
+  late SpaceFound? _existingSpace = widget.initialExistingSpace;
+
+  /// S3: note shown after turning sync off locally while offline/unreachable.
+  String? _localOffNote;
   StreamSubscription<void>? _changes;
 
   @override
   void initState() {
     super.initState();
     _changes = widget.source.changes.listen((_) => _reload());
+    widget.source.watchSyncPage(true);
   }
 
   @override
   void dispose() {
     _changes?.cancel();
+    widget.source.watchSyncPage(false);
     if (_linking) widget.source.watchPairing(false);
     super.dispose();
   }
@@ -71,32 +90,155 @@ class _SyncPageState extends State<SyncPage> {
   MailAccount? get _homeAccount =>
       widget.source.accounts.where((a) => a.id == _home).firstOrNull;
 
-  String _failure(Object e) {
+  String _problemText(SyncProblem problem, String email) {
     final l = AppLocalizations.of(context);
-    return switch (e) {
-      SyncFailure(problem: SyncProblem.offline) => l.syncFailOffline(
-        bidiArg(context, _state.home ?? _homeAccount?.email ?? ''),
+    return switch (problem) {
+      SyncProblem.offline => l.syncFailOffline(bidiArg(context, email)),
+      SyncProblem.wrongPassword => l.syncFailWrongPassword(
+        bidiArg(context, email),
       ),
-      SyncFailure(problem: SyncProblem.expired) => l.syncFailExpired,
-      SyncFailure(problem: SyncProblem.taken) => l.syncFailTaken,
-      SyncFailure(problem: SyncProblem.rollback) => l.syncFailRollback,
-      SyncFailure(problem: SyncProblem.outdated) => l.syncFailOutdated,
+      SyncProblem.keychain => l.syncFailKeychain,
+      SyncProblem.noKeyring => l.syncFailNoKeyring,
+      SyncProblem.expired => l.syncFailExpired,
+      SyncProblem.taken => l.syncFailTaken,
+      SyncProblem.rollback => l.syncFailRollback,
+      SyncProblem.outdated => l.syncFailOutdated,
       _ => l.syncFailOther,
     };
   }
 
-  Future<void> _turnOn() async {
+  String _failure(Object e) {
+    final l = AppLocalizations.of(context);
+    return switch (e) {
+      SyncFailure(:final problem) => _problemText(
+        problem,
+        _state.home ?? _homeAccount?.email ?? '',
+      ),
+      _ => l.syncFailOther,
+    };
+  }
+
+  Future<void> _turnOn({bool overwrite = false}) async {
     final home = _home;
     if (home == null || _busy) return;
     setState(() {
       _busy = true;
       _error = null;
+      _localOffNote = null;
     });
     try {
-      final phrase = await widget.source.turnOnSync(home);
+      if (!overwrite) {
+        final found = await widget.source.findSpace(home);
+        if (!mounted) return;
+        if (found != null) {
+          setState(() => _existingSpace = found);
+          return;
+        }
+      }
+      final phrase = await widget.source.turnOnSync(home, overwrite: overwrite);
+      if (mounted) setState(() => _existingSpace = null);
       _reload();
       if (!mounted) return;
       await showRecoveryPhrase(context, phrase, phone: widget.phone);
+    } on SyncFailure catch (e) {
+      if (!mounted) return;
+      if (e.problem == SyncProblem.taken && !overwrite) {
+        try {
+          final found = await widget.source.findSpace(home);
+          if (mounted && found != null) {
+            setState(() => _existingSpace = found);
+            return;
+          }
+        } catch (_) {}
+      }
+      setState(() => _error = _failure(e));
+    } catch (e) {
+      if (mounted) setState(() => _error = _failure(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _linkExisting() async {
+    final account = _homeAccount;
+    final found = _existingSpace;
+    if (account == null || found == null || _busy) return;
+    await Navigator.of(context).push(
+      PiumaRoute.of<void>(
+        context,
+        (context) => PairScreen(
+          source: widget.source,
+          account: account,
+          found: found,
+          phone: widget.phone,
+          now: widget.now,
+          onDone: () => Navigator.of(context).pop(),
+          onSkip: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    _reload();
+    if (_state.on) setState(() => _existingSpace = null);
+  }
+
+  Future<void> _startOver() async {
+    final email = _homeAccount?.email;
+    if (email == null || _busy) return;
+    final l = AppLocalizations.of(context);
+    final yes = await showPiumaDialog<bool>(
+      context,
+      label: l.syncStartOverAsk,
+      builder: (context) {
+        final c = PiumaTheme.of(context);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              l.syncStartOverAsk,
+              style: PiumaType.subtitle.copyWith(color: c.fg),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              l.syncStartOverBody(bidiArg(context, email)),
+              style: PiumaType.body.copyWith(color: c.muted),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                PiumaButton(
+                  label: l.cancel,
+                  kind: PiumaButtonKind.secondary,
+                  onPressed: () => Navigator.of(context).pop(false),
+                ),
+                const SizedBox(width: 8),
+                PiumaButton(
+                  label: l.syncStartOver,
+                  kind: PiumaButtonKind.danger,
+                  onPressed: () => Navigator.of(context).pop(true),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+    if (yes == true && mounted) {
+      await _turnOn(overwrite: true);
+    }
+  }
+
+  Future<void> _retrySync() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.source.syncNow();
+      _reload();
     } catch (e) {
       if (mounted) setState(() => _error = _failure(e));
     } finally {
@@ -133,7 +275,11 @@ class _SyncPageState extends State<SyncPage> {
     if (on) {
       await _move(picked);
     } else {
-      setState(() => _home = picked);
+      setState(() {
+        _home = picked;
+        _existingSpace = null;
+        _error = null;
+      });
     }
   }
 
@@ -163,7 +309,7 @@ class _SyncPageState extends State<SyncPage> {
   /// this one): the pairing screens a new
   /// device sees, for the space's own mailbox, with a code from a linked
   /// device or the recovery phrase.
-  Future<void> _linkAgain() async {
+  Future<void> _linkAgain({bool resetIdentity = false}) async {
     final account = _storedIn;
     if (account == null || _busy) return;
     setState(() {
@@ -171,6 +317,9 @@ class _SyncPageState extends State<SyncPage> {
       _error = null;
     });
     try {
+      if (resetIdentity) {
+        await widget.source.resetSyncIdentity();
+      }
       final found = await widget.source.findSpace(account.id);
       if (!mounted) return;
       if (found == null) {
@@ -389,7 +538,13 @@ class _SyncPageState extends State<SyncPage> {
       _error = null;
     });
     try {
-      await widget.source.turnOffSync();
+      final outcome = await widget.source.turnOffSync();
+      if (mounted) {
+        setState(() {
+          _existingSpace = null;
+          _localOffNote = outcome.notifiedRemote ? null : l.syncTurnedOffLocal;
+        });
+      }
       _reload();
     } catch (e) {
       if (mounted) setState(() => _error = _failure(e));
@@ -423,14 +578,31 @@ class _SyncPageState extends State<SyncPage> {
     final l = AppLocalizations.of(context);
     final s = _state;
     final home = s.home;
-    final homeName = widget.source.accounts
-        .where((a) => a.email.toLowerCase() == home?.toLowerCase())
-        .firstOrNull
-        ?.name;
+    final storedIn = _storedIn;
+    final homeMissing = home != null && (s.homeMissing || storedIn == null);
+    final homeName = storedIn?.name;
+    final paused =
+        s.unverified ||
+        s.conflict.isNotEmpty ||
+        s.unlinked != null ||
+        s.identityLost;
     final status = home == null
-        ? _Status(dot: c.line, text: l.syncOff)
-        : s.unverified || s.conflict.isNotEmpty || s.unlinked != null
+        ? s.keychainUnavailable
+              ? _Status(dot: c.warn, text: l.syncKeychainUnavailableStatus)
+              : _Status(dot: c.line, text: l.syncOff)
+        : homeMissing
+        ? _Status(dot: c.danger, text: l.syncHomeMissingStatus)
+        : paused
         ? _Status(dot: c.warn, text: l.syncPaused)
+        : s.lastError != null
+        ? _Status(
+            dot: c.warn,
+            strong: switch (s.syncedAt) {
+              final at? => l.syncLastSynced(_ago(at)),
+              null => l.syncNotYet,
+            },
+            text: _problemText(s.lastError!, home),
+          )
         : switch (s.syncedAt) {
             final at? => _Status(
               dot: c.ok,
@@ -445,7 +617,7 @@ class _SyncPageState extends State<SyncPage> {
         _Header(title: l.syncTitle, status: status),
         const SizedBox(height: 28),
         _Note(
-          ok: home != null,
+          ok: home != null && !homeMissing && !paused && s.lastError == null,
           text: home == null
               ? l.syncOffBody
               : l.syncOnBody(bidiArg(context, homeName ?? home)),
@@ -453,8 +625,91 @@ class _SyncPageState extends State<SyncPage> {
               ? l.syncOffNote
               : l.syncOnLine(bidiArg(context, home)),
         ),
+        if (s.keychainUnavailable) ...[
+          const SizedBox(height: 14),
+          _SyncWarning(
+            icon: PiumaIcon.lock,
+            title: l.syncKeychainUnavailableTitle,
+            body: l.syncKeychainUnavailableBody,
+            actions: [
+              PiumaButton(
+                label: l.syncRetry,
+                kind: PiumaButtonKind.secondary,
+                onPressed: _busy ? null : _retrySync,
+              ),
+            ],
+          ),
+        ],
+        if (home == null && _localOffNote != null) ...[
+          const SizedBox(height: 14),
+          _SyncWarning(
+            icon: PiumaIcon.warning,
+            title: l.syncOff,
+            body: _localOffNote!,
+          ),
+        ],
+        if (home == null && _existingSpace != null && _homeAccount != null) ...[
+          const SizedBox(height: 14),
+          _SyncWarning(
+            icon: PiumaIcon.lock,
+            title: l.syncExistingTitle,
+            body: l.syncExistingBody(bidiArg(context, _homeAccount!.email)),
+            actions: [
+              PiumaButton(
+                label: l.syncStartOver,
+                kind: PiumaButtonKind.secondary,
+                onPressed: _busy ? null : _startOver,
+              ),
+              PiumaButton(
+                label: l.syncExistingLink,
+                onPressed: _busy ? null : _linkExisting,
+              ),
+            ],
+          ),
+        ],
         if (home != null) ...[
-          if (s.unlinked case final by?) ...[
+          if (homeMissing) ...[
+            const SizedBox(height: 14),
+            _SyncWarning(
+              icon: PiumaIcon.warning,
+              urgent: true,
+              title: l.syncHomeMissingTitle(bidiArg(context, home)),
+              body: l.syncHomeMissingBody(bidiArg(context, home)),
+              actions: [
+                PiumaButton(
+                  label: l.syncTurnOffButton,
+                  kind: PiumaButtonKind.secondary,
+                  onPressed: _busy ? null : _turnOff,
+                ),
+                if (widget.onAddAccount != null)
+                  PiumaButton(
+                    label: l.syncHomeMissingAdd,
+                    onPressed: _busy ? null : widget.onAddAccount,
+                  ),
+              ],
+            ),
+          ] else if (s.identityLost) ...[
+            const SizedBox(height: 14),
+            _SyncWarning(
+              icon: PiumaIcon.lock,
+              urgent: true,
+              title: l.syncIdentityLostTitle,
+              body: l.syncIdentityLostBody,
+              actions: [
+                PiumaButton(
+                  label: l.syncTurnOffButton,
+                  kind: PiumaButtonKind.secondary,
+                  onPressed: _busy ? null : _turnOff,
+                ),
+                PiumaButton(
+                  label: l.syncLinkAgain,
+                  onPressed: _busy
+                      ? null
+                      : () => _linkAgain(resetIdentity: true),
+                ),
+              ],
+            ),
+          ] else if (s.unlinked case final by?) ...[
             const SizedBox(height: 14),
             _SyncWarning(
               icon: PiumaIcon.warning,
@@ -500,6 +755,30 @@ class _SyncPageState extends State<SyncPage> {
                   onPressed: _busy ? null : _linkAgain,
                 ),
               ],
+            ),
+          ] else if (s.lastError != null &&
+              s.lastError != SyncProblem.rollback &&
+              s.lastError != SyncProblem.outdated) ...[
+            const SizedBox(height: 14),
+            _SyncWarning(
+              icon: PiumaIcon.warning,
+              title: l.syncErrorTitle,
+              body: _problemText(s.lastError!, home),
+              actions: [
+                PiumaButton(
+                  label: l.syncRetry,
+                  kind: PiumaButtonKind.secondary,
+                  onPressed: _busy ? null : _retrySync,
+                ),
+              ],
+            ),
+          ],
+          if (s.clockSkew) ...[
+            const SizedBox(height: 14),
+            _SyncWarning(
+              icon: PiumaIcon.warning,
+              title: l.syncClockSkewTitle,
+              body: l.syncClockSkewBody,
             ),
           ],
           if (s.exposed.isNotEmpty) ...[
@@ -591,7 +870,7 @@ class _SyncPageState extends State<SyncPage> {
             ),
           ),
         ] else ...[
-          if (_storedIn case final a?) ...[
+          if (storedIn case final a?) ...[
             const SizedBox(height: 22),
             _StoreIn(
               account: a,
@@ -623,14 +902,18 @@ class _SyncPageState extends State<SyncPage> {
                   live:
                       !d.thisDevice &&
                       widget.now().difference(d.lastSeen).inMinutes < 5,
-                  onUnlink: d.thisDevice ? null : () => _unlink(d),
+                  onUnlink: d.thisDevice || homeMissing
+                      ? null
+                      : () => _unlink(d),
                 ),
             ],
           ),
-          const SizedBox(height: 14),
-          _Rows(children: [_PhraseRow(onShow: _showPhrase)]),
+          if (!homeMissing) ...[
+            const SizedBox(height: 14),
+            _Rows(children: [_PhraseRow(onShow: _showPhrase)]),
+          ],
           const SizedBox(height: 28),
-          if (_linking)
+          if (_linking && !homeMissing)
             PiumaEnter(
               child: _LinkPanel(
                 source: widget.source,
@@ -662,21 +945,23 @@ class _SyncPageState extends State<SyncPage> {
                   ? CrossAxisAlignment.start
                   : CrossAxisAlignment.center,
               children: [
-                PiumaButton(
-                  label: l.syncLinkNew,
-                  size: widget.phone
-                      ? PiumaButtonSize.touch
-                      : PiumaButtonSize.standard,
-                  onPressed: _toggleLink,
-                ),
-                if (widget.phone)
-                  const SizedBox(height: 12)
-                else
-                  const Spacer(),
+                if (!homeMissing) ...[
+                  PiumaButton(
+                    label: l.syncLinkNew,
+                    size: widget.phone
+                        ? PiumaButtonSize.touch
+                        : PiumaButtonSize.standard,
+                    onPressed: _toggleLink,
+                  ),
+                  if (widget.phone)
+                    const SizedBox(height: 12)
+                  else
+                    const Spacer(),
+                ],
                 _QuietDanger(
                   label: l.syncTurnOff,
                   onTap: _busy ? null : _turnOff,
-                  flush: widget.phone,
+                  flush: widget.phone || homeMissing,
                 ),
               ],
             ),

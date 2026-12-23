@@ -16,9 +16,28 @@ class _Joining extends DemoMailSource {
 
   /// Where a scanned code signs in; none told by default.
   InviteServer? server;
+  List<OAuthProviderInfo>? oauthProvidersList;
+  String? oauthUsed;
+
+  @override
+  List<OAuthProviderInfo> get oauthProviders =>
+      oauthProvidersList ?? super.oauthProviders;
 
   @override
   Future<InviteServer?> inviteServer(ScannedPair code) async => server;
+
+  @override
+  Future<MailAccount> addOAuthAccount({
+    required String provider,
+    required String name,
+    required String email,
+    String senderName = '',
+    required Color color,
+    OAuthClientConfig? client,
+  }) async {
+    oauthUsed = provider;
+    return MailAccount(id: 1, name: name, email: email, color: color);
+  }
 
   @override
   Future<MailAccount> addImapAccount({
@@ -357,7 +376,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-      find.text('Open Piuma on your computer and enter the code.'),
+      find.text(
+        'Open Settings › Devices & sync on your computer and enter the code.',
+      ),
       findsOneWidget,
     );
     expect(find.text('Waiting for your computer to confirm…'), findsOneWidget);
@@ -379,7 +400,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-      find.text('Open Piuma on your computer and enter the code.'),
+      find.text(
+        'Open Settings › Devices & sync on your computer and enter the code.',
+      ),
       findsOneWidget,
     );
     await tester.pumpWidget(const SizedBox());
@@ -549,4 +572,112 @@ void _scanTests() {
       matchesGoldenFile('goldens/phone_pair_last_step_light.png'),
     );
   });
+
+  testWidgets(
+    'S2: adding any account checks for an existing space and reports lookup failures',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      // 1) Even without tapping "I already use Piuma", an existing space is found.
+      final foundSource = _Joining();
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => AddAccountScreen(
+            source: foundSource,
+            onDone: (_) {},
+            now: () => _now,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'matteo@studio.it');
+      await tester.pump();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      await tester.enterText(_field('Password'), 'carta-120-opaca');
+      await tester.pump();
+      await tester.tap(find.text('Connect'));
+      await _settle(tester);
+      expect(find.text('We found your space'), findsOneWidget);
+
+      // 2) Lookup error is visibly reported on Account connected with Try again.
+      final failing = _LookupFailing();
+      await tester.pumpWidget(
+        PiumaApp(
+          key: const ValueKey('failing'),
+          home: (_, _) => AddAccountScreen(
+            source: failing,
+            onDone: (_) {},
+            now: () => _now,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'matteo@studio.it');
+      await tester.pump();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+      await tester.enterText(_field('Password'), 'carta-120-opaca');
+      await tester.pump();
+      await tester.tap(find.text('Connect'));
+      await _settle(tester);
+      expect(
+        find.text('Couldn’t check for an existing sync space'),
+        findsOneWidget,
+      );
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/onboarding_lookup_error_light.png'),
+      );
+      // Once reachable, Try again finds the space.
+      failing.failLookup = false;
+      await tester.tap(find.text('Try again'));
+      await _settle(tester);
+      expect(find.text('We found your space'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'S14: scanning a QR invite for an OAuth mailbox starts OAuth instead of password',
+    (tester) async {
+      final source = await _scan(tester);
+      source.server = const InviteServer(
+        host: 'outlook.office365.com',
+        fromCode: false,
+        oauth: 'microsoft',
+      );
+      source.oauthProvidersList = const [
+        OAuthProviderInfo(
+          id: 'microsoft',
+          name: 'Microsoft',
+          builtIn: true,
+          appPasswords: false,
+          hasTenant: true,
+        ),
+      ];
+      await tester.tap(find.text('Scan code'));
+      await _settle(tester);
+      await tester.tap(find.byKey(const ValueKey('camera')));
+      await _settle(tester);
+      expect(find.text('Sign in with Microsoft'), findsOneWidget);
+      expect(_field('Password'), findsNothing);
+      await tester.tap(find.text('Sign in with Microsoft'));
+      await tester.pump();
+      source.answerJoin();
+      await _settle(tester);
+      expect(find.text('Phone paired'), findsOneWidget);
+      expect(source.oauthUsed, 'microsoft');
+    },
+  );
+}
+
+class _LookupFailing extends _Joining {
+  bool failLookup = true;
+
+  @override
+  Future<SpaceFound?> findSpace(int accountId) async {
+    if (failLookup) throw const SyncFailure(SyncProblem.offline);
+    return super.findSpace(accountId);
+  }
 }

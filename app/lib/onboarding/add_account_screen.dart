@@ -133,14 +133,34 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   /// Linked with a scanned code: "Phone paired" shows for [_added].
   bool _pairedByCode = false;
 
-  /// After signing in, while joining: the space in the mailbox, if any.
+  /// Checking the newly connected account for an existing sync space failed
+  /// (offline / server error): visibly reported so it is never silently ignored.
+  bool _spaceLookupFailed = false;
+  bool _retryingSpace = false;
+
+  /// After signing in on a device not syncing yet: check every newly added
+  /// account for an existing sync space, and visibly report lookup errors.
   Future<SpaceFound?> _lookForSpace(MailAccount account) async {
-    if (!_joining) return null;
+    _spaceLookupFailed = false;
+    if (widget.source.syncState().on) return null;
     try {
       return await widget.source.findSpace(account.id);
     } catch (_) {
-      return null; // No space reachable: the account works on its own.
+      _spaceLookupFailed = true;
+      return null;
     }
+  }
+
+  Future<void> _retrySpaceLookup() async {
+    final account = _added;
+    if (account == null || _retryingSpace) return;
+    setState(() => _retryingSpace = true);
+    final found = await _lookForSpace(account);
+    if (!mounted) return;
+    setState(() {
+      _retryingSpace = false;
+      _space = found;
+    });
   }
 
   late Color _color = _freeColor();
@@ -507,6 +527,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       _oauth = null;
       _trusted.clear();
       _notFound = false;
+      _spaceLookupFailed = false;
+      _retryingSpace = false;
       _color = _freeColor();
     });
     _go(_Step.email);
@@ -1400,6 +1422,63 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     );
   }
 
+  Widget _spaceLookupNotice(BuildContext context, MailAccount account) {
+    final c = PiumaTheme.of(context);
+    final l = AppLocalizations.of(context);
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: c.warnSoft,
+          border: Border.all(color: c.warnLine),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                PiumaIconView(PiumaIcon.warning, size: 18, color: c.warn),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l.syncLookupFailedTitle,
+                        style: PiumaType.body.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: c.fg,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        l.syncLookupFailedBody(bidiArg(context, account.email)),
+                        style: PiumaType.small.copyWith(color: c.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: PiumaButton(
+                label: l.syncRetry,
+                kind: PiumaButtonKind.secondary,
+                size: PiumaButtonSize.compact,
+                onPressed: _retryingSpace ? null : _retrySpaceLookup,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// Step 3 on the desktop: "Account connected" in the form's place.
   Widget _desktopConnected(BuildContext context, MailAccount account) {
     final c = PiumaTheme.of(context);
@@ -1415,6 +1494,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
           ),
           const SizedBox(height: 18),
           _Connected(source: widget.source, account: account),
+          if (_spaceLookupFailed) ...[
+            const SizedBox(height: 18),
+            _spaceLookupNotice(context, account),
+          ],
           const SizedBox(height: 28),
           Row(
             children: [
@@ -1461,7 +1544,17 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
             child: Center(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.only(bottom: 30),
-                child: _Connected(source: widget.source, account: account),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _Connected(source: widget.source, account: account),
+                    if (_spaceLookupFailed) ...[
+                      const SizedBox(height: 18),
+                      _spaceLookupNotice(context, account),
+                    ],
+                  ],
+                ),
               ),
             ),
           ),

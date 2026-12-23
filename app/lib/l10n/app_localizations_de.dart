@@ -3990,7 +3990,7 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String pairCodeBody(String name) {
-    return 'Öffne Piuma auf $name und gib den Code ein.';
+    return 'Öffne Einstellungen › Geräte und Synchronisierung auf $name und gib den Code ein.';
   }
 
   @override
@@ -6289,9 +6289,9 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String pairCodeBodyDevice(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
-      'phone': 'Öffne Piuma auf deinem Telefon und gib den Code ein.',
-      'tablet': 'Öffne Piuma auf deinem Tablet und gib den Code ein.',
-      'other': 'Öffne Piuma auf deinem Computer und gib den Code ein.',
+      'phone': 'Öffne Einstellungen › Geräte und Synchronisierung auf deinem Telefon und gib den Code ein.',
+      'tablet': 'Öffne Einstellungen › Geräte und Synchronisierung auf deinem Tablet und gib den Code ein.',
+      'other': 'Öffne Einstellungen › Geräte und Synchronisierung auf deinem Computer und gib den Code ein.',
     });
     return '$_temp0';
   }
@@ -8148,5 +8148,138 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String contactAddressWithLabel(String email, String label) {
     return '$email · $label';
+  }
+
+  @override
+  String get syncExistingTitle => 'Vorhandenen Bereich gefunden';
+
+  @override
+  String syncExistingBody(String email) {
+    return '$email enthält bereits einen verschlüsselten Synchronisierungsbereich. Verknüpfe dieses Gerät, um deine bestehenden Konten und Einstellungen zu behalten, oder beginne mit einem neuen Bereich von vorn.';
+  }
+
+  @override
+  String get syncExistingLink => 'Mit vorhandenem Bereich verknüpfen';
+
+  @override
+  String get syncStartOver => 'Neu beginnen';
+
+  @override
+  String get syncStartOverAsk => 'Mit einem neuen Bereich neu beginnen?';
+
+  @override
+  String syncStartOverBody(String email) {
+    return 'Dadurch wird der verschlüsselte Bereich in $email dauerhaft durch die Konten und Einstellungen dieses Geräts ersetzt. Alle anderen Geräte, die ihn nutzen, synchronisieren nicht mehr.';
+  }
+
+  @override
+  String get syncLookupFailedTitle =>
+      'Suche nach vorhandenem Synchronisierungsbereich fehlgeschlagen';
+
+  @override
+  String syncLookupFailedBody(String email) {
+    return 'Dein Konto ist verbunden, aber Piuma konnte nicht prüfen, ob $email bereits einen Synchronisierungsbereich enthält. Versuche es jetzt erneut oder verknüpfe es später unter Einstellungen › Geräte & Synchronisierung.';
+  }
+
+  @override
+  String get syncTurnedOffLocal =>
+      'Die Synchronisierung ist auf diesem Gerät nun aus. Da Piuma deinen Bereich nicht erreichen konnte, zeigen andere Geräte dieses Gerät weiter an, bis du es dort trennst.';
+
+  @override
+  String get accountRemoveSyncHome =>
+      'Dieses Postfach enthält deinen verschlüsselten Synchronisierungsbereich. Verschiebe die Synchronisierung in ein anderes Postfach oder schalte sie aus, bevor du das Konto entfernst.';
+
+  @override
+  String accountRemoveMoveSync(String email) {
+    return 'Synchronisierung nach $email verschieben';
+  }
+
+  @override
+  String get accountRemoveTurnOffSync =>
+      'Synchronisierung auf diesem Gerät ausschalten';
+
+  @override
+  String get syncHomeMissingStatus => 'Synchronisierungspostfach fehlt';
+
+  @override
+  String syncHomeMissingTitle(String email) {
+    return '$email ist auf diesem Gerät nicht eingerichtet';
+  }
+
+  @override
+  String syncHomeMissingBody(String email) {
+    return 'Dein Synchronisierungsbereich liegt in $email, was nicht zu den Konten dieses Geräts gehört. Füge dieses Konto hinzu, um weiter zu synchronisieren, oder schalte die Synchronisierung hier aus.';
+  }
+
+  @override
+  String get syncHomeMissingAdd => 'Konto hinzufügen';
+
+  @override
+  String get syncIdentityLostTitle =>
+      'Der Synchronisierungsschlüssel dieses Geräts fehlt';
+
+  @override
+  String get syncIdentityLostBody =>
+      'Der Schlüssel, mit dem dieses Gerät deinen Synchronisierungsbereich geöffnet hat, ist nicht mehr im System-Schlüsselbund. Verknüpfe dieses Gerät erneut über ein anderes Gerät oder deine Wiederherstellungsphrase, oder schalte die Synchronisierung hier aus.';
+
+  @override
+  String syncLastSynced(String ago) {
+    return 'Zuletzt synchronisiert $ago';
+  }
+
+  @override
+  String syncFailWrongPassword(String email) {
+    return 'Melde dich erneut bei $email an, um weiter zu synchronisieren.';
+  }
+
+  @override
+  String get syncFailKeychain =>
+      'Dein Synchronisierungsschlüssel konnte nicht aus dem System-Schlüsselbund gelesen werden.';
+
+  @override
+  String get syncFailNoKeyring =>
+      'Auf diesem Gerät läuft kein System-Schlüsselbund, daher kann die Synchronisierung ihren Schlüssel nicht speichern.';
+
+  @override
+  String get syncErrorTitle => 'Synchronisierung gerade nicht möglich';
+
+  @override
+  String get syncRetry => 'Erneut versuchen';
+
+  @override
+  String get syncRowAttention => 'Aktion erforderlich';
+
+  @override
+  String get syncRowOffline => 'Offline';
+
+  @override
+  String get syncRowPaused => 'Pausiert';
+
+  @override
+  String get syncClockSkewTitle => 'Uhrzeit dieses Geräts prüfen';
+
+  @override
+  String get syncClockSkewBody =>
+      'Die Uhr dieses Geräts weicht stark von deinen anderen Geräten oder dem Mailserver ab. Stelle Datum und Uhrzeit auf automatisch, damit Änderungen und Kopplungscodes zuverlässig funktionieren.';
+
+  @override
+  String get syncKeychainUnavailableStatus => 'Warte auf System-Schlüsselbund';
+
+  @override
+  String get syncKeychainUnavailableTitle =>
+      'System-Schlüsselbund nicht verfügbar';
+
+  @override
+  String get syncKeychainUnavailableBody =>
+      'Piuma konnte den System-Schlüsselbund zum Starten der Synchronisierung nicht erreichen. Entsperre deinen Schlüsselbund oder versuche es erneut — Piuma versucht es weiter automatisch.';
+
+  @override
+  String pairOAuthBody(String provider) {
+    return 'Dieses Postfach meldet sich über $provider an. Fahre im Browser fort, und dein anderes Gerät bestätigt automatisch.';
+  }
+
+  @override
+  String pairOAuthUnavailable(String provider) {
+    return 'Dieser Build kann sich nicht per QR-Code bei $provider anmelden. Wähle Stattdessen anmelden, um deine eigene Client-ID einzurichten.';
   }
 }

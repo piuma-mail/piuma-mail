@@ -230,6 +230,10 @@ class _AccountPageState extends State<AccountPage> {
       // with the list.
       if (mounted) await _remove();
       return;
+    } on SyncHomeLeft {
+      // Became the sync home meanwhile: asked again with move/turn-off actions.
+      if (mounted) await _remove();
+      return;
     }
     if (mounted) widget.onBack();
   }
@@ -1069,6 +1073,9 @@ class _RemoveAccountPanelState extends State<RemoveAccountPanel> {
 
   /// The last Send now or Delete failed.
   bool _failed = false;
+
+  /// Moving sync or turning sync off before removing the home account.
+  bool _syncBusy = false;
   StreamSubscription<void>? _changes;
 
   @override
@@ -1123,12 +1130,52 @@ class _RemoveAccountPanelState extends State<RemoveAccountPanel> {
       })
       .join(', ');
 
+  Future<void> _moveSyncTo(int accountId) async {
+    if (_syncBusy) return;
+    setState(() {
+      _syncBusy = true;
+      _failed = false;
+    });
+    try {
+      await widget.source.moveSync(accountId);
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _syncBusy = false);
+    }
+  }
+
+  Future<void> _turnOffSync() async {
+    if (_syncBusy) return;
+    setState(() {
+      _syncBusy = true;
+      _failed = false;
+    });
+    try {
+      await widget.source.turnOffSync();
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _syncBusy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final c = PiumaTheme.of(context);
     final unsent = _unsent;
-    final blocked = unsent == null || unsent.isNotEmpty;
+    final isSyncHome =
+        widget.source.syncState().home?.toLowerCase() ==
+        widget.account.email.toLowerCase();
+    final otherHomes = isSyncHome
+        ? [
+            for (final id in widget.source.syncHomes())
+              if (id != widget.account.id)
+                ...widget.source.accounts.where((a) => a.id == id),
+          ]
+        : const <MailAccount>[];
+    final blocked = isSyncHome || unsent == null || unsent.isNotEmpty;
     final hint = PiumaType.small.copyWith(color: c.muted);
 
     Widget item(UnsentMessage m) {
@@ -1217,6 +1264,35 @@ class _RemoveAccountPanelState extends State<RemoveAccountPanel> {
             l.accountRemoveNote,
             style: PiumaType.body.copyWith(color: c.muted),
           ),
+          if (isSyncHome) ...[
+            const SizedBox(height: PiumaSpace.s12),
+            Text(
+              l.accountRemoveSyncHome,
+              style: PiumaType.body.copyWith(color: c.danger),
+            ),
+            const SizedBox(height: PiumaSpace.s12),
+            Wrap(
+              spacing: PiumaSpace.s8,
+              runSpacing: PiumaSpace.s8,
+              children: [
+                for (final other in otherHomes)
+                  PiumaButton(
+                    label: l.accountRemoveMoveSync(
+                      bidiArg(context, other.email),
+                    ),
+                    kind: PiumaButtonKind.secondary,
+                    size: PiumaButtonSize.compact,
+                    onPressed: _syncBusy ? null : () => _moveSyncTo(other.id),
+                  ),
+                PiumaButton(
+                  label: l.accountRemoveTurnOffSync,
+                  kind: PiumaButtonKind.secondary,
+                  size: PiumaButtonSize.compact,
+                  onPressed: _syncBusy ? null : _turnOffSync,
+                ),
+              ],
+            ),
+          ],
           if (list.isNotEmpty) ...[
             const SizedBox(height: PiumaSpace.s12),
             Text(

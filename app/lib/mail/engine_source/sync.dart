@@ -21,78 +21,165 @@ mixin _EngineSync on _EngineState {
     _startSpace().ignore();
   }
 
-  // Devices & sync: a round every few minutes to take in other devices'
-  // changes, one soon after this device changes something, and a quick
-  // look for pairing requests while "Link a new device" is open. While
-  // the app is in front, requests are looked for often too, so a new
-  // device that asks doesn't wait for the next round.
-  static const _roundEvery = Duration(minutes: 2);
+  // Devices & sync: a quiet round every 10 minutes to take in other
+  // devices' changes (local edits still push within 3 seconds via
+  // `_dirtyTimer`), pairing requests polled every 15 seconds ONLY while
+  // the Devices & sync page is open, and every 3 seconds while "Link a
+  // new device" is showing.
+  static const _roundEvery = Duration(minutes: 10);
   static const _pairEvery = Duration(seconds: 3);
   static const _askEvery = Duration(seconds: 15);
+  static const _retryIdentityEvery = Duration(seconds: 30);
   final _pairAsks = ValueNotifier<List<PairAsk>>(const []);
-  Timer? _roundTimer, _pairTimer, _askTimer, _dirtyTimer;
+  Timer? _roundTimer,
+      _pairTimer,
+      _askTimer,
+      _dirtyTimer,
+      _retryIdentityTimer,
+      _inviteRoundTimer;
   StreamSubscription<void>? _dirtyWatch;
+  bool _spaceStarting = false;
+  bool _spaceStarted = false;
+  bool _syncPageOpen = false;
   bool _rounding = false;
+  bool _roundAgain = false;
+  bool _asking = false;
+
+  /// Newly generated Android device identity secret awaiting durable
+  /// Android Keystore confirmation. Retained across retries if `saveKey`
+  /// fails so sync never starts or runs without a persisted device key.
+  String? _pendingIdentitySecret;
+
+  Future<void> _flushPendingIdentitySecret() async {
+    final pending = _pendingIdentitySecret;
+    if (pending == null) return;
+    await AndroidPasswords.saveKey(AndroidPasswords.spaceKey, pending);
+    _pendingIdentitySecret = null;
+  }
 
   Future<void> _startSpace() async {
-    if (_roundTimer != null) return;
+    if (_disposed || _spaceStarting || _spaceStarted) return;
+    _spaceStarting = true;
     try {
-      final secret = sync.syncIdentity(
-        name: await AndroidPasswords.deviceName(),
-        kind: Platform.isAndroid || Platform.isIOS ? 'phone' : 'laptop',
-      );
-      if (secret != null) {
-        await AndroidPasswords.saveKey(AndroidPasswords.spaceKey, secret);
+      if (_pendingIdentitySecret != null) {
+        await _flushPendingIdentitySecret();
+        if (_disposed) return;
+      } else {
+        final deviceName = await AndroidPasswords.deviceName();
+        if (_disposed) return;
+        final secret = await sync.syncIdentity(
+          name: deviceName,
+          kind: Platform.isAndroid || Platform.isIOS ? 'phone' : 'laptop',
+        );
+        if (_disposed) return;
+        if (secret != null) {
+          _pendingIdentitySecret = secret;
+          await _flushPendingIdentitySecret();
+          if (_disposed) return;
+        }
       }
+      _retryIdentityTimer?.cancel();
+      _retryIdentityTimer = null;
+      _spaceStarted = true;
+      _roundTimer = Timer.periodic(_roundEvery, (_) => _round().ignore());
+      if (_syncPageOpen && _pairTimer == null) {
+        _startAskTimer();
+      }
+      _dirtyWatch = changes.listen((_) {
+        if (_disposed) return;
+        _dirtyTimer?.cancel();
+        _dirtyTimer = Timer(const Duration(seconds: 3), () async {
+          if (_disposed) return;
+          try {
+            if (await sync.syncDirty() && !_disposed) {
+              _round().ignore();
+            }
+          } catch (_) {}
+        });
+      });
+      _changes.add(null);
+      _round().ignore();
     } catch (_) {
-      return; // No keychain: sync stays off on this device.
+      // Keychain unavailable at start: tell the UI and retry later rather
+      // than silently leaving sync dead for the entire session.
+      if (_disposed) return;
+      _changes.add(null);
+      _retryIdentityTimer ??= Timer.periodic(_retryIdentityEvery, (_) {
+        if (_disposed || _spaceStarted) {
+          _retryIdentityTimer?.cancel();
+          _retryIdentityTimer = null;
+          return;
+        }
+        _startSpace().ignore();
+      });
+    } finally {
+      _spaceStarting = false;
     }
-    _roundTimer = Timer.periodic(_roundEvery, (_) => _round().ignore());
+  }
+
+  void _startAskTimer() {
+    _askTimer?.cancel();
     _askTimer = Timer.periodic(_askEvery, (_) {
+      if (_disposed) return;
       final inFront =
           SchedulerBinding.instance.lifecycleState == AppLifecycleState.resumed;
-      if (inFront && _pairTimer == null && !_rounding && syncState().on) {
+      if (inFront &&
+          _syncPageOpen &&
+          _pairTimer == null &&
+          !_rounding &&
+          !_asking &&
+          syncState().on) {
         _lookForAsks().ignore();
       }
     });
-    _dirtyWatch = changes.listen((_) {
-      _dirtyTimer?.cancel();
-      _dirtyTimer = Timer(const Duration(seconds: 3), () {
-        try {
-          if (sync.syncDirty()) _round().ignore();
-        } catch (_) {}
-      });
-    });
-    _round().ignore();
   }
 
   /// What the last round had to say on Devices & sync.
-  (String, bool, bool, bool, bool, bool) _syncNotice = (
-    '',
-    false,
-    false,
-    false,
-    false,
-    false,
-  );
+  (String, bool, bool, bool, bool, bool, bool, bool, SyncProblem?) _syncNotice =
+      ('', false, false, false, false, false, false, false, null);
+
+  Future<void> _confirmKept(List<sync.KeptSecret> keep) async {
+    if (keep.isEmpty) return;
+    final confirmed = <sync.ConfirmedSecret>[];
+    for (final k in keep) {
+      try {
+        await AndroidPasswords.saveKey(k.key, k.value);
+        confirmed.add(sync.ConfirmedSecret(gid: k.gid, digest: k.digest));
+      } catch (_) {
+        // Unconfirmed secrets stay pending in the engine and are re-offered
+        // on the next round.
+      }
+    }
+    if (confirmed.isNotEmpty && !_disposed) {
+      await sync.syncConfirmSecrets(confirmed: confirmed);
+    }
+  }
 
   Future<void> _round() async {
-    if (_rounding) return;
+    if (_disposed) return;
+    if (_rounding) {
+      _roundAgain = true;
+      return;
+    }
     _rounding = true;
     try {
+      await _flushPendingIdentitySecret();
+      if (_disposed) return;
       final r = await sync.syncNow();
-      for (final k in r.keep) {
-        await AndroidPasswords.saveKey(k.key, k.value);
-      }
+      if (_disposed) return;
+      await _confirmKept(r.keep);
+      if (_disposed) return;
       _pairAsks.value = [for (final a in r.requests) _ask(a)];
       // Removed on another device: the engine dropped them already.
       for (final id in r.removed.map((i) => i.toInt())) {
         await AndroidPasswords.forget(id);
+        if (_disposed) return;
         _forgetStatus(id);
       }
       if (r.removed.isNotEmpty) _updateStatus();
       // Removals waiting for the person, an old copy refused, a newer
-      // version's space: Devices & sync says so.
+      // version's space, clock skew, lost identity, or cleared error:
+      // Devices & sync says so.
       final notice = (
         [for (final h in r.held) h.accountId.toInt()].join(','),
         r.rollback,
@@ -100,17 +187,43 @@ mixin _EngineSync on _EngineState {
         r.unverified,
         r.conflict,
         r.unlinked,
+        r.identityLost,
+        r.clockSkew,
+        null as SyncProblem?,
       );
       final changed = notice != _syncNotice;
       _syncNotice = notice;
-      if (r.took || r.unlinked || changed) {
+      if (r.took || r.unlinked || r.identityLost || changed) {
         _reloadAccounts();
         _changes.add(null);
       }
     } catch (_) {
-      // Offline or signed out: the next round tries again.
+      // Offline, wrong password, or keychain failure: the engine persisted
+      // `last_error` — notify listeners so "All synced" immediately turns
+      // into a truthful warning instead of staying green.
+      if (!_disposed) {
+        final err = syncState().lastError ?? SyncProblem.other;
+        if (_syncNotice.$9 != err) {
+          _syncNotice = (
+            _syncNotice.$1,
+            _syncNotice.$2,
+            _syncNotice.$3,
+            _syncNotice.$4,
+            _syncNotice.$5,
+            _syncNotice.$6,
+            _syncNotice.$7,
+            _syncNotice.$8,
+            err,
+          );
+          _changes.add(null);
+        }
+      }
     } finally {
       _rounding = false;
+      if (_roundAgain && !_disposed) {
+        _roundAgain = false;
+        _round().ignore();
+      }
     }
   }
 
@@ -118,35 +231,74 @@ mixin _EngineSync on _EngineState {
       PairAsk(id: a.id, name: a.name, kind: _kind(a.kind), at: _at(a.at));
 
   @override
+  void watchSyncPage(bool open) {
+    _syncPageOpen = open;
+    _askTimer?.cancel();
+    _askTimer = null;
+    if (!open || _disposed) return;
+    if (_pairTimer == null) {
+      _startAskTimer();
+      if (!_rounding && !_asking && syncState().on) {
+        _lookForAsks().ignore();
+      }
+    }
+  }
+
+  @override
   void watchPairing(bool on) {
     _pairTimer?.cancel();
     _pairTimer = null;
-    if (!on) return;
+    if (!on) {
+      if (_syncPageOpen && !_disposed) _startAskTimer();
+      return;
+    }
+    _askTimer?.cancel();
+    _askTimer = null;
     _pairTimer = Timer.periodic(_pairEvery, (_) {
-      _lookForAsks().ignore();
-      _answerInvite().ignore();
+      if (_disposed || _asking) return;
+      _pollPairing().ignore();
     });
+  }
+
+  Future<void> _pollPairing() async {
+    if (_disposed || _asking) return;
+    _asking = true;
+    try {
+      await _lookForAsks();
+      await _answerInvite();
+    } finally {
+      _asking = false;
+    }
   }
 
   /// While a QR code shows: links the phones that scanned it, then a
   /// round soon shows them among the devices.
   Future<void> _answerInvite() async {
+    if (_disposed) return;
     try {
       final linked = await sync.syncAnswerInvite();
+      if (_disposed) return;
       if (linked.isNotEmpty) {
-        Timer(const Duration(seconds: 6), () => _round().ignore());
+        _inviteRoundTimer?.cancel();
+        _inviteRoundTimer = Timer(const Duration(seconds: 6), () {
+          _inviteRoundTimer = null;
+          if (!_disposed) _round().ignore();
+        });
       }
     } catch (_) {}
   }
 
   Future<void> _lookForAsks() async {
+    if (_disposed) return;
     try {
       final asks = await sync.syncRequests();
+      if (_disposed) return;
       _pairAsks.value = [for (final a in asks) _ask(a)];
     } catch (_) {}
   }
 
   void _onEvent(engine.SyncEvent e) {
+    if (_disposed) return;
     final id = e.accountId;
     switch (e.kind) {
       case engine.SyncEventKind.progress:

@@ -8,19 +8,35 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account`, `asks`, `connect`, `held_here`, `home`, `invites`, `join`, `joined`, `me`, `off`, `passwords`, `remember`, `run`, `set`, `setting`, `took`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `account`, `asks`, `clear_error`, `clear_fingerprint`, `connect`, `error_tag`, `held_here_in`, `home`, `invites`, `join`, `joined`, `me`, `off`, `passwords`, `record_error`, `remember`, `run`, `set`, `setting`, `sync_identity_blocking`, `took`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 /// Names this device for the space (at start, from what the app knows of
-/// it), making its secret the first time. Returns the new secret only on
-/// Android, for the app to keep in its Keystore.
-String? syncIdentity({required String name, required String kind}) =>
+/// it), making its secret the first time. Runs off the UI thread because
+/// reading/writing the system keychain is blocking I/O.
+///
+/// Never regenerates the device secret on a transient keychain failure
+/// (`Unreadable::Unavailable`), and never silently overwrites a missing
+/// secret while sync is already configured (instead flags `identity_lost`
+/// so the person is asked to link again).
+Future<String?> syncIdentity({required String name, required String kind}) =>
     RustLib.instance.api.crateApiSyncSyncIdentity(name: name, kind: kind);
+
+/// Generates a fresh device id and secret in the keychain before
+/// re-linking a device whose sync key was lost ([SyncInfo::identity_lost]).
+/// Returns the new secret on Android so the app saves it to the Keystore.
+Future<String?> syncResetIdentity() =>
+    RustLib.instance.api.crateApiSyncSyncResetIdentity();
 
 /// Android only: hands over this device's secret, kept in the Keystore,
 /// before [sync_identity].
 void rememberSyncSecret({required String secret}) =>
     RustLib.instance.api.crateApiSyncRememberSyncSecret(secret: secret);
+
+/// Confirms secrets that were durably written to the Android Keystore,
+/// clearing them from pending secrets so scans resume watching them.
+Future<void> syncConfirmSecrets({required List<ConfirmedSecret> confirmed}) =>
+    RustLib.instance.api.crateApiSyncSyncConfirmSecrets(confirmed: confirmed);
 
 SyncInfo syncInfo() => RustLib.instance.api.crateApiSyncSyncInfo();
 
@@ -30,12 +46,19 @@ Int64List syncHomes() => RustLib.instance.api.crateApiSyncSyncHomes();
 
 /// Whether this device changed something the space carries since the
 /// last round, without going to the server; false while sync is off.
-bool syncDirty() => RustLib.instance.api.crateApiSyncSyncDirty();
+/// Runs off the UI thread so Keychain I/O and scanning never block UI.
+Future<bool> syncDirty() => RustLib.instance.api.crateApiSyncSyncDirty();
 
 /// Turns sync on, with the space in `account_id`'s mailbox. Returns the
-/// recovery phrase, to be shown once.
-Future<String> syncTurnOn({required PlatformInt64 accountId}) =>
-    RustLib.instance.api.crateApiSyncSyncTurnOn(accountId: accountId);
+/// recovery phrase, to be shown once. Unless `overwrite` is true, refuses
+/// with [`ErrorKind::Taken`] if the mailbox already holds a space.
+Future<String> syncTurnOn({
+  required PlatformInt64 accountId,
+  required bool overwrite,
+}) => RustLib.instance.api.crateApiSyncSyncTurnOn(
+  accountId: accountId,
+  overwrite: overwrite,
+);
 
 /// Moves the space to `account_id`'s mailbox, from Devices & sync. The
 /// other devices follow on their next round; nobody pairs again.
@@ -56,7 +79,8 @@ Future<void> syncConfirmRemoval({required PlatformInt64 accountId}) =>
 Future<void> syncKeepAccount({required PlatformInt64 accountId}) =>
     RustLib.instance.api.crateApiSyncSyncKeepAccount(accountId: accountId);
 
-/// Who is asking to be linked, newest first.
+/// Who is asking to be linked, newest first. Skips polling if another
+/// sync step is already in flight so polls never queue up.
 Future<List<PairAsk>> syncRequests() =>
     RustLib.instance.api.crateApiSyncSyncRequests();
 
@@ -82,10 +106,11 @@ Future<UnlinkResult> syncUnlink({required String deviceId}) =>
 Future<void> syncExposedDone() =>
     RustLib.instance.api.crateApiSyncSyncExposedDone();
 
-/// "Turn off sync on this device": leaves the space and stops syncing
-/// here; accounts and mail stay. On the last device the space is deleted
-/// from its mailbox.
-Future<void> syncTurnOff() => RustLib.instance.api.crateApiSyncSyncTurnOff();
+/// "Turn off sync on this device": tries to notify the space (and deletes
+/// it on the last device), then ALWAYS turns sync off locally even when
+/// offline, signed out, or when the home account or space is unreachable.
+Future<TurnOffResult> syncTurnOff() =>
+    RustLib.instance.api.crateApiSyncSyncTurnOff();
 
 /// The recovery phrase, shown again from Devices & sync.
 Future<String> syncPhrase() => RustLib.instance.api.crateApiSyncSyncPhrase();
@@ -105,7 +130,8 @@ bool syncPhraseValid({required String phrase}) =>
 
 /// On a new device: asks to be linked with `code`, shown on its screen,
 /// and waits until a linked device approves it, says "Not me", or five
-/// minutes pass. [sync_join_cancel] stops waiting.
+/// minutes pass. [sync_join_cancel] stops waiting (only before applying
+/// begins, so accounts are never left half-populated without passwords).
 Future<Joined> syncJoin({
   required PlatformInt64 accountId,
   required String code,
@@ -123,7 +149,8 @@ Future<Joined> syncJoinInvite({
   link: link,
 );
 
-/// Stops waiting for a pairing.
+/// Stops waiting for a pairing. Ignored once the answer arrived and the
+/// apply step has started.
 void syncJoinCancel() => RustLib.instance.api.crateApiSyncSyncJoinCancel();
 
 /// On a new device: opens the space in `account_id`'s mailbox with the
@@ -144,7 +171,8 @@ SyncInvite syncInvite() => RustLib.instance.api.crateApiSyncSyncInvite();
 void syncInviteEnd() => RustLib.instance.api.crateApiSyncSyncInviteEnd();
 
 /// While "Link a new device" is open: answers the phones that scanned
-/// one of its codes. Returns their names.
+/// one of its codes. Returns their names. Skips if another sync step is
+/// already running so polls never pile up.
 Future<List<String>> syncAnswerInvite() =>
     RustLib.instance.api.crateApiSyncSyncAnswerInvite();
 
@@ -180,6 +208,26 @@ Future<AccountInfo> syncAddInviteAccount({
   color: color,
   password: password,
 );
+
+/// Confirmation that a secret from [`KeptSecret`] was durably written to
+/// the Android Keystore.
+class ConfirmedSecret {
+  final String gid;
+  final String digest;
+
+  const ConfirmedSecret({required this.gid, required this.digest});
+
+  @override
+  int get hashCode => gid.hashCode ^ digest.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConfirmedSecret &&
+          runtimeType == other.runtimeType &&
+          gid == other.gid &&
+          digest == other.digest;
+}
 
 /// An account another device removed, kept here until the person says:
 /// what would go with it.
@@ -239,10 +287,18 @@ class InviteServer {
   /// published settings: the person checks it.
   final bool fromInvite;
 
-  const InviteServer({required this.host, required this.fromInvite});
+  /// OAuth provider id (`microsoft`, `google`) when the space's mailbox
+  /// signs in with a provider's page instead of a password.
+  final String? oauth;
+
+  const InviteServer({
+    required this.host,
+    required this.fromInvite,
+    this.oauth,
+  });
 
   @override
-  int get hashCode => host.hashCode ^ fromInvite.hashCode;
+  int get hashCode => host.hashCode ^ fromInvite.hashCode ^ oauth.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -250,7 +306,8 @@ class InviteServer {
       other is InviteServer &&
           runtimeType == other.runtimeType &&
           host == other.host &&
-          fromInvite == other.fromInvite;
+          fromInvite == other.fromInvite &&
+          oauth == other.oauth;
 }
 
 /// A device that just joined the space.
@@ -270,15 +327,25 @@ class Joined {
 }
 
 /// A password the app keeps itself (Android, in its Keystore): `key` as
-/// the keychain names it, like `account-3`.
+/// the keychain names it, like `account-3`, plus its space `gid` and
+/// expected `digest` so the app confirms durable storage via
+/// [`sync_confirm_secrets`].
 class KeptSecret {
   final String key;
   final String value;
+  final String gid;
+  final String digest;
 
-  const KeptSecret({required this.key, required this.value});
+  const KeptSecret({
+    required this.key,
+    required this.value,
+    required this.gid,
+    required this.digest,
+  });
 
   @override
-  int get hashCode => key.hashCode ^ value.hashCode;
+  int get hashCode =>
+      key.hashCode ^ value.hashCode ^ gid.hashCode ^ digest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -286,7 +353,9 @@ class KeptSecret {
       other is KeptSecret &&
           runtimeType == other.runtimeType &&
           key == other.key &&
-          value == other.value;
+          value == other.value &&
+          gid == other.gid &&
+          digest == other.digest;
 }
 
 /// A new device asking to be linked.
@@ -463,6 +532,30 @@ class SyncInfo {
   /// The unlinked device's name, for the same notice.
   final String exposedDevice;
 
+  /// The mailbox that holds the space is not set up on this device (for
+  /// example, another device relocated the space there).
+  final bool homeMissing;
+
+  /// This device's keychain secret is missing or changed while sync is
+  /// configured: sync paused without overwriting the space until linked
+  /// again.
+  final bool identityLost;
+
+  /// Significant clock skew (>10 min) was detected on the last round.
+  final bool clockSkew;
+
+  /// The system keychain was unavailable when sync tried to start; will
+  /// retry automatically.
+  final bool keychainUnavailable;
+
+  /// Last sync round error kind tag ("offline", "wrong_password",
+  /// "keychain", "no_keyring", "no_space", "rollback", "outdated",
+  /// "other"), if the most recent attempt failed.
+  final String? lastError;
+
+  /// Unix seconds of the last failed sync attempt.
+  final PlatformInt64? lastErrorAt;
+
   const SyncInfo({
     this.home,
     this.syncedAt,
@@ -476,6 +569,12 @@ class SyncInfo {
     this.unlinked,
     required this.exposed,
     required this.exposedDevice,
+    required this.homeMissing,
+    required this.identityLost,
+    required this.clockSkew,
+    required this.keychainUnavailable,
+    this.lastError,
+    this.lastErrorAt,
   });
 
   @override
@@ -491,7 +590,13 @@ class SyncInfo {
       conflict.hashCode ^
       unlinked.hashCode ^
       exposed.hashCode ^
-      exposedDevice.hashCode;
+      exposedDevice.hashCode ^
+      homeMissing.hashCode ^
+      identityLost.hashCode ^
+      clockSkew.hashCode ^
+      keychainUnavailable.hashCode ^
+      lastError.hashCode ^
+      lastErrorAt.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -509,7 +614,13 @@ class SyncInfo {
           conflict == other.conflict &&
           unlinked == other.unlinked &&
           exposed == other.exposed &&
-          exposedDevice == other.exposedDevice;
+          exposedDevice == other.exposedDevice &&
+          homeMissing == other.homeMissing &&
+          identityLost == other.identityLost &&
+          clockSkew == other.clockSkew &&
+          keychainUnavailable == other.keychainUnavailable &&
+          lastError == other.lastError &&
+          lastErrorAt == other.lastErrorAt;
 }
 
 /// The QR code "Link a new device" shows, as on `QrPairToApprove`.
@@ -573,6 +684,13 @@ class SyncRound {
   /// Two devices removed each other (see [SyncInfo::conflict]).
   final bool conflict;
 
+  /// This device's keychain secret changed or is missing (see
+  /// [SyncInfo::identity_lost]).
+  final bool identityLost;
+
+  /// Significant clock skew was detected (see [SyncInfo::clock_skew]).
+  final bool clockSkew;
+
   const SyncRound({
     required this.took,
     required this.unlinked,
@@ -584,6 +702,8 @@ class SyncRound {
     required this.outdated,
     required this.unverified,
     required this.conflict,
+    required this.identityLost,
+    required this.clockSkew,
   });
 
   @override
@@ -597,7 +717,9 @@ class SyncRound {
       rollback.hashCode ^
       outdated.hashCode ^
       unverified.hashCode ^
-      conflict.hashCode;
+      conflict.hashCode ^
+      identityLost.hashCode ^
+      clockSkew.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -613,7 +735,32 @@ class SyncRound {
           rollback == other.rollback &&
           outdated == other.outdated &&
           unverified == other.unverified &&
-          conflict == other.conflict;
+          conflict == other.conflict &&
+          identityLost == other.identityLost &&
+          clockSkew == other.clockSkew;
+}
+
+/// Outcome of turning sync off on this device.
+class TurnOffResult {
+  /// Whether the remote space was notified (false when turned off locally
+  /// while offline, signed out, or with the home account missing).
+  final bool notifiedRemote;
+
+  /// Whether this was the last device and the remote space was deleted.
+  final bool wasLast;
+
+  const TurnOffResult({required this.notifiedRemote, required this.wasLast});
+
+  @override
+  int get hashCode => notifiedRemote.hashCode ^ wasLast.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TurnOffResult &&
+          runtimeType == other.runtimeType &&
+          notifiedRemote == other.notifiedRemote &&
+          wasLast == other.wasLast;
 }
 
 /// After unlinking a device: the new recovery phrase, and the mailboxes

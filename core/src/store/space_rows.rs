@@ -17,17 +17,39 @@ use crate::AccountId;
 const STATE: &str = "local";
 
 /// A password that came in from another device, for the keychain.
+/// Carries its `gid` and expected keyed `digest` so the caller confirms
+/// durable storage in the keychain before this device marks it known.
 pub enum SecretIn {
-    Account(AccountId, String),
+    Account {
+        gid: String,
+        digest: String,
+        account: AccountId,
+        value: String,
+    },
     /// A connected calendar's, by its id here.
-    Calendar(i64, String),
+    Calendar {
+        gid: String,
+        digest: String,
+        source: i64,
+        value: String,
+    },
+    /// An account's separate address-book sign-in ("Use another sign-in").
+    Contacts {
+        gid: String,
+        digest: String,
+        account: AccountId,
+        value: String,
+    },
 }
 
 impl std::fmt::Debug for SecretIn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SecretIn::Account(id, _) => write!(f, "SecretIn::Account({}, …)", id.0),
-            SecretIn::Calendar(id, _) => write!(f, "SecretIn::Calendar({id}, …)"),
+            SecretIn::Account { account, .. } => write!(f, "SecretIn::Account({}, …)", account.0),
+            SecretIn::Calendar { source, .. } => write!(f, "SecretIn::Calendar({source}, …)"),
+            SecretIn::Contacts { account, .. } => {
+                write!(f, "SecretIn::Contacts({}, …)", account.0)
+            }
         }
     }
 }
@@ -249,7 +271,7 @@ impl Store {
             }
             gids.insert(spec.table, seen);
         }
-        // Passwords, by their account's or calendar's global id.
+        // Passwords, by their account's, calendar's, or address-book's global id.
         let accounts: HashMap<String, String> = out
             .get("account")
             .into_iter()
@@ -257,25 +279,60 @@ impl Store {
             .filter_map(|(g, r)| Some((r.v.get("email")?.as_str()?.to_lowercase(), g.clone())))
             .collect();
         for (name, value) in secrets {
-            let (gid, kind) = match name.strip_prefix("secret:calendar-") {
-                Some(id) => {
-                    let Some(g) = id
-                        .parse::<i64>()
-                        .ok()
-                        .and_then(|id| gids.get("calendar_source")?.get(&id).cloned())
-                    else {
-                        continue;
-                    };
-                    (g, "calendar")
-                }
-                None => match accounts.get(&name.to_lowercase()) {
+            let mut extra_home: Option<String> = None;
+            let mut extra_user: Option<String> = None;
+            let (gid, kind) = if let Some(id) = name.strip_prefix("secret:calendar-") {
+                let Some(g) = id
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|id| gids.get("calendar_source")?.get(&id).cloned())
+                else {
+                    continue;
+                };
+                (g, "calendar")
+            } else if let Some(id) = name.strip_prefix("secret:contacts-") {
+                let Some(acct_id) = id.parse::<i64>().ok() else {
+                    continue;
+                };
+                let Some(g) = gids.get("account").and_then(|m| m.get(&acct_id)).cloned() else {
+                    continue;
+                };
+                // Only sync an address-book password when this account
+                // actually has a separate-sign-in address book, and carry
+                // its home/username so receiving devices only apply it to
+                // a matching sign-in.
+                let book: Option<(String, String)> = self
+                    .conn
+                    .query_row(
+                        "SELECT home, username FROM address_book
+                         WHERE account = ?1 AND username != ''
+                         ORDER BY id LIMIT 1",
+                        [acct_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((book_home, book_user)) = book else {
+                    continue;
+                };
+                let cid = space_merge::contacts_secret_id(&g, &book_home, &book_user);
+                extra_home = Some(book_home);
+                extra_user = Some(book_user);
+                (cid, "contacts")
+            } else {
+                match accounts.get(&name.to_lowercase()) {
                     Some(g) => (g.clone(), "account"),
                     None => continue,
-                },
+                }
             };
             let mut v = serde_json::Map::new();
             v.insert("for".into(), kind.into());
             v.insert("value".into(), value.clone().into());
+            if let Some(h) = extra_home {
+                v.insert("home".into(), h.into());
+            }
+            if let Some(u) = extra_user {
+                v.insert("username".into(), u.into());
+            }
             out.entry(SECRETS.to_owned()).or_default().insert(
                 gid,
                 Row {
@@ -314,6 +371,12 @@ impl Store {
         let (rows, _) = self.space_rows(secrets, !local.started)?;
         // Accounts whose removal waits (for the person, or to be carried
         // out), with their password and rows: neither stamped nor removed.
+        let held_accounts: BTreeSet<String> = local
+            .held
+            .keys()
+            .chain(local.removing.iter())
+            .cloned()
+            .collect();
         let held: BTreeSet<String> = local
             .held
             .iter()
@@ -348,22 +411,37 @@ impl Store {
         }
         let mut changed = false;
         let mut present = BTreeSet::new();
+        local.scanned_secret_digests.clear();
         for (table, table_rows) in &rows {
             for (gid, row) in table_rows {
                 let key = Local::key(table, gid);
                 present.insert(key.clone());
-                if held.contains(&key) {
+                if held.contains(&key)
+                    || (table == SECRETS
+                        && space_merge::contacts_secret_account(gid)
+                            .is_some_and(|a| held_accounts.contains(a)))
+                {
                     continue;
                 }
                 let doc = local.doc.entry(table.clone()).or_default();
                 let prev = doc.get(gid).cloned();
                 if table == SECRETS {
+                    // A secret that came in from the space and hasn't been
+                    // durably confirmed in this device's keychain yet: skip
+                    // scanning it so an old keychain value is never treated
+                    // as a fresh local edit that overwrites every device.
+                    if local.pending_secrets.contains_key(gid) {
+                        continue;
+                    }
                     let value = row
                         .v
                         .get("value")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
                     let mine = digest(gid, value);
+                    local
+                        .scanned_secret_digests
+                        .insert(gid.clone(), mine.clone());
                     let known = prev.as_ref().filter(|p| !p.del).and_then(|p| {
                         p.v.get("digest")
                             .and_then(Value::as_str)
@@ -533,10 +611,32 @@ impl Store {
             if table == SECRETS || space_merge::spec(table).is_none() {
                 continue;
             }
+            // Settings that became device-local in a newer version (e.g.
+            // `notify.*`, `desktop.*`, `contacts.*`, `vault.notify_*`,
+            // `feedback.shake`) are dropped from `local.here` without
+            // emitting a tombstone so un-upgraded devices keep their copies.
+            if table == "setting" {
+                let is_local = local
+                    .doc
+                    .get("setting")
+                    .and_then(|t| t.get(gid))
+                    .and_then(|r| r.v.get("key"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| {
+                        space_merge::classify_setting(k) == space_merge::SettingScope::Local
+                    });
+                if is_local {
+                    continue;
+                }
+            }
             if table == "account" {
                 local.removing.remove(gid);
                 local.confirmed.remove(gid);
                 local.held.remove(gid);
+                local.pending_secrets.remove(gid);
+                local
+                    .pending_secrets
+                    .retain(|k, _| space_merge::contacts_secret_account(k) != Some(gid));
             }
             let live = local
                 .doc
@@ -560,17 +660,19 @@ impl Store {
             .into_iter()
             .flatten()
             .filter(|(gid, r)| {
+                let target = space_merge::secret_owner(gid);
                 !r.del
                     && local
                         .doc
                         .iter()
                         .filter(|(t, _)| t.as_str() != SECRETS)
-                        .any(|(_, rows)| rows.get(*gid).is_some_and(|o| o.del))
+                        .any(|(_, rows)| rows.get(target).is_some_and(|o| o.del))
             })
             .map(|(gid, _)| gid.clone())
             .collect();
         for gid in dead {
             let s = local.tick(device, now_ms);
+            local.pending_secrets.remove(&gid);
             local
                 .doc
                 .entry(SECRETS.to_owned())
@@ -806,8 +908,10 @@ impl Store {
                             params.push(id.into());
                         }
                         let verb = match spec.table {
-                            // One setting by key.
-                            "setting" => "INSERT OR REPLACE",
+                            // Keyed tables with natural primary keys: replace
+                            // cleanly even across case-insensitive duplicates.
+                            "setting" | "blocked_sender" | "muted_sender" | "trusted_sender"
+                            | "vault_paid" => "INSERT OR REPLACE",
                             _ => "INSERT",
                         };
                         let marks = vec!["?"; names.len()].join(", ");
@@ -858,27 +962,91 @@ impl Store {
         }
         local.catchup.clear();
         // Passwords: for the keychain, once their account or calendar is here.
+        // Marked pending until the caller confirms durable keychain storage
+        // (`space_sync::confirm_secrets`), so an interrupted round never lets
+        // an old keychain password look like a fresh local edit.
         for (gid, row) in merged.get(SECRETS).into_iter().flatten() {
             let key = Local::key(SECRETS, gid);
-            if row.del
-                || !(won.contains(&(SECRETS.to_owned(), gid.clone())) || !local.here.contains(&key))
+            if row.del {
+                local.pending_secrets.remove(gid);
+                local.here.remove(&key);
+                continue;
+            }
+            if !(won.contains(&(SECRETS.to_owned(), gid.clone()))
+                || !local.here.contains(&key)
+                || local.pending_secrets.contains_key(gid))
             {
                 continue;
             }
             let Some(value) = row.v.get("value").and_then(Value::as_str) else {
                 continue;
             };
-            let secret = match row.v.get("for").and_then(Value::as_str) {
-                Some("calendar") => index
-                    .get(&Local::key("calendar_source", gid))
-                    .map(|&id| SecretIn::Calendar(id, value.to_owned())),
-                _ => index
-                    .get(&Local::key("account", gid))
-                    .map(|&id| SecretIn::Account(AccountId(id), value.to_owned())),
-            };
+            let d = digest(gid, value);
+            if !local.pending_secrets.contains_key(gid)
+                && local.scanned_secret_digests.get(gid) == Some(&d)
+            {
+                local.here.insert(key);
+                continue;
+            }
+            let secret =
+                match row.v.get("for").and_then(Value::as_str) {
+                    Some("calendar") => index.get(&Local::key("calendar_source", gid)).map(|&id| {
+                        SecretIn::Calendar {
+                            gid: gid.clone(),
+                            digest: d.clone(),
+                            source: id,
+                            value: value.to_owned(),
+                        }
+                    }),
+                    Some("contacts") => space_merge::contacts_secret_account(gid)
+                        .and_then(|agid| index.get(&Local::key("account", agid)))
+                        .and_then(|&id| {
+                            // Only apply a separate address-book password when
+                            // this device actually has a separate-sign-in book
+                            // for the account matching the secret's home and
+                            // username (when carried), avoiding orphan
+                            // keychain entries and repeated re-offers.
+                            let book: Option<(String, String)> = tx
+                                .query_row(
+                                    "SELECT home, username FROM address_book
+                                     WHERE account = ?1 AND username != ''
+                                     ORDER BY id LIMIT 1",
+                                    [id],
+                                    |r| Ok((r.get(0)?, r.get(1)?)),
+                                )
+                                .optional()
+                                .ok()
+                                .flatten();
+                            let (book_home, book_user) = book?;
+                            if let Some(h) = row.v.get("home").and_then(Value::as_str) {
+                                if !h.eq_ignore_ascii_case(&book_home) {
+                                    return None;
+                                }
+                            }
+                            if let Some(u) = row.v.get("username").and_then(Value::as_str) {
+                                if !u.eq_ignore_ascii_case(&book_user) {
+                                    return None;
+                                }
+                            }
+                            Some(SecretIn::Contacts {
+                                gid: gid.clone(),
+                                digest: d.clone(),
+                                account: AccountId(id),
+                                value: value.to_owned(),
+                            })
+                        }),
+                    _ => index
+                        .get(&Local::key("account", gid))
+                        .map(|&id| SecretIn::Account {
+                            gid: gid.clone(),
+                            digest: d.clone(),
+                            account: AccountId(id),
+                            value: value.to_owned(),
+                        }),
+                };
             if let Some(s) = secret {
                 out.secrets.push(s);
-                local.here.insert(key);
+                local.pending_secrets.insert(gid.clone(), d);
                 out.took = true;
             }
         }

@@ -2,6 +2,7 @@
 //! Each device has its own store; the space's notes live in a shared
 //! [Memory] transport, as they would in the mailbox's hidden folder.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use piuma_core::smtp::{ready, Draft};
 use piuma_core::space::{self, Device, Key, Note, Space};
 use piuma_core::space_merge::{self, SCHEMA};
 use piuma_core::space_sync::{self, Me, Memory, Report, Round, SyncError, Transport};
+use piuma_core::store::SecretIn;
 use piuma_core::{Account, AccountId, AccountKind, Security, Server, Store};
 
 const HOME: &str = "matteo@posta.it";
@@ -20,6 +22,8 @@ const WORK: &str = "matteo@studio.it";
 struct Dev {
     store: Mutex<Store>,
     me: Me,
+    /// Per-device keychain: account email or `secret:contacts-<id>` -> password.
+    keychain: Mutex<HashMap<String, String>>,
 }
 
 fn dev(name: &str) -> Dev {
@@ -37,6 +41,7 @@ fn dev(name: &str) -> Dev {
             },
             secret,
         },
+        keychain: Mutex::new(HashMap::new()),
     }
 }
 
@@ -62,11 +67,44 @@ fn account(email: &str) -> Account {
 
 impl Dev {
     fn add(&self, email: &str) -> AccountId {
-        self.store
+        let id = self
+            .store
             .lock()
             .unwrap()
             .add_account(&account(email))
+            .unwrap();
+        self.keychain
+            .lock()
             .unwrap()
+            .entry(email.to_owned())
+            .or_insert_with(|| format!("pw-{email}"));
+        id
+    }
+
+    fn set_password(&self, email: &str, pw: &str) {
+        self.keychain
+            .lock()
+            .unwrap()
+            .insert(email.to_owned(), pw.to_owned());
+    }
+
+    fn password(&self, email: &str) -> Option<String> {
+        self.keychain.lock().unwrap().get(email).cloned()
+    }
+
+    fn set_contacts_password(&self, account: AccountId, pw: &str) {
+        self.keychain
+            .lock()
+            .unwrap()
+            .insert(format!("secret:contacts-{}", account.0), pw.to_owned());
+    }
+
+    fn contacts_password(&self, account: AccountId) -> Option<String> {
+        self.keychain
+            .lock()
+            .unwrap()
+            .get(&format!("secret:contacts-{}", account.0))
+            .cloned()
     }
 
     fn id(&self, email: &str) -> Option<AccountId> {
@@ -88,16 +126,57 @@ impl Dev {
         self.store.lock().unwrap().setting(key).unwrap()
     }
 
-    /// The passwords this device has, by address.
+    /// The passwords this device has, from its per-device keychain.
     fn secrets(&self) -> Vec<(String, String)> {
-        self.store
-            .lock()
-            .unwrap()
-            .accounts()
-            .unwrap()
-            .into_iter()
-            .map(|a| (a.email.clone(), format!("pw-{}", a.email)))
-            .collect()
+        let kc = self.keychain.lock().unwrap();
+        let accounts = self.store.lock().unwrap().accounts().unwrap();
+        let mut out = Vec::new();
+        for a in &accounts {
+            if let Some(pw) = kc.get(&a.email) {
+                out.push((a.email.clone(), pw.clone()));
+            }
+            let ckey = format!("secret:contacts-{}", a.id.0);
+            if let Some(pw) = kc.get(&ckey) {
+                out.push((ckey, pw.clone()));
+            }
+        }
+        out
+    }
+
+    /// Writes applied secrets to this device's keychain and confirms them.
+    fn apply_secrets(&self, secrets: &[SecretIn]) {
+        let accounts = self.store.lock().unwrap().accounts().unwrap();
+        let mut confirmed = Vec::new();
+        let mut kc = self.keychain.lock().unwrap();
+        for s in secrets {
+            match s {
+                SecretIn::Account {
+                    gid,
+                    digest,
+                    account,
+                    value,
+                } => {
+                    if let Some(a) = accounts.iter().find(|a| a.id == *account) {
+                        kc.insert(a.email.clone(), value.clone());
+                        confirmed.push((gid.clone(), digest.clone()));
+                    }
+                }
+                SecretIn::Contacts {
+                    gid,
+                    digest,
+                    account,
+                    value,
+                } => {
+                    kc.insert(format!("secret:contacts-{}", account.0), value.clone());
+                    confirmed.push((gid.clone(), digest.clone()));
+                }
+                SecretIn::Calendar { gid, digest, .. } => {
+                    confirmed.push((gid.clone(), digest.clone()));
+                }
+            }
+        }
+        drop(kc);
+        space_sync::confirm_secrets(&self.store, &confirmed).unwrap();
     }
 
     /// Stamps what changed here, as the app does a moment after a change.
@@ -111,6 +190,7 @@ impl Dev {
             .unwrap()
         {
             Round::Done(r) => {
+                self.apply_secrets(&r.applied.secrets);
                 // Removals the merged state confirmed, as the app does.
                 for id in &r.applied.remove {
                     self.store.lock().unwrap().remove_account(*id).unwrap();
@@ -126,11 +206,11 @@ impl Dev {
 async fn space(devices: &[&Dev]) -> (Memory, Key) {
     let mut t = Memory::new();
     let a = devices[0];
-    let recovery = space_sync::create(&mut t, &a.store, a.secrets(), &a.me)
+    let (recovery, _) = space_sync::create(&mut t, &a.store, a.secrets(), &a.me, false)
         .await
         .unwrap();
     for d in &devices[1..] {
-        space_sync::recover(
+        let report = space_sync::recover(
             &mut t,
             &recovery.phrase(),
             &d.store,
@@ -140,6 +220,7 @@ async fn space(devices: &[&Dev]) -> (Memory, Key) {
         )
         .await
         .unwrap();
+        d.apply_secrets(&report.applied.secrets);
     }
     for d in devices {
         d.round(&mut t).await;
@@ -166,7 +247,7 @@ async fn changes_to_different_rows_on_two_devices_both_stay() {
     b.add(HOME);
     let (mut t, _) = space(&[&a, &b]).await;
     a.set("appearance.theme", "dark");
-    b.set("notify.mode", "people");
+    b.set("list.order", "oldest");
     a.note();
     b.note();
     a.round(&mut t).await;
@@ -174,7 +255,7 @@ async fn changes_to_different_rows_on_two_devices_both_stay() {
     a.round(&mut t).await;
     for d in [&a, &b] {
         assert_eq!(d.get("appearance.theme").as_deref(), Some("dark"));
-        assert_eq!(d.get("notify.mode").as_deref(), Some("people"));
+        assert_eq!(d.get("list.order").as_deref(), Some("oldest"));
     }
     // Settled: a round that changes nothing writes nothing.
     assert!(!a.round(&mut t).await.pushed);
@@ -215,7 +296,7 @@ async fn an_account_added_while_another_device_writes_survives() {
     // B, still on the older copy, saves a draft and writes the space: its
     // write takes the place of A's, as two writers racing in the folder.
     b.set("draft.signature.1.Drafts.7", "3");
-    b.set("notify.mode", "people");
+    b.set("list.order", "oldest");
     let mut stale = Memory::new();
     for (_, n) in &before {
         stale.put(n).await.unwrap();
@@ -234,7 +315,7 @@ async fn an_account_added_while_another_device_writes_survives() {
     assert!(r.pushed);
     b.round(&mut t).await;
     assert!(b.id(WORK).is_some());
-    assert_eq!(a.get("notify.mode").as_deref(), Some("people"));
+    assert_eq!(a.get("list.order").as_deref(), Some("oldest"));
     // A draft's state never travels.
     assert_eq!(a.get("draft.signature.1.Drafts.7"), None);
 }
@@ -478,7 +559,7 @@ async fn a_device_on_an_older_schema_drops_nothing_it_does_not_know() {
         .await
         .unwrap();
     t.remove(&ids).await.unwrap();
-    b.set("notify.mode", "people");
+    b.set("list.order", "oldest");
     b.note();
     let before = t.snapshot().len();
     let r = b.round(&mut t).await;
@@ -496,16 +577,18 @@ async fn settings_that_name_an_account_follow_it_across_devices() {
     let w_b = b.add(WORK);
     b.add(HOME);
     assert_ne!(w_a, w_b);
-    a.set(&format!("notify.loud.{}", w_a.0), "off");
+    a.set(&format!("account.{}.oauth", w_a.0), "google");
     a.set(&format!("account.{}.sign_in_alert", w_a.0), "off");
-    // What only this device did stays here.
+    // What only this device did stays here (including per-device notify & contacts).
+    a.set(&format!("notify.loud.{}", w_a.0), "off");
+    a.set(&format!("contacts.{}", w_a.0), "manual");
     a.set(&format!("account.{}.junk", w_a.0), "Spam");
     a.set(&format!("rules.sorted.{}", w_a.0), "0");
     let (mut t, _) = space(&[&a, &b]).await;
     b.round(&mut t).await;
     assert_eq!(
-        b.get(&format!("notify.loud.{}", w_b.0)).as_deref(),
-        Some("off")
+        b.get(&format!("account.{}.oauth", w_b.0)).as_deref(),
+        Some("google")
     );
     assert_eq!(
         b.get(&format!("account.{}.sign_in_alert", w_b.0))
@@ -513,7 +596,9 @@ async fn settings_that_name_an_account_follow_it_across_devices() {
         Some("off")
     );
     let h_b = b.id(HOME).unwrap();
-    assert_eq!(b.get(&format!("notify.loud.{}", h_b.0)), None);
+    assert_eq!(b.get(&format!("account.{}.oauth", h_b.0)), None);
+    assert_eq!(b.get(&format!("notify.loud.{}", w_b.0)), None);
+    assert_eq!(b.get(&format!("contacts.{}", w_b.0)), None);
     assert_eq!(b.get(&format!("account.{}.junk", w_b.0)), None);
     assert_eq!(b.get(&format!("rules.sorted.{}", w_b.0)), None);
     // In the space, by global id only.
@@ -523,10 +608,13 @@ async fn settings_that_name_an_account_follow_it_across_devices() {
         .filter(|r| !r.del)
         .map(|r| r.v["key"].as_str().unwrap().to_owned())
         .collect();
-    assert!(keys.contains(&format!("notify.loud.@{}", space_merge::account_id(WORK))));
-    assert!(!keys.iter().any(|k| k.chars().any(|c| c.is_ascii_digit())
-        && k.starts_with("notify.loud.")
-        && !k.contains('@')));
+    assert!(keys.contains(&format!(
+        "account.@{}.sign_in_alert",
+        space_merge::account_id(WORK)
+    )));
+    assert!(!keys
+        .iter()
+        .any(|k| k.starts_with("notify.") || k.starts_with("contacts.")));
 }
 
 #[test]
@@ -585,7 +673,7 @@ async fn passwords_reach_a_new_device_and_follow_a_change() {
     a.add(WORK);
     b.add(HOME);
     let mut t = Memory::new();
-    let recovery = space_sync::create(&mut t, &a.store, a.secrets(), &a.me)
+    let (recovery, _) = space_sync::create(&mut t, &a.store, a.secrets(), &a.me, false)
         .await
         .unwrap();
     let r = space_sync::recover(
@@ -601,7 +689,7 @@ async fn passwords_reach_a_new_device_and_follow_a_change() {
     let w = b.id(WORK).unwrap();
     assert!(r.applied.secrets.iter().any(|s| matches!(
         s,
-        piuma_core::store::SecretIn::Account(id, pw) if *id == w && *pw == format!("pw-{WORK}")
+        SecretIn::Account { account, value, .. } if *account == w && *value == format!("pw-{WORK}")
     )));
     assert_eq!(r.applied.added, [w]);
 }
@@ -670,12 +758,12 @@ async fn two_devices_unlinking_at_once_lock_nobody_else_out() {
     let r = a.round(&mut t).await;
     assert_eq!(r.refused, 0);
     assert!(r.recovery_changed);
-    b.set("notify.mode", "people");
+    b.set("list.order", "oldest");
     b.round(&mut t).await;
     a.round(&mut t).await;
     for d in [&a, &b] {
         assert_eq!(d.get("appearance.theme").as_deref(), Some("dark"));
-        assert_eq!(d.get("notify.mode").as_deref(), Some("people"));
+        assert_eq!(d.get("list.order").as_deref(), Some("oldest"));
     }
     let mut names = linked(&t, &a);
     names.sort();
@@ -896,7 +984,7 @@ async fn stopping_between_taking_rows_in_and_writing_loses_nothing() {
     a.set("appearance.theme", "dark");
     a.round(&mut t).await;
     // B takes A's change in, then can't write (killed, offline).
-    b.set("notify.mode", "people");
+    b.set("list.order", "oldest");
     let mut broken = Broken(t.clone());
     assert!(
         space_sync::round(&mut broken, &b.store, b.secrets(), &b.me, Some(HOME))
@@ -913,7 +1001,7 @@ async fn stopping_between_taking_rows_in_and_writing_loses_nothing() {
         .unwrap();
     assert_eq!(theme.s.d, a.me.device.id);
     a.round(&mut t).await;
-    assert_eq!(a.get("notify.mode").as_deref(), Some("people"));
+    assert_eq!(a.get("list.order").as_deref(), Some("oldest"));
 }
 
 #[tokio::test]
@@ -1594,7 +1682,7 @@ async fn a_back_dated_unlink_seen_first_does_not_win_once_the_genuine_one_shows(
     assert_eq!(readers(&tb), ids(&[&b, &c]));
     c.set("appearance.theme", "forged");
     c.round(&mut tb).await;
-    b.set("notify.mode", "people");
+    b.set("list.order", "oldest");
     b.round(&mut tb).await;
     assert_eq!(b.get("appearance.theme").as_deref(), Some("forged"));
     assert_eq!(spaces(&tb).len(), 1);
@@ -1714,7 +1802,7 @@ async fn a_device_from_an_older_build_trusts_no_copy_the_server_could_make() {
         d.add(HOME);
     }
     let mut t = Memory::new();
-    let phrase = space_sync::create(&mut t, &a.store, a.secrets(), &a.me)
+    let (phrase, _) = space_sync::create(&mut t, &a.store, a.secrets(), &a.me, false)
         .await
         .unwrap();
     a.round(&mut t).await;
@@ -1787,7 +1875,7 @@ async fn a_device_paired_with_a_code_starts_from_the_log_it_was_handed() {
         d.add(HOME);
     }
     let mut t = Memory::new();
-    space_sync::create(&mut t, &a.store, a.secrets(), &a.me)
+    space_sync::create(&mut t, &a.store, a.secrets(), &a.me, false)
         .await
         .unwrap();
     let pairing = space_sync::request(&mut t, "482615", &j.me).await.unwrap();
@@ -2014,7 +2102,7 @@ async fn a_back_dated_unlink_written_on_stops_nobody_for_good() {
     tb.remove(&old).await.unwrap();
     // B takes it and writes on it.
     assert!(b.round(&mut tb).await.recovery_changed);
-    b.set("notify.mode", "people");
+    b.set("list.order", "oldest");
     b.round(&mut tb).await;
     let mut both = Memory::new();
     for m in [&ta, &tb] {
@@ -2066,6 +2154,7 @@ async fn a_back_dated_unlink_written_on_stops_nobody_for_good() {
     let b2 = Dev {
         store: Mutex::new(Store::open_in_memory().unwrap()),
         me: b.me.clone(),
+        keychain: Mutex::new(HashMap::new()),
     };
     b2.add(HOME);
     b2.store.lock().unwrap().set_space_local(&saved).unwrap();
@@ -2220,4 +2309,843 @@ async fn a_back_dated_unlink_before_the_unlinkers_later_entries_stops_nobody_for
     assert!(space_sync::state(&b.store).unwrap().conflict.is_empty());
     assert!(space_sync::state(&x.store).unwrap().conflict.is_empty());
     assert_eq!(readers(&t), ids(&[&a, &b, &x]));
+}
+
+// ---- Wave 1 PR B reliability & concurrency regression tests --------------
+
+/// S1 (mailbox write failure): Device A changes a password, Device B has
+/// a local edit too so its round needs to push, and the mailbox `put`
+/// fails right after `space_apply`. Device B's keychain was never updated
+/// (still holds the old password). The next scan and round must NOT treat
+/// the old keychain password as a fresh local edit and overwrite A.
+#[tokio::test]
+async fn s1_password_change_survives_mailbox_write_failure() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(WORK);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    assert_eq!(b.password(WORK).as_deref(), Some(&*format!("pw-{WORK}")));
+
+    // A changes WORK's password and pushes it.
+    tick().await;
+    a.set_password(WORK, "new-secret-v2");
+    a.note();
+    assert!(a.round(&mut t).await.pushed);
+
+    // B also has a local setting change, so B's round runs space_apply and
+    // then tries to push — which fails on `Broken`.
+    b.set("appearance.theme", "dark");
+    let mut broken = Broken(t.clone());
+    assert!(
+        space_sync::round(&mut broken, &b.store, b.secrets(), &b.me, Some(HOME))
+            .await
+            .is_err()
+    );
+    // Keychain on B still holds the OLD password!
+    assert_eq!(b.password(WORK).as_deref(), Some(&*format!("pw-{WORK}")));
+    // A dirty scan on B must NOT treat the old keychain password as a new edit.
+    let _ = space_sync::dirty(&b.store, &b.secrets(), &b.me).unwrap();
+
+    // Next round succeeds: B must receive "new-secret-v2" again and never
+    // overwrite A with the old password.
+    let r = b.round(&mut t).await;
+    assert!(r.applied.secrets.iter().any(|s| matches!(
+        s,
+        SecretIn::Account { value, .. } if value == "new-secret-v2"
+    )));
+    assert_eq!(b.password(WORK).as_deref(), Some("new-secret-v2"));
+    a.round(&mut t).await;
+    assert_eq!(a.password(WORK).as_deref(), Some("new-secret-v2"));
+}
+
+/// S1 (keychain write failure): Device B finishes `space_sync::round`
+/// cleanly, but writing the new password to B's keychain fails (so
+/// `confirm_secrets` is never called). Subsequent `dirty()` scans and
+/// rounds must NOT push B's old keychain password back over the space, and
+/// must re-offer the new password until B's keychain confirms writing it.
+#[tokio::test]
+async fn s1_password_change_survives_keychain_write_failure() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(WORK);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    tick().await;
+    a.set_password(WORK, "rotated-pw-99");
+    a.note();
+    a.round(&mut t).await;
+
+    // B's round completes, returns SecretIn, but keychain write fails!
+    let Round::Done(r1) = space_sync::round(&mut t, &b.store, b.secrets(), &b.me, Some(HOME))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Round::Done");
+    };
+    assert!(r1.applied.secrets.iter().any(|s| matches!(
+        s,
+        SecretIn::Account { value, .. } if value == "rotated-pw-99"
+    )));
+    // Simulate keychain failure: do NOT update b.keychain or call confirm_secrets.
+    assert_eq!(b.password(WORK).as_deref(), Some(&*format!("pw-{WORK}")));
+
+    // A dirty scan runs while keychain still holds old password.
+    assert!(!space_sync::dirty(&b.store, &b.secrets(), &b.me).unwrap());
+
+    // Next round on B: keychain works again; secret must be re-offered and
+    // old password must NOT have overwritten the space!
+    let r2 = b.round(&mut t).await;
+    assert!(r2.applied.secrets.iter().any(|s| matches!(
+        s,
+        SecretIn::Account { value, .. } if value == "rotated-pw-99"
+    )));
+    assert_eq!(b.password(WORK).as_deref(), Some("rotated-pw-99"));
+
+    // Confirming cleared pending_secrets: a subsequent real local edit on B
+    // now syncs to A normally!
+    tick().await;
+    b.set_password(WORK, "b-later-pw-100");
+    b.note();
+    assert!(b.round(&mut t).await.pushed);
+    a.round(&mut t).await;
+    assert_eq!(a.password(WORK).as_deref(), Some("b-later-pw-100"));
+}
+
+/// S1 (`remove_account` refusal / dropped `round.keep` after `requests()`
+/// failure): even when a round removes one account (or fails right after
+/// `space_sync::round` before Android Keystore writes `round.keep`), the
+/// unconfirmed password stays pending, is never overwritten by the old
+/// keychain password, and is re-offered on the next round.
+#[tokio::test]
+async fn s1_password_change_survives_remove_refusal_and_android_keep_drop() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    let extra = "temp@example.org";
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(WORK);
+        d.add(extra);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    // A simultaneously removes `extra` AND changes `WORK`'s password.
+    tick().await;
+    let extra_a = a.id(extra).unwrap();
+    a.store.lock().unwrap().remove_account(extra_a).unwrap();
+    a.set_password(WORK, "after-removal-pw");
+    a.note();
+    a.round(&mut t).await;
+
+    // B runs round; simulate aborting after round before remove_account /
+    // Android Keystore save (like remove_account refusing with Unsent or
+    // requests() failing and dropping round.keep).
+    let Round::Done(r1) = space_sync::round(&mut t, &b.store, b.secrets(), &b.me, Some(HOME))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Round::Done");
+    };
+    assert_eq!(r1.applied.remove.len(), 1);
+    assert!(r1.applied.secrets.iter().any(|s| matches!(
+        s,
+        SecretIn::Account { value, .. } if value == "after-removal-pw"
+    )));
+    // Neither remove_account nor confirm_secrets ran; old password is still in B's keychain.
+    assert_eq!(b.password(WORK).as_deref(), Some(&*format!("pw-{WORK}")));
+    let _ = space_sync::dirty(&b.store, &b.secrets(), &b.me).unwrap();
+
+    // Next round on B runs completely: WORK gets "after-removal-pw", extra is removed,
+    // and A never sees the old password restored.
+    let r2 = b.round(&mut t).await;
+    assert!(r2.applied.secrets.iter().any(|s| matches!(
+        s,
+        SecretIn::Account { value, .. } if value == "after-removal-pw"
+    )));
+    assert_eq!(b.password(WORK).as_deref(), Some("after-removal-pw"));
+    assert!(b.id(extra).is_none());
+    a.round(&mut t).await;
+    assert_eq!(a.password(WORK).as_deref(), Some("after-removal-pw"));
+}
+
+/// S2: `create` detects an existing space and returns `SyncError::Taken`
+/// unless `overwrite: true` is explicitly passed.
+#[tokio::test]
+async fn s2_create_refuses_to_overwrite_existing_space_without_flag() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    a.add(HOME);
+    a.set("appearance.theme", "dark");
+    b.add(HOME);
+    b.set("appearance.theme", "light");
+    let mut t = Memory::new();
+    space_sync::create(&mut t, &a.store, a.secrets(), &a.me, false)
+        .await
+        .unwrap();
+    let before = t.snapshot();
+
+    // Second device calls create without overwrite -> Taken, space untouched.
+    let err = space_sync::create(&mut t, &b.store, b.secrets(), &b.me, false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::Taken), "{err:?}");
+    assert_eq!(t.snapshot(), before);
+    // A still opens its space intact.
+    let s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    assert_eq!(s.content.devices.len(), 1);
+
+    // Explicit overwrite ("Start over") replaces the space.
+    space_sync::create(&mut t, &b.store, b.secrets(), &b.me, true)
+        .await
+        .unwrap();
+    assert!(space_sync::open(&mut t, &b.store, &b.me).await.is_ok());
+    assert_eq!(b.get("appearance.theme").as_deref(), Some("light"));
+}
+
+/// S5: if a linked device's secret changes (e.g. wiped keychain) while
+/// sync is configured, `round()` returns `Round::IdentityLost` and NEVER
+/// overwrites the space in the mailbox with an old cached copy.
+#[tokio::test]
+async fn s5_changed_device_secret_pauses_instead_of_overwriting_space() {
+    let (a, mut b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    a.set("appearance.theme", "dark");
+    a.round(&mut t).await;
+    let folder_before = t.snapshot();
+
+    // B's keychain secret is replaced with a different random key while
+    // keeping its saved device id and local sync state.
+    let wrong_secret = Key::generate();
+    b.me.device.public = space::public_key(&wrong_secret);
+    b.me.device.sign = space::sign_public(&wrong_secret);
+    b.me.secret = wrong_secret;
+
+    let res = space_sync::round(&mut t, &b.store, b.secrets(), &b.me, Some(HOME))
+        .await
+        .unwrap();
+    assert!(matches!(res, Round::IdentityLost), "{res:?}");
+    assert!(space_sync::state(&b.store).unwrap().identity_lost);
+    // The space in the mailbox was NOT overwritten or healed with an old copy!
+    assert_eq!(t.snapshot(), folder_before);
+    // A keeps syncing cleanly with its newer data intact.
+    assert_eq!(a.round(&mut t).await.refused, 0);
+    assert_eq!(a.get("appearance.theme").as_deref(), Some("dark"));
+}
+
+/// S9 + A4: device-local settings (`contacts.*`, `desktop.*`, `notify.*`,
+/// `vault.notify_*`, `feedback.shake`) stay per-device, while blocked,
+/// muted, and trusted senders and bills marked paid sync across devices
+/// (additions and removals, case-insensitive, backwards compatible).
+#[tokio::test]
+async fn s9_and_a4_device_local_settings_stay_local_and_senders_and_bills_sync() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    let h_a = a.add(HOME);
+    let h_b = b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    // Device-local settings set on A must NOT land on B.
+    a.set(&format!("contacts.{}", h_a.0), "manual");
+    a.set("desktop.keep_running", "false");
+    a.set("desktop.start_at_login", "true");
+    a.set("notify.mode", "off");
+    a.set("vault.notify_due", "false");
+    a.set("feedback.shake", "true");
+
+    // A4 tables set on A MUST sync to B.
+    {
+        let s = a.store.lock().unwrap();
+        s.set_blocked("Spammer@Example.com", true).unwrap();
+        s.set_muted("noisy@example.com", true).unwrap();
+        s.set_trusted("friend@example.com", true, 1_760_000_000)
+            .unwrap();
+        s.set_paid("bill-electric-oct", true, 1_760_000_123)
+            .unwrap();
+    }
+    // B already trusted the same sender with different case: must merge cleanly.
+    b.store
+        .lock()
+        .unwrap()
+        .set_trusted("FRIEND@example.com", true, 1_759_000_000)
+        .unwrap();
+
+    a.round(&mut t).await;
+    b.round(&mut t).await;
+
+    // Verify local settings stayed off B.
+    assert_eq!(b.get(&format!("contacts.{}", h_b.0)), None);
+    assert_eq!(b.get("desktop.keep_running"), None);
+    assert_eq!(b.get("desktop.start_at_login"), None);
+    assert_eq!(b.get("notify.mode"), None);
+    assert_eq!(b.get("vault.notify_due"), None);
+    assert_eq!(b.get("feedback.shake"), None);
+
+    // Verify A4 rows arrived on B.
+    {
+        let s = b.store.lock().unwrap();
+        assert!(s.is_blocked("spammer@example.com").unwrap());
+        assert!(s.is_muted("noisy@example.com").unwrap());
+        assert!(s.is_trusted("friend@example.com").unwrap());
+        assert!(s.is_paid("bill-electric-oct").unwrap());
+    }
+
+    // Removals on B sync back to A.
+    tick().await;
+    {
+        let s = b.store.lock().unwrap();
+        s.set_blocked("spammer@example.com", false).unwrap();
+        s.set_muted("noisy@example.com", false).unwrap();
+        s.set_trusted("friend@example.com", false, 0).unwrap();
+        s.set_paid("bill-electric-oct", false, 0).unwrap();
+    }
+    b.round(&mut t).await;
+    a.round(&mut t).await;
+    {
+        let s = a.store.lock().unwrap();
+        assert!(!s.is_blocked("spammer@example.com").unwrap());
+        assert!(!s.is_muted("noisy@example.com").unwrap());
+        assert!(!s.is_trusted("friend@example.com").unwrap());
+        assert!(!s.is_paid("bill-electric-oct").unwrap());
+    }
+}
+
+/// S11: a passive device seeing stamps far ahead flags `clock_skew`
+/// without endlessly rewriting the space on every round, and a pairing
+/// request whose requester clock is >5 min behind stays visible when
+/// `server_at` is present.
+#[tokio::test]
+async fn s11_clock_skew_warns_without_rewrite_loop_and_server_time_saves_pairing() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    a.set("appearance.theme", "dark");
+    a.round(&mut t).await;
+
+    // Simulate A's clock being 1 hour ahead.
+    let mut s = open(&mut t, &a).await;
+    for r in s.content.tables.get_mut("setting").unwrap().values_mut() {
+        r.s.t += 3600 * 1000;
+    }
+    s.content.updated_at += 3600;
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+
+    // B makes NO local edits: it detects clock skew and takes the value
+    // without rewriting the space in a ping-pong loop!
+    let r = b.round(&mut t).await;
+    assert!(r.clock_skew);
+    assert!(!r.pushed);
+    assert!(space_sync::state(&b.store).unwrap().clock_skew);
+    assert_eq!(b.get("appearance.theme").as_deref(), Some("dark"));
+
+    // Pairing request whose requester clock is 10 minutes behind, but
+    // received by the server right now (`server_at = Some(now)`): still
+    // visible to the approving device!
+    let c = dev("Skewed Phone");
+    let mut req = space::pair_start("123456", &c.me.device).request;
+    req.at = space::now() - 10 * 60;
+    req.server_at = Some(space::now());
+    t.put(&Note::Request(req.clone())).await.unwrap();
+    let asks = space_sync::requests(&mut t).await.unwrap();
+    assert!(asks.iter().any(|r| r.id == req.id));
+}
+
+/// S12: splitting `wait_answer` and `finish_join` allows safe cancellation
+/// while waiting without leaving half-applied state, and atomic completion
+/// once an answer arrives.
+#[tokio::test]
+async fn s12_join_can_cancel_wait_and_finish_atomically() {
+    let (a, j) = (dev("Mac"), dev("Pixel"));
+    a.add(HOME);
+    a.add(WORK);
+    j.add(HOME);
+    let mut t = Memory::new();
+    space_sync::create(&mut t, &a.store, a.secrets(), &a.me, false)
+        .await
+        .unwrap();
+
+    // First attempt: cancelled while waiting -> store remains untouched.
+    let pairing1 = space_sync::request(&mut t, "111222", &j.me).await.unwrap();
+    let mut t_wait = t.clone();
+    let cancelled = tokio::select! {
+        _ = space_sync::wait_answer(&mut t_wait, &pairing1, Duration::from_secs(60)) => false,
+        _ = tokio::time::sleep(Duration::from_millis(10)) => true,
+    };
+    assert!(cancelled);
+    assert!(j.id(WORK).is_none());
+
+    // Second attempt: approved -> wait_answer returns answer, finish_join
+    // completes with accounts and pending secrets.
+    let pairing2 = space_sync::request(&mut t, "482615", &j.me).await.unwrap();
+    let asking = space_sync::requests(&mut t)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == pairing2.request.id)
+        .unwrap();
+    space_sync::approve(&mut t, &a.store, &asking, "482615", &a.me)
+        .await
+        .unwrap();
+    let ans = space_sync::wait_answer(&mut t, &pairing2, Duration::from_millis(1))
+        .await
+        .unwrap();
+    let report = space_sync::finish_join(
+        &mut t,
+        pairing2,
+        ans,
+        &j.store,
+        j.secrets(),
+        &j.me,
+        Some(HOME),
+    )
+    .await
+    .unwrap();
+    j.apply_secrets(&report.applied.secrets);
+    assert!(j.id(WORK).is_some());
+    assert_eq!(j.password(WORK).as_deref(), Some(&*format!("pw-{WORK}")));
+}
+
+/// S14: separate address-book passwords (`secret:contacts-<account_id>`)
+/// sync across devices under S1's safe pending-secrets flow and are
+/// reported as exposed when a device is unlinked.
+#[tokio::test]
+async fn s14_address_book_passwords_sync_safely_and_count_as_exposed() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    let w_a = a.add(WORK);
+    a.add(HOME);
+    b.add(HOME);
+    let w_b = b.add(WORK);
+    assert_ne!(w_a, w_b);
+    let (dav_home, dav_user) = ("https://dav.work.it/matteo/", "matteo-dav");
+    a.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_a),
+            "carddav",
+            dav_home,
+            "https://dav.work.it/matteo/default/",
+            "Work",
+            dav_user,
+        )
+        .unwrap();
+    b.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_b),
+            "carddav",
+            dav_home,
+            "https://dav.work.it/matteo/default/",
+            "Work",
+            dav_user,
+        )
+        .unwrap();
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    // A sets a separate CardDAV password for WORK's address book.
+    tick().await;
+    a.set_contacts_password(w_a, "carddav-secret-1");
+    a.note();
+    assert!(a.round(&mut t).await.pushed);
+
+    // B receives it on its own local account id (w_b != w_a).
+    let r = b.round(&mut t).await;
+    assert!(r.applied.secrets.iter().any(|s| matches!(
+        s,
+        SecretIn::Contacts { account, value, .. } if *account == w_b && value == "carddav-secret-1"
+    )));
+    assert_eq!(
+        b.contacts_password(w_b).as_deref(),
+        Some("carddav-secret-1")
+    );
+
+    // A second full round on B does NOT re-offer the already-confirmed secret.
+    let r2 = b.round(&mut t).await;
+    assert!(!r2.applied.took);
+    assert!(r2.applied.secrets.is_empty());
+
+    // Password rotation interrupted before keychain confirmation does not
+    // restore "carddav-secret-1".
+    tick().await;
+    a.set_contacts_password(w_a, "carddav-secret-2");
+    a.note();
+    a.round(&mut t).await;
+    let Round::Done(_) = space_sync::round(&mut t, &b.store, b.secrets(), &b.me, Some(HOME))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Round::Done");
+    };
+    // Keychain failed on B; still has old password.
+    assert_eq!(
+        b.contacts_password(w_b).as_deref(),
+        Some("carddav-secret-1")
+    );
+    assert!(!space_sync::dirty(&b.store, &b.secrets(), &b.me).unwrap());
+    // Next round delivers the new password cleanly.
+    b.round(&mut t).await;
+    assert_eq!(
+        b.contacts_password(w_b).as_deref(),
+        Some("carddav-secret-2")
+    );
+    a.round(&mut t).await;
+    assert_eq!(
+        a.contacts_password(w_a).as_deref(),
+        Some("carddav-secret-2")
+    );
+
+    // Unlinking B lists WORK in exposed passwords.
+    let unlinked = space_sync::unlink(&mut t, &a.store, &b.me.device.id, &a.me)
+        .await
+        .unwrap();
+    assert!(unlinked.exposed.contains(&WORK.to_owned()));
+}
+
+/// Finding 7: a separate address-book password is never written as an orphan
+/// on a device without that book, never overwrites a different CardDAV
+/// sign-in, and never loops `took = true` on subsequent full rounds.
+#[tokio::test]
+async fn s14_address_book_password_skips_unmatched_devices_without_looping() {
+    let (a, b, c) = (dev("Mac"), dev("NoBook"), dev("OtherBook"));
+    let w_a = a.add(WORK);
+    a.add(HOME);
+    b.add(HOME);
+    let w_b = b.add(WORK);
+    c.add(HOME);
+    let w_c = c.add(WORK);
+
+    a.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_a),
+            "carddav",
+            "https://dav.work.it/matteo/",
+            "https://dav.work.it/matteo/default/",
+            "Work",
+            "matteo-dav",
+        )
+        .unwrap();
+    c.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_c),
+            "carddav",
+            "https://dav.other.it/matteo/",
+            "https://dav.other.it/matteo/default/",
+            "Other",
+            "other-user",
+        )
+        .unwrap();
+    c.set_contacts_password(w_c, "other-book-pw");
+
+    let (mut t, _) = space(&[&a, &b, &c]).await;
+
+    // A sets a separate CardDAV password and pushes it.
+    tick().await;
+    a.set_contacts_password(w_a, "work-dav-pw");
+    a.note();
+    assert!(a.round(&mut t).await.pushed);
+
+    // B has no separate address book: does not store an orphan secret and
+    // does not report `took = true` on round 1 or round 2.
+    let rb1 = b.round(&mut t).await;
+    assert!(!rb1.applied.took);
+    assert!(rb1.applied.secrets.is_empty());
+    assert_eq!(b.contacts_password(w_b), None);
+
+    let rb2 = b.round(&mut t).await;
+    assert!(!rb2.applied.took);
+    assert!(rb2.applied.secrets.is_empty());
+
+    // C has a different CardDAV home/username: its password stays untouched.
+    let rc1 = c.round(&mut t).await;
+    assert!(!rc1
+        .applied
+        .secrets
+        .iter()
+        .any(|s| matches!(s, SecretIn::Contacts { .. })));
+    assert_eq!(c.contacts_password(w_c).as_deref(), Some("other-book-pw"));
+}
+
+/// Finding 1: an idle space written >10 minutes ago with normal clocks must
+/// NOT trigger `clock_skew`, whereas a write >10 minutes in the future DOES
+/// trigger `clock_skew` and clears once clocks are consistent again.
+#[tokio::test]
+async fn idle_space_does_not_flag_clock_skew_and_future_write_clears() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    a.add(HOME);
+    b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    // Rewrite the space note with `updated_at` 11 minutes in the past (normal idle space).
+    let mut sp = open(&mut t, &a).await;
+    sp.content.updated_at = space::now() - 11 * 60;
+    replace(&mut t, &sp, &a).await;
+
+    let r_idle = b.round(&mut t).await;
+    assert!(
+        !r_idle.clock_skew,
+        "an 11-minute-old space with normal clocks must not flag clock_skew"
+    );
+    assert!(!b.store.lock().unwrap().space_local().unwrap().clock_skew);
+
+    // Rewrite the space note with `updated_at` 15 minutes in the future: flags clock_skew.
+    let mut sp = open(&mut t, &a).await;
+    sp.content.updated_at = space::now() + 15 * 60;
+    replace(&mut t, &sp, &a).await;
+
+    let r_future = b.round(&mut t).await;
+    assert!(r_future.clock_skew);
+    assert!(b.store.lock().unwrap().space_local().unwrap().clock_skew);
+
+    // Once the space has a normal timestamp again, the next round clears clock_skew.
+    let mut sp = open(&mut t, &a).await;
+    sp.content.updated_at = space::now();
+    replace(&mut t, &sp, &a).await;
+
+    let r_fixed = b.round(&mut t).await;
+    assert!(!r_fixed.clock_skew);
+    assert!(!b.store.lock().unwrap().space_local().unwrap().clock_skew);
+}
+
+/// Finding 2: upgrading a device whose `local.here` still lists settings
+/// that became device-local (`notify.*`, `desktop.*`, `vault.notify_*`,
+/// `feedback.shake`, `contacts.*`) drops them from `local.here` WITHOUT
+/// emitting tombstones, so un-upgraded devices keep their settings intact.
+#[tokio::test]
+async fn upgrading_to_local_settings_does_not_tombstone_them_for_older_devices() {
+    let (a, b) = (dev("UpgradedMac"), dev("OlderPixel"));
+    let h_a = a.add(HOME);
+    b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    let acct_gid = space_merge::account_id(HOME);
+    let legacy_keys = [
+        ("notify.mode".to_owned(), "all"),
+        (format!("notify.loud.@{acct_gid}"), "1"),
+        ("desktop.start_at_login".to_owned(), "true"),
+        ("desktop.keep_running".to_owned(), "true"),
+        ("vault.notify_bills".to_owned(), "true"),
+        ("feedback.shake".to_owned(), "true"),
+        (format!("contacts.{}", h_a.0), "carddav"),
+    ];
+
+    // Seed both the remote space and `a`'s `local.doc` + `local.here` as if
+    // an older version had synced these settings before `a` upgraded.
+    let setting_spec = space_merge::spec("setting").unwrap();
+    let mut sp = open(&mut t, &a).await;
+    let mut legacy_gids = Vec::new();
+    let mut local = a.store.lock().unwrap().space_local().unwrap();
+    for (k, v) in &legacy_keys {
+        let mut vals = serde_json::Map::new();
+        vals.insert("key".into(), serde_json::Value::String(k.clone()));
+        vals.insert("value".into(), serde_json::Value::String((*v).to_owned()));
+        let gid = space_merge::natural_id(setting_spec, &vals).unwrap();
+        let row = space_merge::Row {
+            s: local.tick(&a.me.device.id, space_merge::now_ms()),
+            del: false,
+            v: vals,
+        };
+        sp.content
+            .tables
+            .entry("setting".into())
+            .or_default()
+            .insert(gid.clone(), row.clone());
+        local
+            .doc
+            .entry("setting".into())
+            .or_default()
+            .insert(gid.clone(), row);
+        local.here.insert(space_merge::Local::key("setting", &gid));
+        legacy_gids.push((k.clone(), gid));
+    }
+    a.store.lock().unwrap().set_space_local(&local).unwrap();
+    replace(&mut t, &sp, &a).await;
+
+    // Also make an unrelated synced change on `a` so `a` actually pushes a round.
+    tick().await;
+    a.store
+        .lock()
+        .unwrap()
+        .set_setting("appearance.theme", "dark")
+        .unwrap();
+    assert!(a.round(&mut t).await.pushed);
+
+    // Every legacy setting row in the space must remain live (NOT tombstoned),
+    // and `a`'s `local.here` must have dropped them cleanly.
+    let after = open(&mut t, &a).await;
+    let after_local = a.store.lock().unwrap().space_local().unwrap();
+    for (k, gid) in &legacy_gids {
+        let row = after
+            .content
+            .tables
+            .get("setting")
+            .and_then(|tbl| tbl.get(gid))
+            .unwrap_or_else(|| panic!("legacy setting {k} missing from space"));
+        assert!(
+            !row.del,
+            "upgraded device must NOT tombstone newly-local setting {k}"
+        );
+        assert!(
+            !after_local
+                .here
+                .contains(&space_merge::Local::key("setting", gid)),
+            "upgraded device should drop {k} from local.here"
+        );
+    }
+}
+
+/// Blocking 1 probe: two devices with different CardDAV address-book sign-ins
+/// for the same account keep distinct secret rows and converge without
+/// overwriting each other.
+#[tokio::test]
+async fn probe_unmatched_books_converge() {
+    let (a, c) = (dev("Mac"), dev("OtherBook"));
+    let w_a = a.add(WORK);
+    a.add(HOME);
+    c.add(HOME);
+    let w_c = c.add(WORK);
+    for (d, id, home, user) in [
+        (&a, w_a, "https://dav.work.it/matteo/", "matteo-dav"),
+        (&c, w_c, "https://dav.other.it/matteo/", "other-user"),
+    ] {
+        d.store
+            .lock()
+            .unwrap()
+            .add_address_book(
+                Some(id),
+                "carddav",
+                home,
+                &format!("{home}default/"),
+                "B",
+                user,
+            )
+            .unwrap();
+    }
+    a.set_contacts_password(w_a, "work-dav-pw");
+    c.set_contacts_password(w_c, "other-book-pw");
+    let (mut t, _) = space(&[&a, &c]).await;
+    let mut pushes = vec![];
+    for _ in 0..8 {
+        tick().await;
+        a.note();
+        let pa = a.round(&mut t).await.pushed;
+        tick().await;
+        c.note();
+        let pc = c.round(&mut t).await.pushed;
+        pushes.push((pa, pc));
+    }
+    assert_eq!(a.contacts_password(w_a).as_deref(), Some("work-dav-pw"));
+    assert_eq!(c.contacts_password(w_c).as_deref(), Some("other-book-pw"));
+    assert!(
+        pushes[2..].iter().all(|p| !p.0 && !p.1),
+        "never converges: {pushes:?}"
+    );
+}
+
+struct Clocked(Memory, i64);
+
+impl Transport for Clocked {
+    async fn notes(&mut self) -> space_sync::Result<Vec<(String, Note)>> {
+        self.0.notes().await
+    }
+
+    fn server_now(&self) -> Option<i64> {
+        Some(space::now() + self.1)
+    }
+
+    async fn put(&mut self, n: &Note) -> space_sync::Result<()> {
+        self.0.put(n).await
+    }
+
+    async fn remove(&mut self, ids: &[String]) -> space_sync::Result<()> {
+        self.0.remove(ids).await
+    }
+}
+
+async fn fast_clock(note_first: bool) -> Vec<bool> {
+    let a = dev("FastMac");
+    a.add(HOME);
+    let (t, _) = space(&[&a]).await;
+    // The server's clock is an hour behind this device's: the device runs fast.
+    let mut t = Clocked(t, -3600);
+    tick().await;
+    a.set("appearance.theme", "dark");
+    let mut pushes = vec![];
+    for _ in 0..6 {
+        tick().await;
+        if note_first {
+            a.note();
+        }
+        let Round::Done(r) = space_sync::round(&mut t, &a.store, a.secrets(), &a.me, Some(HOME))
+            .await
+            .unwrap()
+        else {
+            panic!("expected Round::Done");
+        };
+        pushes.push(r.pushed);
+    }
+    pushes
+}
+
+/// Blocking 2 probe: a JMAP device whose clock runs fast ahead of server time
+/// clamps its own locally-stamped rows/clock and does not rewrite every round.
+#[tokio::test]
+async fn probe_fast_clock_with_server_time_does_not_rewrite_forever() {
+    let p = fast_clock(true).await;
+    assert!(p[2..].iter().all(|x| !x), "rewrites every round: {p:?}");
+}
+
+#[tokio::test]
+async fn probe_fast_clock_no_server_time() {
+    let a = dev("FastMac");
+    a.add(HOME);
+    let (mut t, _) = space(&[&a]).await;
+    tick().await;
+    a.set("appearance.theme", "dark");
+    let mut p = vec![];
+    for _ in 0..6 {
+        tick().await;
+        a.note();
+        p.push(a.round(&mut t).await.pushed);
+    }
+    assert!(p[2..].iter().all(|x| !x));
+}
+
+/// Round-3 blocking regression: a JMAP device whose local clock is behind
+/// server time by >= 60 minutes (e.g. +3660s or +86400s server offset)
+/// stamps `last_seen` using `server_now()` in `put()` so `stale_seen` does
+/// not trigger a rewrite on every subsequent round.
+#[tokio::test]
+async fn slow_clock_with_server_time_does_not_rewrite_forever() {
+    for server_offset in [3660_i64, 86400_i64] {
+        let a = dev("SlowMac");
+        a.add(HOME);
+        let (t, _) = space(&[&a]).await;
+        let mut t = Clocked(t, server_offset);
+        let mut pushes = vec![];
+        for _ in 0..6 {
+            tick().await;
+            let Round::Done(r) =
+                space_sync::round(&mut t, &a.store, a.secrets(), &a.me, Some(HOME))
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected Round::Done");
+            };
+            pushes.push(r.pushed);
+        }
+        assert!(
+            pushes[1..].iter().all(|x| !x),
+            "slow clock (server_offset=+{server_offset}s) rewrites every round: {pushes:?}"
+        );
+    }
 }
