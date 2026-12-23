@@ -500,8 +500,29 @@ Future<void> openBodyLink(
 ]) => openLink(
   context,
   link,
-  shown: span != null && span.suspicious ? safeBidi(span.text.trim()) : null,
+  shown: span != null && span.suspicious
+      ? safeBidi(shownAddress(span.text))
+      : null,
 );
+
+/// The address in the text of a suspicious link, to name it alone in the
+/// question ("Visit https://bank.example today" shows the address): the
+/// first with a scheme or "www.", else the first with a dot inside. The
+/// whole text when it is a single word, or when none reads as one.
+@visibleForTesting
+String shownAddress(String text) {
+  final whole = text.trim();
+  final words = whole.split(RegExp(r'\s+'));
+  if (words.length == 1) return whole;
+  final explicit = RegExp(r'://|^\W*www\.', caseSensitive: false);
+  final dotted = RegExp(r'[^\s.]\.[^\s.]');
+  for (final address in [explicit, dotted]) {
+    for (final word in words) {
+      if (address.hasMatch(word)) return word;
+    }
+  }
+  return whole;
+}
 
 /// Around an email whose sender isn't who they say: every link in it asks
 /// before it opens (`ProtectionToApprove` section 2).
