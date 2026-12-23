@@ -27,7 +27,6 @@ class UnreadBadge {
   }) async {
     UnreadBadge.count = count;
     if (_shown == count) return;
-    _shown = count;
     try {
       await channel.invokeMethod<void>('set', {
         'count': count,
@@ -35,6 +34,7 @@ class UnreadBadge {
         'label': label,
         'color': color.toARGB32(),
       });
+      _shown = count;
     } on MissingPluginException {
       // No badge here.
     } on PlatformException catch (e) {

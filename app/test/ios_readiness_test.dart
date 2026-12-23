@@ -6,15 +6,71 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/compose/send_later.dart';
+import 'package:piuma_mail/lock/app_lock.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/mail/phone_files.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/notify/ios_background.dart';
 import 'package:piuma_mail/notify/notifier.dart';
+import 'package:piuma_mail/notify/unread_badge.dart';
 import 'package:piuma_mail/settings/settings_screen.dart';
 import 'package:piuma_mail/settings/signatures_page.dart';
 import 'package:piuma_mail/settings/transfer_page.dart';
+
+class _RecordingNotifier implements Notifier {
+  final shown = <SystemNotice>[];
+
+  @override
+  Future<void> init(
+    void Function(String payload) onOpen, {
+    required String openLabel,
+    required String channelLabel,
+    NoticeButtons? buttons,
+  }) async {}
+
+  @override
+  Future<void> show(SystemNotice notice) async {
+    shown.add(notice);
+  }
+
+  @override
+  Future<void> hideShown() async {}
+}
+
+class _MemoryLockStore implements LockStore {
+  _MemoryLockStore({this.settings, this.secret});
+  LockSettings? settings;
+  String? secret;
+
+  @override
+  Future<LockSettings?> loadSettings() async => settings;
+
+  @override
+  Future<void> saveSettings(LockSettings? s) async => settings = s;
+
+  @override
+  Future<String?> loadSecret() async => secret;
+
+  @override
+  Future<void> saveSecret(String? s) async => secret = s;
+}
+
+class _FakePinHasher implements PinHasher {
+  @override
+  Future<String> hash(String pin) async => 'hash:$pin';
+
+  @override
+  Future<bool> verify(String pin, String hash) async => hash == 'hash:$pin';
+}
+
+class _NoDeviceUnlock implements DeviceUnlock {
+  @override
+  Future<bool> available() async => false;
+
+  @override
+  Future<bool> authenticate(String reason) async => false;
+}
 
 final _now = DateTime(2026, 10, 15, 10, 30);
 
@@ -125,6 +181,32 @@ void main() {
         expect(cancelled.done, 0);
       },
     );
+
+    test('skips presenting iOS Share Sheet while App Lock is active', () async {
+      PhoneFiles.debugIos = true;
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call);
+            return true;
+          });
+
+      final lock = AppLock(
+        store: _MemoryLockStore(
+          settings: const LockSettings(),
+          secret: const LockSecret(pin: 'hash:1234').encode(),
+        ),
+        hasher: _FakePinHasher(),
+        device: _NoDeviceUnlock(),
+      );
+      await lock.load();
+      addTearDown(lock.dispose);
+      expect(AppLock.lockedNow, isTrue);
+
+      expect(await TransferExtras.settle('/tmp/secret.mbox'), isNull);
+      expect(await PhoneFiles.share('/tmp/secret.eml'), isFalse);
+      expect(calls, isEmpty);
+    });
 
     testWidgets(
       'settings export does not confirm saved when dismissed on iOS',
@@ -248,23 +330,69 @@ void main() {
   });
 
   group('iOS BGAppRefreshTask handler', () {
+    late Notifier realNotifier;
+    late String? realLockedTitle;
+
+    setUp(() {
+      realNotifier = notifier;
+      realLockedTitle = lockedNoticeTitle;
+      lockedNoticeTitle = null;
+      UnreadBadge.reset();
+    });
+
     tearDown(() {
+      notifier = realNotifier;
+      lockedNoticeTitle = realLockedTitle;
       IosBackground.stop();
       IosBackground.debugIos = null;
       IosBackground.limit = const Duration(seconds: 20);
+      UnreadBadge.reset();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(UnreadBadge.channel, null);
     });
 
-    test('flushes outbox and syncs each account inbox on refresh', () async {
+    test('checks accounts, delivers notices through quiet hours, and refreshes badge', () async {
       IosBackground.debugIos = true;
+      final rec = _RecordingNotifier();
+      notifier = rec;
+      final badgeCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(UnreadBadge.channel, (call) async {
+            badgeCalls.add(call);
+            return null;
+          });
+
       final source = DemoMailSource(now: _now);
-      var flushed = 0;
-      final synced = <(int, String)>[];
+      // Quiet hours on (22:00-07:00), silent mode (hold: false).
+      await source.setNotifySettings(
+        const NotifySettings(
+          quiet: true,
+          quietFrom: 22 * 60,
+          quietTo: 7 * 60,
+          hold: false,
+        ),
+      );
+      final checked = <int>[];
       IosBackground.start(
         source,
-        sendOutbox: () async => flushed++,
-        syncMailbox: (id, mailbox) async {
-          synced.add((id, mailbox));
-          return 0;
+        // 23:00 on a Thursday -> inside quiet hours.
+        now: () => DateTime(2026, 10, 15, 23, 0),
+        checkAccount: (id) async {
+          checked.add(id);
+          if (id == source.accounts.first.id) {
+            return [
+              MailNotice(
+                accountId: id,
+                mailbox: 'INBOX',
+                uid: 99,
+                sender: 'Sara Conti',
+                senderEmail: 'sara@studio.it',
+                subject: 'Plans',
+                preview: 'See you tomorrow',
+              ),
+            ];
+          }
+          return const [];
         },
       );
 
@@ -280,24 +408,89 @@ void main() {
         (r) => reply = r,
       );
       expect(const StandardMethodCodec().decodeEnvelope(reply!), isTrue);
-      expect(flushed, 1);
-      expect(synced, [for (final a in source.accounts) (a.id, 'INBOX')]);
+      expect(checked, [for (final a in source.accounts) a.id]);
+      expect(rec.shown, hasLength(1));
+      expect(rec.shown.single.title, 'Sara Conti');
+      expect(rec.shown.single.subject, 'Plans');
+      expect(
+        rec.shown.single.payload,
+        '${source.accounts.first.id}\nINBOX\n99',
+      );
+      expect(rec.shown.single.silent, isTrue);
+      expect(badgeCalls, hasLength(1));
+      expect(
+        (badgeCalls.single.arguments as Map)['count'],
+        await source.inboxUnread(),
+      );
+    });
+
+    test('uses locked stand-in notice when App Lock is enabled', () async {
+      IosBackground.debugIos = true;
+      final rec = _RecordingNotifier();
+      notifier = rec;
+      lockedNoticeTitle = 'New message';
+
+      final source = DemoMailSource(now: _now);
+      IosBackground.start(
+        source,
+        now: () => _now,
+        checkAccount: (id) async => [
+          MailNotice(
+            accountId: id,
+            mailbox: 'INBOX',
+            uid: 10 + id,
+            sender: 'Sara Conti',
+            senderEmail: 'sara@studio.it',
+            subject: 'Private subject',
+            preview: 'Private body',
+          ),
+        ],
+      );
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      ByteData? reply;
+      await messenger.handlePlatformMessage(
+        IosBackground.channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('refresh'),
+        ),
+        (r) => reply = r,
+      );
+      expect(const StandardMethodCodec().decodeEnvelope(reply!), isTrue);
+      expect(rec.shown, hasLength(1));
+      expect(rec.shown.single.standIn, isTrue);
+      expect(rec.shown.single.title, 'New message');
+      expect(rec.shown.single.subject, isEmpty);
+      expect(rec.shown.single.preview, isEmpty);
     });
 
     test('stops cleanly when iOS sends cancel expiration signal', () async {
       IosBackground.debugIos = true;
+      final rec = _RecordingNotifier();
+      notifier = rec;
       final source = DemoMailSource(now: _now);
       final firstStarted = Completer<void>();
       final gate = Completer<void>();
-      final synced = <int>[];
+      final checked = <int>[];
       IosBackground.start(
         source,
-        sendOutbox: () async {},
-        syncMailbox: (id, mailbox) async {
-          synced.add(id);
+        now: () => _now,
+        checkAccount: (id) async {
+          checked.add(id);
           if (!firstStarted.isCompleted) firstStarted.complete();
           await gate.future;
-          return 0;
+          return [
+            MailNotice(
+              accountId: id,
+              mailbox: 'INBOX',
+              uid: 1,
+              sender: 'Sara',
+              senderEmail: 'sara@studio.it',
+              subject: 'Late',
+              preview: '',
+            ),
+          ];
         },
       );
 
@@ -319,7 +512,122 @@ void main() {
       gate.complete();
       await refreshFuture;
       expect(codec.decodeEnvelope(reply!), isFalse);
-      expect(synced, hasLength(1));
+      expect(checked, hasLength(1));
+      expect(rec.shown, isEmpty);
+    });
+
+    test('cancels active loop on Dart timeout so stale runs do not leak into later accounts', () async {
+      IosBackground.debugIos = true;
+      IosBackground.limit = const Duration(milliseconds: 30);
+      final rec = _RecordingNotifier();
+      notifier = rec;
+      final source = DemoMailSource(now: _now);
+      final gate = Completer<void>();
+      var round = 0;
+      final checked = <int>[];
+      IosBackground.start(
+        source,
+        now: () => _now,
+        checkAccount: (id) async {
+          checked.add(id);
+          if (round == 0) {
+            await gate.future;
+            return [
+              MailNotice(
+                accountId: id,
+                mailbox: 'INBOX',
+                uid: 1,
+                sender: 'Stale',
+                senderEmail: 'stale@studio.it',
+                subject: 'Should not post',
+                preview: '',
+              ),
+            ];
+          }
+          return const [];
+        },
+      );
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const codec = StandardMethodCodec();
+      ByteData? reply1;
+      await messenger.handlePlatformMessage(
+        IosBackground.channel.name,
+        codec.encodeMethodCall(const MethodCall('refresh')),
+        (r) => reply1 = r,
+      );
+      expect(codec.decodeEnvelope(reply1!), isFalse);
+      expect(checked, hasLength(1));
+
+      // Release the timed-out first call: its token is cancelled, so it must
+      // not continue to account #2 or deliver stale notices.
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(checked, hasLength(1));
+      expect(rec.shown, isEmpty);
+
+      // A subsequent refresh gets a fresh token and runs normally.
+      round = 1;
+      IosBackground.limit = const Duration(seconds: 5);
+      checked.clear();
+      ByteData? reply2;
+      await messenger.handlePlatformMessage(
+        IosBackground.channel.name,
+        codec.encodeMethodCall(const MethodCall('refresh')),
+        (r) => reply2 = r,
+      );
+      expect(codec.decodeEnvelope(reply2!), isTrue);
+      expect(checked, [for (final a in source.accounts) a.id]);
+    });
+  });
+
+  group('UnreadBadge caching', () {
+    tearDown(() {
+      UnreadBadge.reset();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(UnreadBadge.channel, null);
+    });
+
+    test('retries same count after a failed platform call', () async {
+      var attempts = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(UnreadBadge.channel, (call) async {
+            attempts++;
+            if (attempts == 1) {
+              throw PlatformException(
+                code: 'badge',
+                message: 'Notifications are not allowed',
+              );
+            }
+            return null;
+          });
+
+      await UnreadBadge.show(
+        4,
+        title: 'Piuma Mail (4)',
+        label: '4 unread',
+        color: const Color(0xFF3451D1),
+      );
+      expect(attempts, 1);
+
+      // Permission granted later: the same count must not be skipped.
+      await UnreadBadge.show(
+        4,
+        title: 'Piuma Mail (4)',
+        label: '4 unread',
+        color: const Color(0xFF3451D1),
+      );
+      expect(attempts, 2);
+
+      // Once succeeded, repeating the same count is deduplicated.
+      await UnreadBadge.show(
+        4,
+        title: 'Piuma Mail (4)',
+        label: '4 unread',
+        color: const Color(0xFF3451D1),
+      );
+      expect(attempts, 2);
     });
   });
 }

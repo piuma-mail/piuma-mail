@@ -20,6 +20,7 @@ import UserNotifications
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    Shell.sweepArrivals()
     BackgroundRefresh.register()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
@@ -191,8 +192,8 @@ enum BootClock {
   /// and the wait starts over in full, never shorter.
   private static func bootId() -> String? {
     var size = 0
-    if sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 {
-      var text = [CChar](repeating: 0, count: size)
+    if sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 0 {
+      var text = [CChar](repeating: 0, count: size + 1)
       if sysctlbyname("kern.bootsessionuuid", &text, &size, nil, 0) == 0 {
         let id = String(cString: text)
         if !id.isEmpty { return id }
@@ -249,12 +250,48 @@ enum Shell {
     }
   }
 
+  /// Matches `piuma_core::eml::EML_MAX` (50 MiB).
+  private static let maxEmlBytes: Int64 = 50 * 1024 * 1024
+
+  /// Removes temporary `.eml` copies left in `tmp/arrivals/` by earlier runs.
+  /// Lists existing entries synchronously at launch (before `SceneDelegate`
+  /// handles any incoming URLs for this run) and deletes them off the main thread.
+  static func sweepArrivals() {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("arrivals", isDirectory: true)
+    guard let stale = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil),
+      !stale.isEmpty
+    else { return }
+    DispatchQueue.global(qos: .utility).async {
+      for entry in stale {
+        try? fm.removeItem(at: entry)
+      }
+    }
+  }
+
   /// Copies a security-scoped `.eml` file into temporary storage so Dart
-  /// can read it after the security scope ends.
+  /// can read it after the security scope ends, enforcing the 50 MiB cap
+  /// and cleaning up iOS `Documents/Inbox/` copies afterwards.
   private static func copyEml(_ url: URL) -> String? {
     let accessed = url.startAccessingSecurityScopedResource()
     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
     guard url.pathExtension.lowercased() == "eml" else { return nil }
+    let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+    if values?.isRegularFile == false { return nil }
+    let fileSize: Int64?
+    if let size = values?.fileSize {
+      fileSize = Int64(size)
+    } else if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+      let size = attrs[.size] as? NSNumber
+    {
+      fileSize = size.int64Value
+    } else {
+      fileSize = nil
+    }
+    guard let fileSize, fileSize <= maxEmlBytes else {
+      removeInboxCopyIfNeeded(url)
+      return nil
+    }
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("arrivals", isDirectory: true)
     let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -263,10 +300,29 @@ enum Shell {
     do {
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       try FileManager.default.copyItem(at: url, to: dest)
+      removeInboxCopyIfNeeded(url)
       return dest.path
     } catch {
       try? FileManager.default.removeItem(at: dir)
       return nil
+    }
+  }
+
+  /// Removes a copy iOS placed into `Documents/Inbox/` after copying it into
+  /// `tmp/arrivals/` (or rejecting it as oversized), leaving external URLs
+  /// untouched.
+  private static func removeInboxCopyIfNeeded(_ url: URL) {
+    guard
+      let docs = FileManager.default.urls(
+        for: .documentDirectory, in: .userDomainMask
+      ).first
+    else { return }
+    let inbox = docs.appendingPathComponent("Inbox", isDirectory: true)
+      .resolvingSymlinksInPath().standardizedFileURL
+    let target = url.resolvingSymlinksInPath().standardizedFileURL
+    let prefix = inbox.path.hasSuffix("/") ? inbox.path : inbox.path + "/"
+    if target.path.hasPrefix(prefix) {
+      try? FileManager.default.removeItem(at: url)
     }
   }
 
@@ -286,8 +342,15 @@ enum UnreadBadge {
       }
       let count = max(0, (call.arguments as? [String: Any])?["count"] as? Int ?? 0)
       if #available(iOS 16.0, *) {
-        UNUserNotificationCenter.current().setBadgeCount(count) { _ in
-          DispatchQueue.main.async { result(nil) }
+        UNUserNotificationCenter.current().setBadgeCount(count) { error in
+          DispatchQueue.main.async {
+            if let error {
+              result(
+                FlutterError(code: "badge", message: error.localizedDescription, details: nil))
+            } else {
+              result(nil)
+            }
+          }
         }
       } else {
         DispatchQueue.main.async {

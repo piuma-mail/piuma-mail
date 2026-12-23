@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../lock/app_lock.dart';
+
 /// Saved attachments on the phone, where a file path is not enough: on
 /// Android the file goes into the shared Downloads (through the system's
 /// media store, so no storage permission is asked) and opens through the
@@ -37,10 +39,10 @@ abstract final class PhoneFiles {
   }
 
   /// Presents the iOS Share Sheet ("Save to Files", AirDrop, etc.) for
-  /// [path]. Returns true once delivered, false if dismissed or on other
-  /// platforms.
+  /// [path]. Returns true once delivered, false if dismissed, while App Lock
+  /// is active (never covering the lock overlay), or on other platforms.
   static Future<bool> share(String path) async {
-    if (!ios) return false;
+    if (!ios || AppLock.lockedNow) return false;
     return await _channel.invokeMethod<bool>('share', {'path': path}) ?? false;
   }
 }

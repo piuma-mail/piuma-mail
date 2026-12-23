@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../design/look.dart' show Appearance;
+import '../lock/app_lock.dart';
 import 'phone_files.dart';
 
 /// Mail to and from other mail apps, and settings in a file: what
@@ -231,10 +232,12 @@ mixin TransferExtras {
 
   /// Where a written file settles: on Android it moves into Downloads (a
   /// content:// address comes back); on iOS it opens the Share Sheet
-  /// immediately (returning `''` once delivered, or `null` if dismissed);
+  /// immediately (returning `''` once delivered, or `null` if dismissed or
+  /// if App Lock is active so the native sheet never covers the lock screen);
   /// elsewhere it stays. Tests replace it.
   static Future<String?> Function(String path) settle = (path) async {
     if (PhoneFiles.ios) {
+      if (AppLock.lockedNow) return null;
       return await PhoneFiles.share(path) ? '' : null;
     }
     return await PhoneFiles.toDownloads(path) ?? path;

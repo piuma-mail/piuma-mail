@@ -25,6 +25,7 @@ name: TestFlight
 #     APPLE_API_KEY_P8_B64            App Store Connect API key (.p8, base64)
 #     APPLE_API_KEY_ID                App Store Connect API Key ID
 #     APPLE_API_ISSUER_ID             App Store Connect Issuer ID
+#     APPLE_APP_ID                    App Store Connect numeric Apple ID for the app
 #     APPLE_TEAM_ID                   optional Apple Developer Team ID (defaults to PWQDRZ3P9C)
 #
 # Every action is pinned by commit (the tag in the comment), matching
@@ -53,7 +54,7 @@ concurrency:
 jobs:
   ios-build:
     name: iOS unsigned archive
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: read
     outputs:
@@ -116,6 +117,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
+          xcodebuild -version
           flutter build ios --release --no-codesign \
             --build-name "$VERSION" --build-number "$BUILD" \
             --dart-define=PIUMA_BUILD="$BUILD" \
@@ -146,7 +148,7 @@ jobs:
     needs: ios-build
     if: vars.PIUMA_IOS_TESTFLIGHT == 'true'
     environment: signing
-    runs-on: macos-15
+    runs-on: macos-26
     permissions: {}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -162,13 +164,15 @@ jobs:
           API_KEY_P8_B64: ${{ secrets.APPLE_API_KEY_P8_B64 }}
           API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_APP_ID: ${{ secrets.APPLE_APP_ID }}
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID || 'PWQDRZ3P9C' }}
           VERSION: ${{ needs.ios-build.outputs.version }}
           BUILD: ${{ needs.ios-build.outputs.build }}
           NOTES: ${{ inputs.release_notes }}
         run: |
           set -eu
-          for name in CERT_P12_B64 CERT_PASSWORD PROFILE_B64 API_KEY_P8_B64 API_KEY_ID API_ISSUER_ID; do
+          xcodebuild -version
+          for name in CERT_P12_B64 CERT_PASSWORD PROFILE_B64 API_KEY_P8_B64 API_KEY_ID API_ISSUER_ID APPLE_APP_ID; do
             eval "val=\${$name:-}"
             if [ -z "$val" ]; then
               echo "::error::Missing required signing secret for $name."
@@ -179,7 +183,7 @@ jobs:
           work="$RUNNER_TEMP/work"
           out="$RUNNER_TEMP/out"
           profiles_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
-          keys_dir="$HOME/.private_keys"
+          keys_dir="$HOME/.appstoreconnect/private_keys"
           kc="$RUNNER_TEMP/testflight.keychain-db"
           kcpass=$(openssl rand -hex 24)
           echo "::add-mask::$kcpass"
@@ -187,11 +191,12 @@ jobs:
           cert="$RUNNER_TEMP/dist.p12"
           profile_raw="$RUNNER_TEMP/profile.mobileprovision"
           profile_plist="$RUNNER_TEMP/profile.plist"
+          altool_json="$RUNNER_TEMP/altool.json"
           profile_installed=""
 
           cleanup() {
             security delete-keychain "$kc" 2>/dev/null || true
-            rm -f "$cert" "$profile_raw" "$profile_plist" "$key" "$RUNNER_TEMP/ExportOptions.plist"
+            rm -f "$cert" "$profile_raw" "$profile_plist" "$key" "$altool_json" "$RUNNER_TEMP/ExportOptions.plist"
             if [ -n "$profile_installed" ]; then
               rm -f "$profile_installed"
             fi
@@ -251,13 +256,73 @@ jobs:
           fi
 
           # Upload to TestFlight using the App Store Connect API key.
+          # `--upload-package` replaces the deprecated `--upload-app`, and
+          # `--output-format json` lets us verify zero `product-errors` and
+          # an explicit success result instead of trusting the exit code alone.
           printf '%s' "$API_KEY_P8_B64" | base64 -d > "$key"
           chmod 600 "$key"
-          xcrun altool --upload-app \
-            -f "$ipa" \
-            -t ios \
+          altool_rc=0
+          xcrun altool --upload-package "$ipa" \
+            --type ios \
+            --apple-id "$APPLE_APP_ID" \
+            --bundle-id "mail.piuma.piumaMail" \
+            --bundle-version "$BUILD" \
+            --bundle-short-version-string "$VERSION" \
             --apiKey "$API_KEY_ID" \
-            --apiIssuer "$API_ISSUER_ID"
+            --apiIssuer "$API_ISSUER_ID" \
+            --output-format json > "$altool_json" || altool_rc=$?
+
+          ALTOOL_RC="$altool_rc" python3 - "$altool_json" <<'PY'
+          import json
+          import os
+          import sys
+
+          path = sys.argv[1]
+          rc = int(os.environ.get("ALTOOL_RC", "1"))
+          try:
+              with open(path, "r", encoding="utf-8") as f:
+                  raw = f.read().strip()
+          except OSError as exc:
+              print(f"::error::Could not read altool output: {exc}")
+              sys.exit(1)
+
+          if not raw:
+              print(f"::error::altool produced empty output (exit code {rc}).")
+              sys.exit(1)
+
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              print(f"::error::altool returned non-JSON output (exit code {rc}): {exc}")
+              print(raw)
+              sys.exit(1)
+
+          if not isinstance(data, dict):
+              print(f"::error::altool returned unexpected JSON payload (exit code {rc}).")
+              print(raw)
+              sys.exit(1)
+
+          errors = data.get("product-errors") or []
+          if errors:
+              for err in errors:
+                  msg = err.get("message") if isinstance(err, dict) else str(err)
+                  code = err.get("code") if isinstance(err, dict) else ""
+                  print(f"::error::altool product error ({code}): {msg}")
+              sys.exit(1)
+
+          if rc != 0:
+              print(f"::error::altool exited with status {rc}.")
+              print(json.dumps(data, indent=2))
+              sys.exit(1)
+
+          success = data.get("success-message") or data.get("delivery-uuid")
+          if not success:
+              print("::error::altool JSON output did not confirm upload success.")
+              print(json.dumps(data, indent=2))
+              sys.exit(1)
+
+          print(f"altool upload confirmed: {success}")
+          PY
 
           {
             echo "### TestFlight upload complete"
