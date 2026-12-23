@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::connections::{engine, store};
-use super::drafting::{discard_draft, save_draft};
+use super::drafting::{discard_draft, open_draft, save_draft};
 use super::sending::{
     deliver_outgoing, reopen_outgoing, schedule_message, send_outbox_now, send_with_undo,
 };
@@ -309,4 +309,26 @@ fn a_send_that_can_not_be_queued_keeps_the_waiting_draft() {
     assert!(store.outbox(Some(a)).unwrap().is_empty());
     drop(store);
     watchers::stop_watching(a);
+}
+
+#[test]
+fn a_waiting_draft_opens_in_the_account_it_moved_to() {
+    let (a, first) = account("moved.a@example.org");
+    let (b, second) = account("moved.b@example.org");
+    for s in [&first, &second] {
+        s.up.store(false, Ordering::SeqCst);
+    }
+    let runtime = &engine().unwrap().runtime;
+    let listed = runtime.block_on(save_draft(message(a, None))).unwrap();
+    let moved = runtime
+        .block_on(save_draft(message(b, Some(listed.clone()))))
+        .unwrap();
+    assert_eq!(moved.uid, listed.uid);
+    // The row in the list still names the first account, which may not
+    // even open any more.
+    crate::credentials::forget(a);
+    let open = runtime.block_on(open_draft(listed)).unwrap();
+    assert_eq!(open.account_id, b.0);
+    assert_eq!(open.draft.unwrap().account_id, b.0);
+    assert_eq!(open.body, "We start Monday.");
 }

@@ -308,23 +308,24 @@ pub(crate) async fn open_draft(draft: MessageRef) -> Result<OutgoingMessage, Eng
         Some(w) => {
             let store = store()?;
             let here = store.waiting_draft(w)?;
-            if here.is_none() {
-                // It went up since the list was read.
-                if let Some(copy) = store.uploaded_draft(w)? {
-                    draft = copy_ref(&copy);
-                }
+            // Since the list was read it may have moved to another
+            // account, or gone up.
+            if let Some(d) = &here {
+                draft = waiting_ref(d.account, w);
+            } else if let Some(copy) = store.uploaded_draft(w)? {
+                draft = copy_ref(&copy);
             }
             here
         }
         None => None,
     };
-    let id = AccountId(draft.account_id);
-    let (account, password) = signed_in(id)?;
-    let (mailbox, uid) = (draft.mailbox.clone(), draft.uid);
-    let shared = engine.store.clone();
     let (raw, picked) = match here {
         Some(d) => (d.raw, d.signature),
         None => {
+            let id = AccountId(draft.account_id);
+            let (account, password) = signed_in(id)?;
+            let (mailbox, uid) = (draft.mailbox.clone(), draft.uid);
+            let shared = engine.store.clone();
             let raw = engine
                 .runtime
                 .spawn(async move {

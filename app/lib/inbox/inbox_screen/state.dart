@@ -408,7 +408,10 @@ class _InboxScreenState extends State<InboxScreen> {
   /// Messages asked for while another was being written, from outside or
   /// here (a send that failed, a draft slow to open): each opens when the
   /// one before is closed, so nothing written is replaced.
-  final _arrived = <VoidCallback>[];
+  final _arrived = <FutureOr<void> Function()>[];
+
+  /// [_drainArrived] is opening one, which may take a while.
+  bool _drainingArrived = false;
 
   bool _shellSet = false;
 

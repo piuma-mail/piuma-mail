@@ -272,6 +272,73 @@ void main() {
     });
   });
 
+  group('what waits its turn', () {
+    /// Asks for a reply, which comes only once [_Slow.answering] does.
+    Future<void> askReply(WidgetTester tester, _Slow source) async {
+      source.answering = Completer();
+      await tester.tap(find.text('Dinner on Friday?').first);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('opens in the order it came, however slow the first', (
+      tester,
+    ) async {
+      final source = await _pump(tester);
+      await askReply(tester, source);
+      await _write(tester);
+      await tester.tap(find.text('Send'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      await _write(tester, subject: 'Second', body: 'B');
+      // The first, back from the Outbox, takes its time to be kept.
+      final keeping = source.saving = Completer<void>();
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      source.answering!.complete();
+      await tester.pumpAndSettle();
+      expect(_text(tester, 1), 'Second');
+
+      // The one closed is saved a moment later: its toast doesn't let the
+      // reply past the first.
+      final closing = source.saving = Completer<void>();
+      await _close(tester);
+      source.saving = null;
+      closing.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Draft saved'), findsOneWidget);
+      expect(find.byType(ComposePane), findsNothing);
+      keeping.complete();
+      await tester.pumpAndSettle();
+      expect(_text(tester, 1), 'Mockups approved');
+      await _close(tester);
+      expect(_text(tester, 1), contains('Dinner on Friday?'));
+      // Its Undo window ends; it was taken back.
+      await tester.pump(const Duration(seconds: 11));
+      expect(source.sent, isEmpty);
+    });
+
+    testWidgets('opens even when the one before it is gone', (tester) async {
+      final source = await _pump(tester);
+      await askReply(tester, source);
+      source.failNextSend = const SendException(SendError.rejected, '550 no');
+      await _write(tester);
+      await tester.tap(find.text('Send'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      await _compose(tester);
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pumpAndSettle();
+      source.answering!.complete();
+      await tester.pumpAndSettle();
+      // Taken out of the Outbox meanwhile, by another window.
+      await source.reopenOutgoing((await source.outbox(null)).single.id);
+      await tester.pumpAndSettle();
+
+      await _close(tester);
+      expect(_text(tester, 1), contains('Dinner on Friday?'));
+    });
+  });
+
   group('saving', () {
     testWidgets('the first change to an opened draft is saved', (tester) async {
       final source = await _pump(tester, source: await _withDraft());

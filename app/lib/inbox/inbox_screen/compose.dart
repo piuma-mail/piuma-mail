@@ -26,9 +26,28 @@ extension _InboxCompose on _InboxScreenState {
 
   /// [open]s a message once the one being written is closed, and says so,
   /// or says [why] it is back.
-  void _composeLater(VoidCallback open, [String? why]) {
+  void _composeLater(FutureOr<void> Function() open, [String? why]) {
     _arrived.add(open);
     _toast(why ?? AppLocalizations.of(context).arrivalWaits);
+  }
+
+  /// Opens what waits, in the order it came, until one is open: the next
+  /// is tried only once the one before did open, or turned out not to.
+  Future<void> _drainArrived() async {
+    if (_drainingArrived) return;
+    _drainingArrived = true;
+    try {
+      while (mounted && _composing == null && _arrived.isNotEmpty) {
+        final open = _arrived.removeAt(0);
+        try {
+          await open();
+        } catch (_) {
+          // It can't be opened: those behind it still can.
+        }
+      }
+    } finally {
+      _drainingArrived = false;
+    }
   }
 
   /// Opens a message that is nowhere else: taken out of the outbox, or

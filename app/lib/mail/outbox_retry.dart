@@ -54,7 +54,7 @@ class OutboxRetry {
     var more = true;
     try {
       more = await waiting();
-      if (more) await send();
+      if (more && !_disposed) await send();
     } catch (_) {
       // The database or the keychain didn't answer: the next try may.
     } finally {

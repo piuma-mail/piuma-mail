@@ -117,13 +117,13 @@ void main() {
 
   testWidgets('nothing goes once disposed, even in a try', (tester) async {
     final answer = Completer<bool>();
-    var asked = 0;
+    var asked = 0, sent = 0;
     final retry = OutboxRetry(
       waiting: () {
         asked++;
         return answer.future;
       },
-      send: () async {},
+      send: () async => sent++,
     )..start();
     await tester.pump(_minute);
     retry.dispose();
@@ -132,5 +132,6 @@ void main() {
     retry.start();
     await tester.pump(_minute * 60);
     expect(asked, 1);
+    expect(sent, 0);
   });
 }
