@@ -412,7 +412,8 @@ impl CardDav {
     /// Trusts again what discovery trusted for an address book kept on
     /// this device: `trust` as [`Found::trust`] gave it; for one kept
     /// without it, what discovery trusts for its `home` typed as an
-    /// address, and for the account's `email` and `mail_host`. Its
+    /// address, and for the account's `email` and `mail_host`. Never an
+    /// origin that isn't https (`dav::saved_trust`). Its
     /// address books' own addresses are trusted by
     /// [`Self::address_books`] and [`Self::sync`].
     pub fn trust_saved(
@@ -422,18 +423,9 @@ impl CardDav {
         email: Option<&str>,
         mail_host: Option<&str>,
     ) {
-        let kept = Trusted::from_text(trust);
-        if kept.is_empty() {
-            let none = HashMap::new();
-            self.dav
-                .trust(&crate::dav::plan(&SERVICE, home, None, &none).trusted);
-            if let Some(email) = email {
-                self.dav
-                    .trust(&crate::dav::plan(&SERVICE, email, mail_host, &none).trusted);
-            }
-        } else {
-            self.dav.trust(&kept);
-        }
+        self.dav.trust(&crate::dav::saved_trust(
+            &SERVICE, home, trust, email, mail_host,
+        ));
     }
 
     /// Finds the address books of an account that signs in with a
@@ -1182,6 +1174,38 @@ mod tests {
             srv_url("dav.example.com", 8443, "/"),
             "https://dav.example.com:8443/"
         );
+    }
+
+    #[test]
+    fn a_plain_http_origin_kept_is_never_trusted_again() {
+        let new = || CardDav::new(&basic(), &[]).unwrap();
+        let home = "https://dav.example.com/alex/";
+        let plain = "http://dav.example.com/alex/";
+        // A corrupted row: its http origin is left out, the rest counts.
+        let dav = new();
+        dav.trust_saved(
+            home,
+            "http://dav.example.com\nhttps://dav.example.com\nexample.org",
+            None,
+            None,
+        );
+        assert!(dav.dav.allows(home));
+        assert!(dav.dav.allows("https://p1.example.org/"));
+        assert!(!dav.dav.allows(plain));
+        // Nothing but http kept: nothing trusted, and never wider.
+        let dav = new();
+        dav.trust_saved(
+            home,
+            "http://dav.example.com",
+            Some("alex@example.com"),
+            None,
+        );
+        assert!(dav.dav.trusted().is_empty());
+        // Kept without its trust, an http home is not trusted either.
+        let dav = new();
+        dav.trust_saved(plain, "", None, None);
+        assert!(!dav.dav.allows(plain));
+        assert!(dav.dav.allows(home));
     }
 
     #[tokio::test]
