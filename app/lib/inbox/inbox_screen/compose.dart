@@ -5,22 +5,121 @@ part of '../inbox_screen.dart';
 
 /// Opening, closing and sending what is written, and the replies.
 extension _InboxCompose on _InboxScreenState {
+  /// Opens compose on [draft], or on an empty message. While another is
+  /// being written, [draft] waits for that one to be closed: whatever took
+  /// its time to get here never replaces what is being typed.
   void _openCompose([Draft? draft, String? error]) {
     final accounts = widget.source.accounts;
     if (accounts.isEmpty) return;
+    if (_composing != null) {
+      // Compose pressed again: it is open.
+      if (draft != null) _composeLater(() => _openCompose(draft, error));
+      return;
+    }
     setState(() {
       _composing = draft ?? Draft(accountId: accounts.first.id);
       _composeError = error;
       _composeRound++;
+      _composeKey = GlobalKey();
     });
   }
 
-  /// Closes compose. What was written stays in Drafts, with a way to
+  /// [open]s a message once the one being written is closed, and says so,
+  /// or says [why] it is back.
+  void _composeLater(FutureOr<void> Function() open, [String? why]) {
+    _arrived.add(open);
+    _toast(why ?? AppLocalizations.of(context).arrivalWaits);
+  }
+
+  /// Opens what waits, in the order it came, until one is open: the next
+  /// is tried only once the one before did open, or turned out not to.
+  Future<void> _drainArrived() async {
+    if (_drainingArrived) return;
+    _drainingArrived = true;
+    try {
+      while (mounted && _composing == null && _arrived.isNotEmpty) {
+        final open = _arrived.removeAt(0);
+        try {
+          await open();
+        } catch (_) {
+          // It can't be opened: those behind it still can.
+        }
+      }
+    } finally {
+      _drainingArrived = false;
+    }
+  }
+
+  /// Opens a message that is nowhere else: taken out of the outbox, or
+  /// never got there. If it has to wait for the one being written, it
+  /// waits in Drafts too, so closing the app loses nothing.
+  void _openUnsent(Draft draft, [String? error]) {
+    if (_composing == null) {
+      _openCompose(draft, error);
+      return;
+    }
+    final kept = widget.source
+        .saveDraft(draft)
+        .then(draft.withCopy)
+        .catchError((Object _) => draft);
+    _composeLater(() async {
+      final back = await kept;
+      if (mounted) _openCompose(back, error);
+    }, error);
+  }
+
+  /// Compose, in whichever layout shows.
+  Widget _composePane(Draft draft, {required bool phone}) {
+    final round = _composeRound;
+    // A pane that takes its time to finish closes itself, not the next.
+    void closed() {
+      if (round == _composeRound) setState(() => _composing = null);
+    }
+
+    return ComposePane(
+      key: _composeKey,
+      accounts: widget.source.accounts,
+      initial: draft,
+      error: _composeError,
+      signatures: _signatures,
+      aliases: _aliases,
+      groups: _groups,
+      onManageSignatures: (id) =>
+          _openSettings(section: SettingsSection.writing, signature: id),
+      onSend: (d) {
+        closed();
+        _send(d);
+      },
+      onSchedule: (d, at) {
+        closed();
+        _schedule(d, at);
+      },
+      now: widget.now,
+      onClose: (d, saved) {
+        closed();
+        _closeCompose(d, saved);
+      },
+      onDiscard: (d) {
+        closed();
+        _discardCompose(d);
+      },
+      onSave: widget.source.saveDraft,
+      templates: widget.source.templates,
+      suggest: widget.source.suggestRecipients,
+      extras: widget.source,
+      onSaveTemplate: widget.source.saveTemplate,
+      onTemplateUsed: widget.source.templateUsed,
+      onManageTemplates: () =>
+          _openSettings(section: SettingsSection.templates),
+      phone: phone,
+    );
+  }
+
+  /// Compose was closed. What was written stays in Drafts, with a way to
   /// throw it away; when it could not be saved, a way back to it.
   Future<void> _closeCompose(Draft draft, Future<DraftCopy?>? saved) async {
     final l = AppLocalizations.of(context);
     final source = widget.source;
-    setState(() => _composing = null);
     if (saved == null) {
       // Nothing changed: a draft opened and left as it was stays, and an
       // untouched reply goes quietly.
@@ -37,7 +136,7 @@ extension _InboxCompose on _InboxScreenState {
       _toast(
         l.draftNotSavedToast,
         action: l.reopen,
-        onAction: () => _openCompose(draft),
+        onAction: () => _openUnsent(draft),
       );
       return;
     }
@@ -48,11 +147,10 @@ extension _InboxCompose on _InboxScreenState {
     );
   }
 
-  /// Discards compose. Deletes any saved draft copy and offers Undo.
+  /// Compose was discarded. Deletes any saved draft copy and offers Undo.
   Future<void> _discardCompose(Draft draft) async {
     final l = AppLocalizations.of(context);
     final source = widget.source;
-    setState(() => _composing = null);
     final copy = draft.copy;
     if (copy == null) return;
     try {
@@ -79,11 +177,14 @@ extension _InboxCompose on _InboxScreenState {
 
   /// A saved draft opens in compose, to go on writing it.
   Future<void> _openDraft(MailRow row) async {
+    final asked = ++_composeAsked;
     try {
       final draft = await widget.source.openDraft(row);
-      if (mounted) _openCompose(draft);
+      if (mounted && asked == _composeAsked) _openCompose(draft);
     } catch (_) {
-      if (mounted) _toast(AppLocalizations.of(context).actionFailed);
+      if (mounted && asked == _composeAsked) {
+        _toast(AppLocalizations.of(context).actionFailed);
+      }
     }
   }
 
@@ -94,12 +195,16 @@ extension _InboxCompose on _InboxScreenState {
   Future<void> _send(Draft draft) async {
     final l = AppLocalizations.of(context);
     final source = widget.source;
-    setState(() => _composing = null);
     final int id;
     try {
       id = await source.sendWithUndo(draft, undoSendWindow);
-    } on SendException catch (e) {
-      if (mounted) _openCompose(draft, _sendProblem(l, e.error, e.detail));
+    } catch (e) {
+      // Nothing was queued: the message comes back, with the reason.
+      if (!mounted) return;
+      final (error, detail) = e is SendException
+          ? (e.error, e.detail)
+          : (SendError.other, '');
+      _openUnsent(draft, _sendProblem(l, error, detail));
       return;
     }
     final delivery = source.deliver(id);
@@ -130,25 +235,43 @@ extension _InboxCompose on _InboxScreenState {
       case SendOutcome.refused:
       case SendOutcome.insecure:
         // As before the outbox: the message comes back with the reason.
-        final problem = _sendProblem(now, switch (done.outcome) {
-          SendOutcome.wrongPassword => SendError.wrongPassword,
-          SendOutcome.refused => SendError.rejected,
-          _ => SendError.other,
-        }, done.detail);
-        try {
-          final back = await source.reopenOutgoing(id);
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).clearSnackBars();
-          _openCompose(
-            back,
-            done.outcome == SendOutcome.insecure ? now.errorInsecure : problem,
-          );
-        } catch (_) {
-          // Left in the Outbox, with its reason.
+        final problem = switch (done.outcome) {
+          SendOutcome.wrongPassword => _sendProblem(
+            now,
+            SendError.wrongPassword,
+            done.detail,
+          ),
+          SendOutcome.refused => _sendProblem(
+            now,
+            SendError.rejected,
+            done.detail,
+          ),
+          _ => now.errorInsecure,
+        };
+        if (_composing != null) {
+          // Until the one being written is closed it stays in the Outbox.
+          _composeLater(() => _returnRefused(id, problem), problem);
+        } else {
+          _returnRefused(id, problem);
         }
       case SendOutcome.gone:
         break;
     }
+  }
+
+  /// A message the server didn't take comes out of the Outbox and back in
+  /// compose, with the [problem]; left there when it can't (opened from the
+  /// Outbox, deleted or sent meanwhile).
+  Future<void> _returnRefused(int id, String problem) async {
+    final Draft back;
+    try {
+      back = await widget.source.reopenOutgoing(id);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    _openUnsent(back, problem);
   }
 
   String _sendProblem(AppLocalizations l, SendError error, String detail) =>
@@ -194,10 +317,11 @@ extension _InboxCompose on _InboxScreenState {
     ReplyMode mode, [
     String text = '',
   ]) async {
+    final asked = ++_composeAsked;
     final envelope = await widget.source
         .envelope(row)
         .catchError((Object _) => null);
-    if (!mounted) return;
+    if (!mounted || asked != _composeAsked) return;
     _openCompose(
       _replyDraft(row, body, text: text, envelope: envelope, mode: mode),
     );
@@ -320,12 +444,11 @@ extension _InboxCompose on _InboxScreenState {
     accounts: widget.source.accounts,
   );
 
-  /// Send later: compose closes, the message waits in the Outbox for its
-  /// time, and Undo opens it again.
+  /// Send later: the message waits in the Outbox for its time, and Undo
+  /// opens it again.
   Future<void> _schedule(Draft draft, DateTime at) async {
     final l = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
-    setState(() => _composing = null);
     try {
       final id = await widget.source.schedule(draft, at);
       if (!mounted) return;
@@ -335,7 +458,7 @@ extension _InboxCompose on _InboxScreenState {
         onAction: () => _reopenOutgoing(id),
       );
     } catch (_) {
-      if (mounted) _openCompose(draft, l.actionFailed);
+      if (mounted) _openUnsent(draft, l.actionFailed);
     }
   }
 
@@ -349,7 +472,7 @@ extension _InboxCompose on _InboxScreenState {
   Future<void> _reopenOutgoing(int id) async {
     try {
       final draft = await widget.source.reopenOutgoing(id);
-      if (mounted) _openCompose(draft);
+      if (mounted) _openUnsent(draft);
     } catch (_) {
       if (!mounted) return;
       // On its way right now, or already gone: it was sent meanwhile.

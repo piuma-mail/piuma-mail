@@ -1,10 +1,220 @@
 //! The outbox, waiting drafts and read receipts.
 
 use super::{imap_account, msg, queued};
+use crate::drafts::DraftCopy;
 use crate::model::AccountId;
+use crate::outbox::Outgoing;
 use crate::signature::Signature;
+use crate::smtp::{ready, Draft};
 use crate::store::schema::{COMPOSE_OPTIONS, MIGRATIONS};
-use crate::store::{Body, Store, WaitingDraft};
+use crate::store::{Body, MailboxState, Store, WaitingDraft};
+
+/// A copy in `account`'s Drafts, whose UIDVALIDITY is noted as 5.
+fn copy(store: &Store, account: AccountId, uid: u32) -> DraftCopy {
+    renumber(store, account, 5);
+    store.draft_copy(account, "Drafts", uid).unwrap()
+}
+
+fn renumber(store: &Store, account: AccountId, uid_validity: u32) {
+    let state = MailboxState {
+        uid_validity,
+        highest_modseq: None,
+    };
+    store.set_mailbox_state(account, "Drafts", state).unwrap();
+}
+
+fn two_accounts() -> (Store, AccountId, AccountId) {
+    let store = Store::open_in_memory().unwrap();
+    let a = store
+        .add_account(&imap_account("Work", "a@example.org", "#2F8F83"))
+        .unwrap();
+    let b = store
+        .add_account(&imap_account("Home", "b@example.org", "#3451D1"))
+        .unwrap();
+    (store, a, b)
+}
+
+fn waiting(account: AccountId, words: &str, earlier: Option<DraftCopy>) -> WaitingDraft {
+    WaitingDraft {
+        id: 0,
+        account,
+        raw: format!("Subject: Plans\r\n\r\n{words}").into_bytes(),
+        message_id: format!("<{words}@example.org>"),
+        earlier,
+        signature: None,
+        version: 0,
+    }
+}
+
+fn message(account: AccountId, saved: Option<DraftCopy>) -> Outgoing {
+    let draft = Draft {
+        from_email: "me@example.org".into(),
+        to: vec!["luca@example.org".into()],
+        subject: "Plans".into(),
+        ..Draft::default()
+    };
+    Outgoing {
+        account,
+        ready: ready(&draft).unwrap(),
+        draft,
+        saved,
+        send_at: None,
+        undo: false,
+        redirect: false,
+    }
+}
+
+#[test]
+fn a_copy_in_drafts_keeps_its_account_through_the_outbox() {
+    let (store, a, b) = two_accounts();
+    // Saved in Work, then sent from Home.
+    let saved = copy(&store, a, 7);
+    let id = store
+        .queue_message(&message(b, Some(saved.clone())), None, None, 100)
+        .unwrap();
+    let back = store.outgoing(id).unwrap().unwrap();
+    assert_eq!((back.account, back.saved.as_ref()), (b, Some(&saved)));
+    assert!(store.draft_copy_holds(&saved).unwrap());
+    // Renumbered, 7 may be another message; nothing known, neither.
+    renumber(&store, a, 6);
+    assert!(!store.draft_copy_holds(&saved).unwrap());
+    let unknown = store.draft_copy(b, "Drafts", 7).unwrap();
+    assert!(!store.draft_copy_holds(&unknown).unwrap());
+    // Its account gone, the copy is forgotten: the next account added can
+    // be given the same number.
+    store.remove_account(a).unwrap();
+    assert_eq!(store.outgoing(id).unwrap().unwrap().saved, None);
+}
+
+#[test]
+fn mail_queued_by_an_older_version_names_no_copy() {
+    let (store, a, _) = two_accounts();
+    let saved = copy(&store, a, 7);
+    let id = store.queue_outgoing(&message(a, Some(saved)), 100).unwrap();
+    store
+        .execute_for_tests("UPDATE outbox SET saved_account = NULL, saved_validity = NULL")
+        .unwrap();
+    assert_eq!(store.outgoing(id).unwrap().unwrap().saved, None);
+}
+
+#[test]
+fn sending_a_waiting_draft_takes_its_place_with_the_reminder() {
+    let (store, a, b) = two_accounts();
+    let earlier = copy(&store, a, 7);
+    let w = store
+        .keep_waiting_draft(&waiting(a, "one", Some(earlier.clone())), None, 100)
+        .unwrap();
+    let out = message(b, None);
+    let id = store.queue_message(&out, Some(w), Some(900), 200).unwrap();
+    assert_eq!(store.outgoing(id).unwrap().unwrap().saved, Some(earlier));
+    assert_eq!(store.waiting_draft(w).unwrap(), None);
+    let reminders = store.reply_reminders(Some(b)).unwrap();
+    assert_eq!(reminders[&(b, out.ready.message_id)], 900);
+}
+
+#[test]
+fn a_send_that_fails_halfway_leaves_the_draft_and_queues_nothing() {
+    // Each of the writes of a send, refused in turn as by a full disk.
+    for (table, when) in [
+        ("outbox", "INSERT"),
+        ("draft_waiting", "DELETE"),
+        ("reply_reminder", "INSERT"),
+    ] {
+        let (store, a, _) = two_accounts();
+        let earlier = copy(&store, a, 7);
+        let w = store
+            .keep_waiting_draft(&waiting(a, "one", Some(earlier)), None, 100)
+            .unwrap();
+        let before = store.waiting_draft(w).unwrap().unwrap();
+        store
+            .execute_for_tests(&format!(
+                "CREATE TRIGGER full_disk BEFORE {when} ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'full'); END"
+            ))
+            .unwrap();
+        let out = message(a, None);
+        assert!(store.queue_message(&out, Some(w), Some(900), 200).is_err());
+        assert!(store.outbox(None).unwrap().is_empty(), "{table}");
+        assert_eq!(store.waiting_draft(w).unwrap(), Some(before), "{table}");
+        assert!(store.reply_reminders(None).unwrap().is_empty(), "{table}");
+        // Tried again once there is room, it goes in once.
+        store.execute_for_tests("DROP TRIGGER full_disk").unwrap();
+        store.queue_message(&out, Some(w), Some(900), 300).unwrap();
+        assert_eq!(store.outbox(None).unwrap().len(), 1, "{table}");
+        assert_eq!(store.waiting_draft(w).unwrap(), None, "{table}");
+    }
+}
+
+#[test]
+fn a_waiting_draft_follows_its_sender_and_counts_its_edits() {
+    let (store, a, b) = two_accounts();
+    let earlier = copy(&store, a, 7);
+    let w = store
+        .keep_waiting_draft(&waiting(a, "one", Some(earlier.clone())), None, 100)
+        .unwrap();
+    let first = store.waiting_draft(w).unwrap().unwrap();
+    assert!(store.claim_waiting_draft(&first, "up-1", 100).unwrap());
+    // Another upload can't have it, until the first has long gone quiet.
+    assert!(!store.claim_waiting_draft(&first, "up-2", 200).unwrap());
+    assert!(store.claim_waiting_draft(&first, "up-2", 10_000).unwrap());
+    // Edited, from the other account: it waits there now, still in place
+    // of the copy in the first.
+    let kept = store
+        .keep_waiting_draft(&waiting(b, "two", None), Some(w), 10_001)
+        .unwrap();
+    assert_eq!(kept, w);
+    assert!(store.waiting_drafts(a).unwrap().is_empty());
+    let second = store.waiting_drafts(b).unwrap().remove(0);
+    assert_eq!(second.earlier, Some(earlier));
+    assert!(second.version > first.version);
+    // What was uploaded before is no longer it.
+    assert!(!store
+        .finish_waiting_draft(&first, "up-2", "Drafts")
+        .unwrap());
+    assert!(!store.claim_waiting_draft(&first, "up-3", 10_002).unwrap());
+    assert!(store.claim_waiting_draft(&second, "up-3", 10_002).unwrap());
+    store.release_waiting_draft(w, "up-3").unwrap();
+    assert!(store.claim_waiting_draft(&second, "up-4", 10_003).unwrap());
+    assert!(store
+        .finish_waiting_draft(&second, "up-4", "Drafts")
+        .unwrap());
+    assert_eq!(store.waiting_draft(w).unwrap(), None);
+}
+
+#[test]
+fn a_draft_that_went_up_is_found_by_the_number_it_waited_with() {
+    let (mut store, a, _) = two_accounts();
+    let w = store
+        .keep_waiting_draft(&waiting(a, "one", None), None, 100)
+        .unwrap();
+    let d = store.waiting_draft(w).unwrap().unwrap();
+    assert!(store.claim_waiting_draft(&d, "up", 100).unwrap());
+    assert!(!store.waiting_draft_went_up(w).unwrap());
+    assert!(store.finish_waiting_draft(&d, "up", "Drafts").unwrap());
+    assert!(store.waiting_draft_went_up(w).unwrap());
+    assert_eq!(store.uploaded_draft(w).unwrap(), None, "not seen yet");
+    let mut m = msg(a, 31, 1, true);
+    m.mailbox = "Drafts".into();
+    m.reply.message_id = d.message_id;
+    store.upsert_messages(&[m]).unwrap();
+    let up = copy(&store, a, 31);
+    assert_eq!(store.uploaded_draft(w).unwrap(), Some(up.clone()));
+    // Sent from a compose pane that still knows it by that number.
+    let id = store
+        .queue_message(&message(a, None), Some(w), None, 200)
+        .unwrap();
+    assert_eq!(store.outgoing(id).unwrap().unwrap().saved, Some(up));
+    // The next draft never takes its number.
+    let next = store
+        .keep_waiting_draft(&waiting(a, "two", None), None, 300)
+        .unwrap();
+    assert!(next > w);
+    store.drop_waiting_draft(next).unwrap();
+    let after = store
+        .keep_waiting_draft(&waiting(a, "three", None), None, 400)
+        .unwrap();
+    assert!(after > next);
+}
 
 #[test]
 fn a_draft_waits_on_the_device_until_it_goes() {
@@ -17,8 +227,9 @@ fn a_draft_waits_on_the_device_until_it_goes() {
         account: a,
         raw: b"Subject: Mockups\r\n\r\nWe start".to_vec(),
         message_id: "<d1@example.org>".into(),
-        earlier: Some((a, "Drafts".into(), 7)),
+        earlier: Some(copy(&store, a, 7)),
         signature: Some("none".into()),
+        version: 0,
     };
     let id = store.keep_waiting_draft(&first, None, 100).unwrap();
     // Saved again: the same row, still replacing the server's copy.
@@ -35,7 +246,7 @@ fn a_draft_waits_on_the_device_until_it_goes() {
     assert_eq!(kept[0].id, id);
     assert_eq!(kept[0].raw, again.raw);
     assert_eq!(kept[0].message_id, "<d2@example.org>");
-    assert_eq!(kept[0].earlier, Some((a, "Drafts".into(), 7)));
+    assert_eq!(kept[0].earlier, first.earlier);
     assert_eq!(kept[0].signature, None);
     assert_eq!(store.waiting_draft(id).unwrap(), Some(kept[0].clone()));
     // A row that went meanwhile is kept anew.
@@ -50,8 +261,6 @@ fn a_draft_waits_on_the_device_until_it_goes() {
 #[test]
 fn outbox_keeps_pictures_and_options_for_edit() {
     use crate::compose_image::{InlineImage, PLACEHOLDER};
-    use crate::outbox::Outgoing;
-    use crate::smtp::{ready, Draft};
     assert!(MIGRATIONS[COMPOSE_OPTIONS - 1].contains("COMPOSE_OPTIONS"));
     let store = Store::open_in_memory().unwrap();
     let a = store
@@ -102,8 +311,7 @@ fn outbox_keeps_pictures_and_options_for_edit() {
 
 #[test]
 fn outbox_keeps_what_was_written_until_it_goes() {
-    use crate::outbox::Outgoing;
-    use crate::smtp::{ready, Draft, OutgoingFile};
+    use crate::smtp::OutgoingFile;
     let mut store = Store::open_in_memory().unwrap();
     let a = store
         .add_account(&imap_account("Work", "a@example.org", "#2F8F83"))
@@ -226,8 +434,6 @@ fn a_redirect_stays_one_in_the_outbox_and_is_retried_as_it_is() {
 }
 
 fn queued_receipt(store: &Store, account: AccountId, uid: u32) -> Option<i64> {
-    use crate::outbox::Outgoing;
-    use crate::smtp::{ready, Draft};
     let draft = Draft {
         from_email: "me@example.org".into(),
         to: vec!["julia@example.org".into()],
@@ -526,4 +732,28 @@ fn a_read_receipt_in_the_outbox_is_taken_back_with_its_answer() {
         store.message_asks(a, "INBOX", 1).unwrap().1,
         crate::mdn::Answer::Declined
     );
+}
+
+#[test]
+fn a_message_never_takes_the_number_of_one_before_it() {
+    let (store, account, _) = two_accounts();
+    let first = store
+        .queue_message(&message(account, None), None, None, 100)
+        .unwrap();
+    store.take_outgoing(first).unwrap().unwrap();
+    let second = store
+        .queue_message(&message(account, None), None, None, 101)
+        .unwrap();
+    assert!(second > first);
+    // One that isn't queued after all takes nothing away.
+    store
+        .execute_for_tests(
+            "CREATE TRIGGER broken BEFORE INSERT ON outbox
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+    assert!(store
+        .queue_message(&message(account, None), None, None, 102)
+        .is_err());
+    assert_eq!(store.outbox(None).unwrap().len(), 1);
 }

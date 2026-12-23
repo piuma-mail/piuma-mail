@@ -534,30 +534,7 @@ extension _InboxDesktop on _InboxScreenState {
 
   /// What sits beside the list: compose, the selection, or the message.
   Widget _pane({required bool stacked}) => switch (_composing) {
-    final draft? => ComposePane(
-      key: ValueKey(_composeRound),
-      accounts: widget.source.accounts,
-      initial: draft,
-      error: _composeError,
-      signatures: _signatures,
-      aliases: _aliases,
-      groups: _groups,
-      onManageSignatures: (id) =>
-          _openSettings(section: SettingsSection.writing, signature: id),
-      onSend: _send,
-      onSchedule: _schedule,
-      now: widget.now,
-      onClose: _closeCompose,
-      onDiscard: _discardCompose,
-      onSave: widget.source.saveDraft,
-      templates: widget.source.templates,
-      suggest: widget.source.suggestRecipients,
-      extras: widget.source,
-      onSaveTemplate: widget.source.saveTemplate,
-      onTemplateUsed: widget.source.templateUsed,
-      onManageTemplates: () =>
-          _openSettings(section: SettingsSection.templates),
-    ),
+    final draft? => _composePane(draft, phone: false),
     null when _picked.isNotEmpty => SelectionPanel(
       rows: _picked.values.toList(),
       onArchive: _folder == MailFolder.archive || _showingJunk

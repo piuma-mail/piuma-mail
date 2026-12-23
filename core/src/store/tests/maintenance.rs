@@ -557,6 +557,7 @@ fn an_account_with_unsent_mail_is_never_removed() {
                 message_id: "<d1@example.org>".into(),
                 earlier: None,
                 signature: None,
+                version: 0,
             },
             None,
             140,

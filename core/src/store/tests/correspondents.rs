@@ -449,6 +449,7 @@ fn suggested_people_come_back_with_an_account_whose_removal_stops() {
                 message_id: "<d1@studio.it>".into(),
                 earlier: None,
                 signature: None,
+                version: 0,
             },
             None,
             100,

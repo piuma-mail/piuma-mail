@@ -6,8 +6,8 @@ use std::path::Path;
 use rusqlite::{params, Connection};
 
 use super::schema::{
-    CLEAN_PREVIEWS, COMPOSE_OPTIONS, MIGRATIONS, OUTBOX_STATES, RECEIPTS_TO_INBOX, SEARCH_TABLES,
-    WRITTEN_TO,
+    CLEAN_PREVIEWS, COMPOSE_OPTIONS, DRAFT_PLACES, MIGRATIONS, OUTBOX_STATES, RECEIPTS_TO_INBOX,
+    SEARCH_TABLES, WRITTEN_TO,
 };
 use super::senders::inbox_zone;
 use super::{Result, Store, StoreError};
@@ -274,6 +274,27 @@ impl Store {
                  ALTER TABLE account_folder ADD COLUMN delimiter TEXT NOT NULL DEFAULT '';",
             )?;
         }
+        // The account a draft's copy is in, and the folder's UIDVALIDITY
+        // when it was noted: a (mailbox, uid) alone could name another
+        // account's message. Mail queued before this has neither, and its
+        // copy is left in Drafts. Drafts waiting here count their edits
+        // (`version`) and say who is uploading them (`claim`).
+        add_columns(
+            &tx,
+            "outbox",
+            &[("saved_account", "INTEGER"), ("saved_validity", "INTEGER")],
+        )?;
+        add_columns(
+            &tx,
+            "draft_waiting",
+            &[
+                ("earlier_validity", "INTEGER"),
+                ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ("claim", "TEXT"),
+                ("claimed_at", "INTEGER"),
+            ],
+        )?;
+        tx.execute_batch(DRAFT_PLACES)?;
         // What the rule suggestions of older versions noted: who was moved
         // where by hand, and the suggestions turned down.
         tx.execute_batch("DELETE FROM move_log; DELETE FROM setting WHERE key = 'rules.not_now';")?;

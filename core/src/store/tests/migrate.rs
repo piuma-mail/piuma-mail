@@ -565,3 +565,50 @@ fn an_update_cut_short_keeps_the_copy_from_before_it() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Drafts and mail that waited in a database from before copies named
+/// their account: kept, numbered on from where they were, and their copies
+/// on the server left alone.
+#[test]
+fn drafts_waiting_before_copies_named_their_account_still_wait() {
+    let dir = std::env::temp_dir().join(format!("piuma-old-drafts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("piuma.db");
+    let (store, _) = Store::open_file(&path).unwrap();
+    let a = store
+        .add_account(&imap_account("Work", "a@example.org", "#2F8F83"))
+        .unwrap();
+    let id = queued(&store, a, None);
+    store
+        .execute_for_tests(&format!(
+            "DROP TRIGGER draft_copy_account_gone;
+             DROP TABLE draft_place;
+             DROP TABLE outbox_number;
+             ALTER TABLE outbox DROP COLUMN saved_account;
+             ALTER TABLE outbox DROP COLUMN saved_validity;
+             ALTER TABLE draft_waiting DROP COLUMN earlier_validity;
+             ALTER TABLE draft_waiting DROP COLUMN version;
+             ALTER TABLE draft_waiting DROP COLUMN claim;
+             ALTER TABLE draft_waiting DROP COLUMN claimed_at;
+             UPDATE outbox SET saved_mailbox = 'Drafts', saved_uid = 7;
+             INSERT INTO draft_waiting (id, account, raw, message_id, earlier_account,
+                                        earlier_mailbox, earlier_uid, saved_at)
+             VALUES (41, {0}, x'41', '<old@example.org>', {0}, 'Drafts', 8, 100);",
+            a.0
+        ))
+        .unwrap();
+    drop(store);
+    let (store, _) = Store::open_file(&path).unwrap();
+    assert_eq!(store.outgoing(id).unwrap().unwrap().saved, None);
+    let old = store.waiting_draft(41).unwrap().unwrap();
+    assert_eq!((old.account, old.version), (a, 1));
+    let earlier = old.earlier.clone().unwrap();
+    assert_eq!(earlier.uid, 8);
+    assert!(!store.draft_copy_holds(&earlier).unwrap());
+    let next = store.keep_waiting_draft(&old, None, 200).unwrap();
+    assert!(next > 41);
+    store.take_outgoing(id).unwrap().unwrap();
+    assert!(queued(&store, a, None) > id);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

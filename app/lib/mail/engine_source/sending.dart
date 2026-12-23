@@ -142,22 +142,14 @@ mixin _EngineSending on _EngineState {
     }
   }
 
-  /// Tries the outbox every minute while something waits, for when no
-  /// new mail wakes the account's watcher.
-  void _retryOutbox() {
-    _outboxTimer ??= Timer.periodic(const Duration(minutes: 1), (_) async {
-      if ((await engine.outbox()).every(
-        (o) => o.state != engine.OutboxState.waiting,
-      )) {
-        _outboxTimer?.cancel();
-        _outboxTimer = null;
-        return;
-      }
-      engine.sendOutboxNow();
-    });
-  }
+  void _retryOutbox() => _outboxRetry.start();
 
-  Timer? _outboxTimer;
+  final _outboxRetry = OutboxRetry(
+    waiting: () async => (await engine.outbox()).any(
+      (o) => o.state == engine.OutboxState.waiting,
+    ),
+    send: engine.sendOutboxNow,
+  );
 
   @override
   Future<List<OutboxItem>> outbox(int? accountId) async => [

@@ -1176,6 +1176,31 @@ pub(super) const SEARCH_TABLES: &str = "
     END;
 ";
 
+/// What keeps a draft's copies apart: `draft_place` hands out the numbers
+/// of drafts waiting on this device (never the same twice, so a compose
+/// pane left open can't name another draft's row) and says where each one
+/// went once it was saved on its server. `outbox_number` does the first for
+/// the outbox: what is still said about a message that went (its outcome,
+/// an Undo left on screen) never lands on a newer one. An account's number can be given
+/// out again once it is removed: the copies kept in it are forgotten with
+/// it, never looked for in another account.
+pub(super) const DRAFT_PLACES: &str = "
+    CREATE TABLE IF NOT EXISTS draft_place (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        account    INTEGER REFERENCES account(id) ON DELETE CASCADE,
+        mailbox    TEXT,
+        message_id TEXT
+    );
+    INSERT OR IGNORE INTO draft_place (id) SELECT id FROM draft_waiting;
+    CREATE TABLE IF NOT EXISTS outbox_number (id INTEGER PRIMARY KEY AUTOINCREMENT);
+    INSERT OR IGNORE INTO outbox_number (id) SELECT id FROM outbox;
+    CREATE TRIGGER IF NOT EXISTS draft_copy_account_gone AFTER DELETE ON account
+    BEGIN
+        UPDATE draft_waiting SET earlier_account = NULL WHERE earlier_account = old.id;
+        UPDATE outbox SET saved_account = NULL WHERE saved_account = old.id;
+    END;
+";
+
 /// Number of the migration that made `written_to`, filled from the Sent
 /// mail already kept.
 pub(super) const WRITTEN_TO: usize = 54;

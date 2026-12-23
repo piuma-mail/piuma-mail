@@ -6,6 +6,8 @@ pub(crate) mod account_setup;
 pub(crate) mod briefs;
 pub(crate) mod composing;
 pub(crate) mod connections;
+#[cfg(test)]
+mod draft_copy_tests;
 pub(crate) mod drafting;
 pub(crate) mod errors;
 pub(crate) mod invitations;
@@ -14,6 +16,7 @@ pub(crate) mod message_actions;
 pub(crate) mod message_reading;
 pub(crate) mod newsletter_list;
 pub(crate) mod notices;
+pub(crate) mod one_at_a_time;
 pub(crate) mod preferences;
 pub(crate) mod search_results;
 pub(crate) mod sender_pictures;

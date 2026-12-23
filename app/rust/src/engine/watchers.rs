@@ -639,6 +639,7 @@ mod credential_recovery_tests {
                         message_id: "<plans@studio.it>".into(),
                         earlier: None,
                         signature: None,
+                        version: 0,
                     },
                     None,
                     100,

@@ -5,6 +5,7 @@ use rusqlite::{params, OptionalExtension};
 
 use super::folders::list;
 use super::{Result, Store};
+use crate::drafts::DraftCopy;
 use crate::model::AccountId;
 use crate::outbox::{Outgoing, Waiting};
 use crate::smtp::{Draft, OutgoingFile, Ready};
@@ -17,11 +18,21 @@ pub struct WaitingDraft {
     /// The message as built, ready to append.
     pub raw: Vec<u8>,
     pub message_id: String,
-    /// The copy on the server it replaces: (account, mailbox, uid).
-    pub earlier: Option<(AccountId, String, u32)>,
+    /// The copy on the server it replaces, not always in [Self::account]:
+    /// the sender may have changed since.
+    pub earlier: Option<DraftCopy>,
     /// The signature picked by hand, as the draft setting keeps it.
     pub signature: Option<String>,
+    /// Goes up with every edit; the store sets it.
+    pub version: i64,
 }
+
+/// How long an upload of a waiting draft may take before another one
+/// takes its place: whoever began it died.
+pub const STALE_UPLOAD: i64 = 10 * 60;
+
+/// Drafts whose place on the server is remembered after they went up.
+const PLACES_KEPT: i64 = 200;
 
 impl Store {
     /// Keeps a message to send once the server can be reached. Returns
@@ -31,6 +42,37 @@ impl Store {
         let id = insert_outgoing(&tx, out, queued_at)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Hands a message written in compose to the outbox, in one go: it is
+    /// in the outbox, the draft `waiting` on this device it was written in
+    /// is gone (its server copy is erased once the message is sent, as
+    /// [Outgoing::saved]), and the reminder for `remind_at` is set; or, on
+    /// any error, nothing changed and the draft is where it was. Returns
+    /// its id in the outbox.
+    pub fn queue_message(
+        &self,
+        out: &Outgoing,
+        waiting: Option<i64>,
+        remind_at: Option<i64>,
+        queued_at: i64,
+    ) -> Result<i64> {
+        self.all_or_nothing(|s| {
+            let id = match waiting {
+                Some(w) => {
+                    let out = Outgoing {
+                        saved: s.settle_waiting_draft(w)?,
+                        ..out.clone()
+                    };
+                    insert_outgoing(&s.conn, &out, queued_at)?
+                }
+                None => insert_outgoing(&s.conn, out, queued_at)?,
+            };
+            if remind_at.is_some() && !out.ready.message_id.is_empty() {
+                s.set_reply_reminder(out.account, &out.ready.message_id, remind_at)?;
+            }
+            Ok(id)
+        })
     }
 
     /// Puts the read receipt for a kept message in the outbox and answers
@@ -108,14 +150,14 @@ impl Store {
                 "SELECT account, from_name, from_email, to_list, cc_list, bcc_list, subject,
                         body, in_reply_to, refs, signature, message_id, mail_from,
                         recipients, raw, saved_mailbox, saved_uid, send_at, marks, undo,
-                        plain_text, read_receipt, high_priority, redirect
+                        plain_text, read_receipt, high_priority, redirect,
+                        saved_account, saved_validity
                    FROM outbox WHERE id = ?1",
                 params![id],
                 |r| {
-                    let saved = match (r.get::<_, Option<String>>(15)?, r.get(16)?) {
-                        (Some(mailbox), Some(uid)) => Some((mailbox, uid)),
-                        _ => None,
-                    };
+                    // Without its account (queued by an older version, or
+                    // the account is gone) the copy can't be told apart.
+                    let saved = copy_of(r.get(24)?, r.get(15)?, r.get(16)?, r.get(25)?);
                     Ok((
                         AccountId(r.get(0)?),
                         Draft {
@@ -193,46 +235,117 @@ impl Store {
         }))
     }
 
-    /// Takes a message out of the outbox: sent, or taken back to edit.
+    /// The copy of a draft at (`mailbox`, `uid`) of `account`, as this
+    /// device knows it now.
+    pub fn draft_copy(&self, account: AccountId, mailbox: &str, uid: u32) -> Result<DraftCopy> {
+        Ok(DraftCopy {
+            account,
+            mailbox: mailbox.to_owned(),
+            uid,
+            uid_validity: self
+                .mailbox_state(account, mailbox)?
+                .map(|s| s.uid_validity),
+        })
+    }
+
+    /// Whether `copy` still names the message it was noted for: its
+    /// account is here and its folder was not renumbered since. When that
+    /// can't be told, it does not.
+    pub fn draft_copy_holds(&self, copy: &DraftCopy) -> Result<bool> {
+        let now = self
+            .mailbox_state(copy.account, &copy.mailbox)?
+            .map(|s| s.uid_validity);
+        Ok(now.is_some() && now == copy.uid_validity)
+    }
+
     /// Keeps a draft on this device until its server can be reached, in
-    /// place of the waiting draft [replace] when given (whose server copy
-    /// it then keeps replacing). Returns its id.
+    /// place of the waiting draft `replace` when given (whose server copy
+    /// it then keeps replacing, whichever account it now goes from).
+    /// Returns its id. An upload of what was there before no longer
+    /// counts (see [Self::finish_waiting_draft]).
     pub fn keep_waiting_draft(
         &self,
         draft: &WaitingDraft,
         replace: Option<i64>,
         now: i64,
     ) -> Result<i64> {
-        let (ea, em, eu) = match &draft.earlier {
-            Some((a, m, u)) => (Some(a.0), Some(m.as_str()), Some(*u)),
-            None => (None, None, None),
-        };
         if let Some(id) = replace {
-            let changed = self.conn.execute(
-                "UPDATE draft_waiting SET raw = ?2, message_id = ?3, signature = ?4, saved_at = ?5
-                  WHERE id = ?1",
-                params![id, draft.raw, draft.message_id, draft.signature, now],
-            )?;
-            if changed > 0 {
+            if self.edit_waiting_draft(id, draft, None, now)?.is_some() {
                 return Ok(id);
             }
         }
-        self.conn.execute(
-            "INSERT INTO draft_waiting (account, raw, message_id, earlier_account, earlier_mailbox,
-                                        earlier_uid, signature, saved_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        let earlier = draft.earlier.as_ref();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("INSERT INTO draft_place DEFAULT VALUES", [])?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO draft_waiting (id, account, raw, message_id, earlier_account,
+                                        earlier_mailbox, earlier_uid, earlier_validity,
+                                        signature, saved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
+                id,
                 draft.account.0,
                 draft.raw,
                 draft.message_id,
-                ea,
-                em,
-                eu,
+                earlier.map(|c| c.account.0),
+                earlier.map(|c| c.mailbox.as_str()),
+                earlier.map(|c| c.uid),
+                earlier.and_then(|c| c.uid_validity),
                 draft.signature,
                 now
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        // Places of drafts long gone up; none still waiting.
+        tx.execute(
+            "DELETE FROM draft_place
+              WHERE id <= ?1 AND id NOT IN (SELECT id FROM draft_waiting)",
+            params![id - PLACES_KEPT],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Writes `draft` over the waiting draft `id` and claims it for the
+    /// upload `me` at once, so no other upload takes it in between.
+    /// Returns it as it is now, or None when it no longer waits.
+    pub fn take_waiting_draft(
+        &self,
+        id: i64,
+        draft: &WaitingDraft,
+        me: &str,
+        now: i64,
+    ) -> Result<Option<WaitingDraft>> {
+        self.edit_waiting_draft(id, draft, Some(me), now)
+    }
+
+    fn edit_waiting_draft(
+        &self,
+        id: i64,
+        draft: &WaitingDraft,
+        claim: Option<&str>,
+        now: i64,
+    ) -> Result<Option<WaitingDraft>> {
+        let changed = self.conn.execute(
+            "UPDATE draft_waiting
+                SET account = ?2, raw = ?3, message_id = ?4, signature = ?5, saved_at = ?6,
+                    version = version + 1, claim = ?7,
+                    claimed_at = CASE WHEN ?7 IS NULL THEN NULL ELSE ?6 END
+              WHERE id = ?1",
+            params![
+                id,
+                draft.account.0,
+                draft.raw,
+                draft.message_id,
+                draft.signature,
+                now,
+                claim
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.waiting_draft(id)
     }
 
     /// One draft waiting on this device.
@@ -248,28 +361,123 @@ impl Store {
     fn waiting_drafts_where(&self, filter: &str, value: i64) -> Result<Vec<WaitingDraft>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, account, raw, message_id, earlier_account, earlier_mailbox, earlier_uid,
-                    signature
+                    signature, earlier_validity, version
                FROM draft_waiting WHERE {filter} ORDER BY id"
         ))?;
         let rows = stmt.query_map(params![value], |r| {
-            let earlier = match (
-                r.get::<_, Option<i64>>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<u32>>(6)?,
-            ) {
-                (Some(a), Some(m), Some(u)) => Some((AccountId(a), m, u)),
-                _ => None,
-            };
             Ok(WaitingDraft {
                 id: r.get(0)?,
                 account: AccountId(r.get(1)?),
                 raw: r.get(2)?,
                 message_id: r.get(3)?,
-                earlier,
+                earlier: copy_of(r.get(4)?, r.get(5)?, r.get(6)?, r.get(8)?),
                 signature: r.get(7)?,
+                version: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Claims a waiting draft for the upload `me`, as it was read: false
+    /// when it was edited, deleted or moved to another account since, or
+    /// another upload has it.
+    pub fn claim_waiting_draft(&self, draft: &WaitingDraft, me: &str, now: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE draft_waiting SET claim = ?4, claimed_at = ?5
+              WHERE id = ?1 AND version = ?2 AND account = ?3
+                AND (claim IS NULL OR claimed_at < ?6)",
+            params![
+                draft.id,
+                draft.version,
+                draft.account.0,
+                me,
+                now,
+                now - STALE_UPLOAD
+            ],
+        )? == 1)
+    }
+
+    /// Lets go of the claim `me` holds on a waiting draft, if any.
+    pub fn release_waiting_draft(&self, id: i64, me: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE draft_waiting SET claim = NULL, claimed_at = NULL
+              WHERE id = ?1 AND claim = ?2",
+            params![id, me],
+        )?;
+        Ok(())
+    }
+
+    /// The upload `me` put `draft` in `mailbox` on the server: it no
+    /// longer waits here, and where it went is remembered. False, with
+    /// nothing changed, when it was edited, deleted or sent meanwhile: what
+    /// was uploaded is not what it is now.
+    pub fn finish_waiting_draft(
+        &self,
+        draft: &WaitingDraft,
+        me: &str,
+        mailbox: &str,
+    ) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let gone = tx.execute(
+            "DELETE FROM draft_waiting WHERE id = ?1 AND version = ?2 AND claim = ?3",
+            params![draft.id, draft.version, me],
+        )?;
+        if gone == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO draft_place (id, account, mailbox, message_id)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![draft.id, draft.account.0, mailbox, draft.message_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Whether the draft that waited here as `id` was saved on its server.
+    pub fn waiting_draft_went_up(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM draft_place WHERE id = ?1 AND mailbox IS NOT NULL)",
+            params![id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The server copy of the draft that waited here as `id`, once it went
+    /// up and its folder was looked at; None before.
+    pub fn uploaded_draft(&self, id: i64) -> Result<Option<DraftCopy>> {
+        let place: Option<(i64, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT account, mailbox, message_id FROM draft_place
+                  WHERE id = ?1 AND account IS NOT NULL AND mailbox IS NOT NULL
+                    AND message_id <> ''",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((account, mailbox, message_id)) = place else {
+            return Ok(None);
+        };
+        let account = AccountId(account);
+        match self.uid_of(account, &mailbox, &message_id)? {
+            Some(uid) => Ok(Some(self.draft_copy(account, &mailbox, uid)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Forgets the draft waiting on this device as `id` and gives the
+    /// server copy it leaves behind: the one it was to replace, or, when
+    /// it went up meanwhile, itself. Several writes: call it within
+    /// [Self::all_or_nothing].
+    pub fn settle_waiting_draft(&self, id: i64) -> Result<Option<DraftCopy>> {
+        match self.waiting_draft(id)? {
+            Some(d) => {
+                self.drop_waiting_draft(id)?;
+                Ok(d.earlier)
+            }
+            None => self.uploaded_draft(id),
+        }
     }
 
     /// Forgets a draft that waited on this device.
@@ -543,17 +751,37 @@ impl Store {
     }
 }
 
+/// A draft's copy from its columns; None unless its account is known.
+fn copy_of(
+    account: Option<i64>,
+    mailbox: Option<String>,
+    uid: Option<u32>,
+    uid_validity: Option<u32>,
+) -> Option<DraftCopy> {
+    Some(DraftCopy {
+        account: AccountId(account?),
+        mailbox: mailbox?,
+        uid: uid?,
+        uid_validity,
+    })
+}
+
 /// Writes a message into the outbox, within the caller's transaction.
-fn insert_outgoing(tx: &rusqlite::Transaction, out: &Outgoing, queued_at: i64) -> Result<i64> {
+fn insert_outgoing(tx: &rusqlite::Connection, out: &Outgoing, queued_at: i64) -> Result<i64> {
     let json = |v: &Vec<String>| serde_json::to_string(v).unwrap_or_default();
     let d = &out.draft;
+    // A number of its own, never one a message before it had.
+    tx.execute("INSERT INTO outbox_number DEFAULT VALUES", [])?;
+    let id = tx.last_insert_rowid();
+    tx.execute("DELETE FROM outbox_number WHERE id < ?1", params![id])?;
     tx.execute(
         "INSERT INTO outbox (account, from_name, from_email, to_list, cc_list, bcc_list,
              subject, body, in_reply_to, refs, signature, message_id, mail_from,
              recipients, raw, saved_mailbox, saved_uid, queued_at, send_at, marks, undo,
-             plain_text, read_receipt, high_priority, redirect)
+             plain_text, read_receipt, high_priority, redirect, saved_account,
+             saved_validity, id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
         params![
             out.account.0,
             d.from_name,
@@ -570,8 +798,8 @@ fn insert_outgoing(tx: &rusqlite::Transaction, out: &Outgoing, queued_at: i64) -
             out.ready.from,
             json(&out.ready.recipients),
             out.ready.raw,
-            out.saved.as_ref().map(|s| s.0.as_str()),
-            out.saved.as_ref().map(|s| s.1),
+            out.saved.as_ref().map(|s| s.mailbox.as_str()),
+            out.saved.as_ref().map(|s| s.uid),
             queued_at,
             out.send_at,
             crate::rich::encode(&d.marks).unwrap_or_default(),
@@ -580,9 +808,11 @@ fn insert_outgoing(tx: &rusqlite::Transaction, out: &Outgoing, queued_at: i64) -
             d.read_receipt,
             d.high_priority,
             out.redirect,
+            out.saved.as_ref().map(|s| s.account.0),
+            out.saved.as_ref().and_then(|s| s.uid_validity),
+            id,
         ],
     )?;
-    let id = tx.last_insert_rowid();
     for (i, f) in d.files.iter().enumerate() {
         tx.execute(
             "INSERT INTO outbox_file (outbox, position, name, mime, data)

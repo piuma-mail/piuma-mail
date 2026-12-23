@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use futures::TryStreamExt;
+use piuma_core::drafts::DraftCopy;
 use piuma_core::imap::ImapConfig;
 use piuma_core::outbox::{self, Outgoing};
 use piuma_core::remote;
@@ -312,6 +313,16 @@ fn account(id: AccountId, smtp_port: u16, imap_port: u16) -> Account {
     }
 }
 
+/// The copy in Drafts of a message on its way.
+fn saved_copy(account: AccountId) -> DraftCopy {
+    DraftCopy {
+        account,
+        mailbox: "Drafts".into(),
+        uid: 7,
+        uid_validity: Some(1),
+    }
+}
+
 fn closed_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
@@ -334,7 +345,7 @@ async fn mail_sent_offline_waits_in_the_outbox_and_goes_later() {
         account: id,
         draft: draft(),
         ready: ready(&draft()).unwrap(),
-        saved: Some(("Drafts".into(), 7)),
+        saved: Some(saved_copy(id)),
         send_at: None,
         undo: false,
         redirect: false,
@@ -379,7 +390,7 @@ async fn mail_sent_offline_waits_in_the_outbox_and_goes_later() {
     .unwrap();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].id, queued);
-    assert_eq!(sent[0].saved, Some(("Drafts".into(), 7)));
+    assert_eq!(sent[0].saved, Some(saved_copy(id)));
     assert!(!sent[0].filed.done());
     assert!(store.lock().unwrap().outbox(None).unwrap().is_empty());
     let got = inbox.lock().unwrap();
@@ -399,7 +410,7 @@ async fn mail_deferred_by_the_server_keeps_waiting_and_goes_later() {
         account: id,
         draft: draft(),
         ready: ready(&draft()).unwrap(),
-        saved: Some(("Drafts".into(), 7)),
+        saved: Some(saved_copy(id)),
         send_at: None,
         undo: false,
         redirect: false,
@@ -437,7 +448,7 @@ async fn mail_deferred_by_the_server_keeps_waiting_and_goes_later() {
     .unwrap();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].id, queued);
-    assert_eq!(sent[0].saved, Some(("Drafts".into(), 7)));
+    assert_eq!(sent[0].saved, Some(saved_copy(id)));
     assert!(!sent[0].filed.done());
     assert!(store.lock().unwrap().outbox(None).unwrap().is_empty());
     let got = inbox.lock().unwrap();
