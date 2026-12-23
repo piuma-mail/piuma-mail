@@ -33,9 +33,11 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 keyring = { version = "3", features = ["apple-native"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
-# libc 0.2.190 limits the dyld functions to macOS, but backtrace 0.3.76 (through
-# flutter_rust_bridge) still calls them on iOS. Lift this once backtrace is fixed.
-libc = "<0.2.190"
+# libc 0.2.190 and 0.2.191 limit the dyld functions to macOS, but backtrace 0.3.76
+# (through flutter_rust_bridge) still calls them on iOS. libc 0.2.192 has them
+# again: move to it once it is two weeks old (2027-01-03), with getrandom 0.4.4.
+# The lower bound matters: without it Cargo adds libc 0.1 next to a newer one.
+libc = ">=0.2.189, <0.2.190"
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 velopack = "=1.2.161"

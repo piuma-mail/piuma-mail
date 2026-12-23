@@ -8304,7 +8304,7 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get contactsGoogleAppPasswordPhone =>
-      'Du kannst die Kontakte deines Telefons unter Einstellungen › Datenschutz & Sicherheit nutzen. Deine E-Mails funktionieren so oder so.';
+      'Du kannst die Kontakte deines Telefons unter Einstellungen › Datenschutz und Sicherheit nutzen. Deine E-Mails funktionieren so oder so.';
 
   @override
   String get contactsGoogleAppPasswordDesktop =>
