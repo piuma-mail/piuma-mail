@@ -3682,6 +3682,10 @@ class DemoMailSource extends MailSource {
       ],
     ),
   ];
+
+  /// Another set of sources, for tests (one that can't be read).
+  set connectedCalendars(List<CalendarSource> sources) =>
+      _calendarSources = sources;
   int? _defaultCalendar = 11;
   bool _checkConflicts = true;
   bool _findDates = true;

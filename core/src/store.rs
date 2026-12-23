@@ -7282,6 +7282,22 @@ impl Store {
             .optional()?)
     }
 
+    /// Runs `f`'s writes in one transaction: all of them are kept, or,
+    /// when it fails, none. `f` must not call what opens a transaction of
+    /// its own (SQLite refuses one inside another).
+    pub fn all_or_nothing<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce(&Self) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(StoreError::from)?;
+        let done = f(self)?;
+        tx.commit().map_err(StoreError::from)?;
+        Ok(done)
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO setting (key, value) VALUES (?1, ?2)",
@@ -17330,6 +17346,24 @@ From: <help@bank.example>\r\n\r\nHi";
             (r.value.as_str(), r.matched, r.last_run),
             ("@acme.com", 2, Some(1000))
         );
+    }
+
+    #[test]
+    fn all_or_nothing_keeps_every_write_or_none() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_setting("a", "before").unwrap();
+        let failed: Result<()> = store.all_or_nothing(|s| {
+            s.set_setting("a", "after")?;
+            s.set_setting("b", "new")?;
+            Err(StoreError::HeldHere)
+        });
+        assert!(failed.is_err());
+        assert_eq!(store.setting("a").unwrap().as_deref(), Some("before"));
+        assert_eq!(store.setting("b").unwrap(), None);
+        store
+            .all_or_nothing(|s| s.set_setting("a", "after"))
+            .unwrap();
+        assert_eq!(store.setting("a").unwrap().as_deref(), Some("after"));
     }
 
     #[test]

@@ -2680,6 +2680,10 @@ class AppLocalizationsFr extends AppLocalizations {
   String get calFailed => 'Connexion impossible. Réessayez.';
 
   @override
+  String get calUntrusted =>
+      'Un agenda sur un autre serveur n’a pas été lu, pour protéger votre mot de passe';
+
+  @override
   String get calTypeCalDav => 'CalDAV';
 
   @override

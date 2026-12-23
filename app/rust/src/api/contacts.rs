@@ -46,8 +46,8 @@ fn choice_key(account: i64) -> String {
 }
 
 /// The keychain entry of an address book's own sign-in ("Use another
-/// sign-in"); the account's own is used otherwise. Only touched with the
-/// store held, so it always goes with the address books kept.
+/// sign-in"); the account's own is used otherwise. Only touched inside
+/// [`with_keychain`], so it always goes with the address books kept.
 pub(crate) fn contacts_key(account: i64) -> String {
     format!("contacts-{account}")
 }
@@ -738,7 +738,7 @@ pub(crate) fn after_consent(account_id: i64, provider: &str, granted: Option<boo
     // A look or sync on its way with the old sign-in stops counting: it
     // would hold the account busy, and could write "consent" over what
     // the person just granted. Under the store's lock, as
-    // [forget_held] does.
+    // [forget_contacts] does.
     move_on(account_id);
     if db.account(AccountId(account_id)).ok().flatten().is_none() {
         return;
@@ -929,54 +929,75 @@ pub async fn connect_contacts(
     status_now(account_id)
 }
 
+/// Held by whatever changes an account's address books and their password
+/// together (or reads both), so they always go together while the store
+/// is only held for the database: the system keychain can take long to
+/// answer (locked, a slow Secret Service), and mail must not wait for it.
+/// Always taken before the store, never while holding it.
+fn with_keychain() -> std::sync::MutexGuard<'static, ()> {
+    static KEYCHAIN: Mutex<()> = Mutex::new(());
+    KEYCHAIN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Keeps the address books found at an address typed by the person, and
-/// the sign-in of their own, while `ticket` still counts. The keychain
-/// changes with the store held, as everything else that touches the
-/// address book's password does: the new password before the books that
-/// need it, the old one forgotten only once the books no longer do, and
-/// what was there before put back when keeping them fails.
+/// the sign-in of their own, while `ticket` still counts: the new
+/// password before the books that need it, the old one forgotten only
+/// once the books no longer do, and what was there before put back when
+/// keeping them fails.
 fn keep_connected(
     ticket: Ticket,
     found: &Found,
     other: Option<&ContactsSignIn>,
 ) -> Result<(), EngineError> {
     let account = AccountId(ticket.account);
-    let db = ticket
-        .store()
-        .ok_or_else(|| EngineError::new(ErrorKind::Other, "contacts changed meanwhile"))?;
+    let changed = || EngineError::new(ErrorKind::Other, "contacts changed meanwhile");
     let key = contacts_key(account.0);
-    let username = match other {
-        Some(s) => s.username.trim(),
-        None => "",
+    let username = other.map_or("", |s| s.username.trim());
+    let _keychain = with_keychain();
+    // Overtaken already: the keychain isn't touched.
+    drop(ticket.store().ok_or_else(changed)?);
+    let keep = || {
+        // Checked again: the store wasn't held meanwhile.
+        let db = ticket.store().ok_or_else(changed)?;
+        db.all_or_nothing(|db| {
+            keep_found(db, account, found, username)?;
+            db.set_setting(&choice_key(account.0), "manual")?;
+            Ok::<_, EngineError>(())
+        })?;
+        // A look or a sync started while this one connected (of what the
+        // account had before) writes nothing either.
+        move_on(account.0);
+        Ok(())
     };
-    let before = match other {
-        Some(s) => {
-            let before = credentials::load_key(&key).ok();
-            credentials::save_key(&key, &s.password)?;
-            before
+    match other {
+        Some(s) => with_password(&key, &s.password, keep),
+        None => {
+            keep()?;
+            credentials::forget_key(&key);
+            Ok(())
         }
-        None => None,
-    };
-    let kept = keep_found(&db, account, found, username)
-        .and_then(|()| Ok(db.set_setting(&choice_key(account.0), "manual")?));
-    if let Err(e) = kept {
-        if other.is_some() {
-            match before {
-                Some(p) => {
-                    let _ = credentials::save_key(&key, &p);
-                }
-                None => credentials::forget_key(&key),
+    }
+}
+
+/// Keeps `password` under `key` for what `keep` keeps; when that fails,
+/// what was there before is put back.
+fn with_password<T>(
+    key: &str,
+    password: &str,
+    keep: impl FnOnce() -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let before = credentials::load_key(key).ok();
+    credentials::save_key(key, password)?;
+    let kept = keep();
+    if kept.is_err() {
+        match before {
+            Some(p) => {
+                let _ = credentials::save_key(key, &p);
             }
+            None => credentials::forget_key(key),
         }
-        return Err(e);
     }
-    // A look or a sync started while this one connected (of what the
-    // account had before) writes nothing either.
-    move_on(account.0);
-    if other.is_none() {
-        credentials::forget_key(&key);
-    }
-    Ok(())
+    kept
 }
 
 /// Turns an account's contacts on (looking for its address book again)
@@ -994,37 +1015,32 @@ pub async fn set_contacts_on(
         look(account, login).await;
         return status_now(account_id);
     }
-    {
-        // Off first, then everything else with the store still held: a
-        // look, a sync or turning them on again can't keep anything in
-        // between.
-        let db = store()?;
-        db.set_setting(&choice_key(account_id), "off")?;
-        forget_held(&db, account_id)?;
-    }
+    forget_contacts(account_id, "off")?;
     status_now(account_id)
 }
 
-/// Deletes an account's contacts and their sign-in from this device. A
-/// look or a sync on its way writes nothing after.
-pub(crate) fn forget_contacts(account_id: i64) -> Result<(), EngineError> {
-    forget_held(&*store()?, account_id)
-}
-
-/// As [forget_contacts], with the store held.
-fn forget_held(db: &Store, account_id: i64) -> Result<(), EngineError> {
-    move_on(account_id);
-    db.delete_address_books(AccountId(account_id))?;
+/// Deletes an account's contacts and their sign-in from this device, and
+/// keeps `choice` as what the person chose. A look or a sync on its way
+/// writes nothing after.
+fn forget_contacts(account_id: i64, choice: &str) -> Result<(), EngineError> {
+    let _keychain = with_keychain();
+    {
+        // All with the store held: a look, a sync or turning them on
+        // again can't keep anything in between.
+        let db = store()?;
+        move_on(account_id);
+        db.all_or_nothing(|db| {
+            db.set_setting(&choice_key(account_id), choice)?;
+            db.delete_address_books(AccountId(account_id))
+        })?;
+    }
     credentials::forget_key(&contacts_key(account_id));
     Ok(())
 }
 
 /// With the account's removal: what it chose goes too.
 pub(crate) fn forget_account(account_id: i64) {
-    let _ = forget_contacts(account_id);
-    if let Ok(db) = store() {
-        let _ = db.set_setting(&choice_key(account_id), "");
-    }
+    let _ = forget_contacts(account_id, "");
 }
 
 /// "Sync now", "Try again": reads the account's address books now, and
@@ -1147,21 +1163,48 @@ fn same_collection(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
+/// What a sync starts from, while `ticket` counts: the account's address
+/// books, its choice and, for books with a sign-in of their own, that
+/// sign-in (None when its password can't be read). Books and password are
+/// read together, so a password typed for another server never goes to
+/// the one before.
+fn books_to_read(
+    ticket: Ticket,
+    account: &Account,
+    login: &Login,
+) -> Option<(Vec<AddressBook>, String, Option<Auth>)> {
+    let read = || {
+        let db = ticket.store()?;
+        let books = db.address_books(Some(account.id)).ok()?;
+        let choice = db
+            .setting(&choice_key(account.id.0))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Some((books, choice))
+    };
+    let own = |books: &[AddressBook]| {
+        let username = &books.first()?.username;
+        (!username.is_empty()).then(|| username.clone())
+    };
+    let (books, choice) = read()?;
+    // The account's own sign-in: nothing in the keychain to wait for.
+    if own(&books).is_none() {
+        return Some((books, choice, None));
+    }
+    let _keychain = with_keychain();
+    let (books, choice) = read()?;
+    let sign_in = own(&books).and_then(|username| auth(account, login, Some(&username)));
+    Some((books, choice, sign_in))
+}
+
 /// Reads every address book of the account; a failure is kept on the
 /// book, whose cards stay. Writes nothing once `busy` no longer counts
 /// (contacts turned off, the account removed, another address typed).
 async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
     let id = account.id.0;
     let ticket = busy.ticket;
-    let Some((books, choice)) = ticket.store().and_then(|db| {
-        let books = db.address_books(Some(account.id)).ok()?;
-        let choice = db
-            .setting(&choice_key(id))
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        Some((books, choice))
-    }) else {
+    let Some((books, choice, own)) = books_to_read(ticket, account, login) else {
         return;
     };
     let Some(first) = books.first().cloned() else {
@@ -1200,7 +1243,11 @@ async fn sync_account(account: &Account, login: &Login, busy: &Busy) {
                 return;
             }
         },
-        None => match auth(account, login, other.as_deref()) {
+        None => match if other.is_some() {
+            own
+        } else {
+            auth(account, login, None)
+        } {
             Some(auth) => auth,
             None => {
                 fail(&books, "sign-in");
@@ -1741,6 +1788,59 @@ mod tests {
         keep_connected(move_on(id), &typed, None).unwrap();
         assert_eq!(key_of(&a), None);
         assert_eq!(books_of(&a)[0].username, "");
+    }
+
+    #[test]
+    fn a_password_goes_back_when_its_books_are_not_kept() {
+        open();
+        let key = contacts_key(9_002);
+        let fail = || Err::<(), _>(EngineError::new(ErrorKind::Other, "disk full"));
+        // None before: none left behind.
+        assert!(with_password(&key, "one", fail).is_err());
+        assert!(credentials::load_key(&key).is_err());
+        with_password(&key, "one", || Ok(())).unwrap();
+        // One before: it is the one kept.
+        assert!(with_password(&key, "two", fail).is_err());
+        assert_eq!(credentials::load_key(&key).unwrap(), "one");
+    }
+
+    #[test]
+    fn the_store_is_free_while_the_keychain_is_waited_for() {
+        open();
+        let a = added("slow.keychain@example.com");
+        let id = a.id.0;
+        let typed = found(&["https://contacts.example.org/alex/"], "");
+        keep_connected(move_on(id), &typed, Some(&other("alex2", "one"))).unwrap();
+        // As while another change waits for a locked keychain.
+        let slow = with_keychain();
+        let ticket = move_on(id);
+        let (done, ended) = std::sync::mpsc::channel();
+        let waiting = [
+            std::thread::spawn({
+                let done = done.clone();
+                move || {
+                    let _ = keep_connected(ticket, &typed, Some(&other("alex3", "two")));
+                    done.send(()).unwrap();
+                }
+            }),
+            std::thread::spawn(move || {
+                forget_contacts(id, "off").unwrap();
+                done.send(()).unwrap();
+            }),
+        ];
+        assert!(ended
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err());
+        // Neither holds the store, nor changed anything.
+        assert_eq!(books_of(&a)[0].username, "alex2");
+        assert_eq!(key_of(&a).as_deref(), Some("one"));
+        drop(slow);
+        for w in waiting {
+            w.join().unwrap();
+        }
+        // Whichever came first, off stays off with nothing left.
+        assert!(books_of(&a).is_empty());
+        assert_eq!(key_of(&a), None);
     }
 
     #[test]

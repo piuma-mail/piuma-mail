@@ -143,6 +143,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
+  CalendarProblem dco_decode_box_autoadd_calendar_problem(dynamic raw);
+
+  @protected
   ComposeSettings dco_decode_box_autoadd_compose_settings(dynamic raw);
 
   @protected
@@ -288,6 +291,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CalendarPrefs dco_decode_calendar_prefs(dynamic raw);
+
+  @protected
+  CalendarProblem dco_decode_calendar_problem(dynamic raw);
 
   @protected
   CalendarSourceInfo dco_decode_calendar_source_info(dynamic raw);
@@ -726,6 +732,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
+  CalendarProblem? dco_decode_opt_box_autoadd_calendar_problem(dynamic raw);
 
   @protected
   ContactsProblem? dco_decode_opt_box_autoadd_contacts_problem(dynamic raw);
@@ -1180,6 +1189,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
+  CalendarProblem sse_decode_box_autoadd_calendar_problem(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ComposeSettings sse_decode_box_autoadd_compose_settings(
     SseDeserializer deserializer,
   );
@@ -1383,6 +1397,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CalendarPrefs sse_decode_calendar_prefs(SseDeserializer deserializer);
+
+  @protected
+  CalendarProblem sse_decode_calendar_problem(SseDeserializer deserializer);
 
   @protected
   CalendarSourceInfo sse_decode_calendar_source_info(
@@ -1901,6 +1918,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  CalendarProblem? sse_decode_opt_box_autoadd_calendar_problem(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ContactsProblem? sse_decode_opt_box_autoadd_contacts_problem(
@@ -2450,6 +2472,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_calendar_problem(
+    CalendarProblem self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_compose_settings(
     ComposeSettings self,
     SseSerializer serializer,
@@ -2724,6 +2752,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_calendar_prefs(CalendarPrefs self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_calendar_problem(
+    CalendarProblem self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_calendar_source_info(
@@ -3408,6 +3442,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_calendar_problem(
+    CalendarProblem? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_contacts_problem(

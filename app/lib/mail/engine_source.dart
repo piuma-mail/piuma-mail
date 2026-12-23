@@ -2061,6 +2061,14 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
     updatesEvery: s.updatesEvery == null
         ? null
         : Duration(seconds: s.updatesEvery!),
+    server: s.server,
+    problem: switch (s.problem) {
+      null => null,
+      cal.CalendarProblem.signIn => CalendarProblem.signIn,
+      cal.CalendarProblem.untrusted => CalendarProblem.untrusted,
+      cal.CalendarProblem.unreachable => CalendarProblem.unreachable,
+      cal.CalendarProblem.other => CalendarProblem.other,
+    },
     calendars: [
       for (final c in s.calendars)
         MailCalendar(

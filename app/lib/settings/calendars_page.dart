@@ -1021,6 +1021,13 @@ class _SourceRow extends StatelessWidget {
         : every != null
         ? updatesEvery(l, every)
         : source.detail;
+    final server = safeBidi(source.server);
+    final problem = switch (source.problem) {
+      null => null,
+      CalendarProblem.signIn => l.contactsCantSignIn(server),
+      CalendarProblem.untrusted => l.calUntrusted,
+      _ => l.contactsCantReach(server),
+    };
     final side = phone ? 14.0 : 18.0;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1104,6 +1111,16 @@ class _SourceRow extends StatelessWidget {
               ],
             ),
           ),
+          if (problem != null)
+            Padding(
+              padding: EdgeInsetsDirectional.fromSTEB(
+                phone ? 60 : 64,
+                0,
+                side,
+                PiumaSpace.s8,
+              ),
+              child: _Problem(problem),
+            ),
           for (final cal in source.calendars)
             Padding(
               padding: EdgeInsetsDirectional.fromSTEB(
@@ -1173,6 +1190,33 @@ class _SourceRow extends StatelessWidget {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Why a source wasn't read last time, as the Contacts card says it.
+class _Problem extends StatelessWidget {
+  const _Problem(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PiumaTheme.of(context);
+    return Semantics(
+      liveRegion: true,
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: c.warn, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: PiumaSpace.s8),
+          Expanded(
+            child: Text(text, style: PiumaType.small.copyWith(color: c.warn)),
+          ),
         ],
       ),
     );

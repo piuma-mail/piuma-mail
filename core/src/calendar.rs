@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::dav::{
     child, children, ensure_slash, href_in, join, last_segment, ok_prop, parse, Auth, Dav,
-    DavError, Service, Start, Trusted, DAV,
+    DavError, Service, Start, DAV,
 };
 use crate::invite::{self, Invite};
 
@@ -172,7 +172,8 @@ impl CalDav {
     /// it (connected before it was kept, or on another device), what
     /// discovery trusts for its `home` typed as an address and for the
     /// account's `email` and `mail_host` (its IMAP or JMAP server, as
-    /// [`Self::discover`] took it). Call [`Self::trust_kept`] for each
+    /// [`Self::discover`] took it). Never an origin that isn't https
+    /// (`dav::saved_trust`). Call [`Self::trust_kept`] for each
     /// calendar kept too, before [`Self::calendars`].
     pub fn trust_saved(
         &self,
@@ -181,18 +182,9 @@ impl CalDav {
         email: Option<&str>,
         mail_host: Option<&str>,
     ) {
-        let kept = Trusted::from_text(trust);
-        if kept.is_empty() {
-            let none = Default::default();
-            self.dav
-                .trust(&crate::dav::plan(&SERVICE, home, None, &none).trusted);
-            if let Some(email) = email {
-                self.dav
-                    .trust(&crate::dav::plan(&SERVICE, email, mail_host, &none).trusted);
-            }
-        } else {
-            self.dav.trust(&kept);
-        }
+        self.dav.trust(&crate::dav::saved_trust(
+            &SERVICE, home, trust, email, mail_host,
+        ));
     }
 
     /// Trusts the server of a calendar kept on this device: one listed
@@ -526,6 +518,38 @@ mod tests {
                 .collect(),
         )
         .await
+    }
+
+    #[test]
+    fn a_plain_http_origin_kept_is_never_trusted_again() {
+        let new = || CalDav::new("user", "password").unwrap();
+        let home = "https://dav.example.com/alex/";
+        let plain = "http://dav.example.com/alex/";
+        // A corrupted row: its http origin is left out, the rest counts.
+        let dav = new();
+        dav.trust_saved(
+            home,
+            "http://dav.example.com\nhttps://dav.example.com\nexample.org",
+            None,
+            None,
+        );
+        assert!(dav.dav.allows(home));
+        assert!(dav.dav.allows("https://p1.example.org/"));
+        assert!(!dav.dav.allows(plain));
+        // Nothing but http kept: nothing trusted, and never wider.
+        let dav = new();
+        dav.trust_saved(
+            home,
+            "http://dav.example.com",
+            Some("alex@example.com"),
+            None,
+        );
+        assert!(dav.dav.trusted().is_empty());
+        // Kept without its trust, an http home is not trusted either.
+        let dav = new();
+        dav.trust_saved(plain, "", None, None);
+        assert!(!dav.dav.allows(plain));
+        assert!(dav.dav.allows(home));
     }
 
     #[tokio::test]

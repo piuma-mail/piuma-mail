@@ -204,6 +204,14 @@ impl Trusted {
         self.origins.is_empty() && self.domains.is_empty()
     }
 
+    /// The set without its origins that aren't https (domains only ever
+    /// count over https).
+    fn https_only(mut self) -> Self {
+        self.origins
+            .retain(|o| matches!(o, url::Origin::Tuple(scheme, ..) if scheme == "https"));
+        self
+    }
+
     pub fn allows(&self, url: &Url) -> bool {
         if self.origins.contains(&url.origin()) {
             return true;
@@ -410,14 +418,42 @@ pub fn plan(
     plan
 }
 
+/// What to trust again for something discovery found before, kept on this
+/// device: `trust` as [`Trusted::to_text`] gave it; for one kept without
+/// it, what [`plan`] trusts for its `home` typed as an address, and for
+/// the account's `email` and `mail_host`. Never an origin that isn't
+/// https, whatever was kept: a redirect could then take the sign-in from
+/// https to plain http.
+pub fn saved_trust(
+    service: &Service,
+    home: &str,
+    trust: &str,
+    email: Option<&str>,
+    mail_host: Option<&str>,
+) -> Trusted {
+    let mut saved = Trusted::from_text(trust);
+    if saved.is_empty() {
+        let none = Default::default();
+        saved = plan(service, home, None, &none).trusted;
+        if let Some(email) = email {
+            saved.merge(&plan(service, email, mail_host, &none).trusted);
+        }
+    }
+    saved.https_only()
+}
+
 /// The domains DNS is asked about for an address: the email's domain and
 /// the mail server's name, normalized as [`plan`] takes them. None for a
-/// typed URL.
+/// typed URL, nor for an email domain of one label ("com"): [`plan`]
+/// never trusts one, so what DNS says of it could not be used.
 pub fn dns_domains(address: &str, mail_host: Option<&str>) -> Vec<String> {
     if address.contains("://") {
         return Vec::new();
     }
-    let mut out: Vec<String> = domain_name(domain_of(address)).into_iter().collect();
+    let mut out: Vec<String> = domain_name(domain_of(address))
+        .filter(|d| d.contains('.'))
+        .into_iter()
+        .collect();
     if let Some(h) = mail_host.and_then(domain_name) {
         if !out.contains(&h) {
             out.push(h);
@@ -928,6 +964,20 @@ mod tests {
         both.add_domain("example.org");
         assert_eq!(Trusted::from_text(&both.to_text()), both);
         assert!(Trusted::from_text("").is_empty());
+    }
+
+    #[test]
+    fn dns_is_never_asked_about_an_email_domain_of_one_label() {
+        for address in ["alice@com", "alice@localhost", "alice@com."] {
+            assert!(dns_domains(address, None).is_empty(), "{address}");
+        }
+        assert_eq!(dns_domains("alice@Example.com", None), ["example.com"]);
+        // The mail server is still asked about.
+        assert_eq!(
+            dns_domains("alice@com", Some("mail.example.net")),
+            ["mail.example.net"]
+        );
+        assert!(dns_domains("https://dav.example.com/", None).is_empty());
     }
 
     #[tokio::test]
