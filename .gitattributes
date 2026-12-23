@@ -1,1 +1,3 @@
+# Windows runners run some of these with Git's bash.
+*.sh text eol=lf
 core/tests/fixtures/** -text

@@ -1482,7 +1482,7 @@
   "calGoogleSub": "Ler eventos e disponibilidade com um link iCal",
   "calGoogleLabel": "Endereço iCal do Google Agenda",
   "calGoogleHint": "No Google Agenda no computador: Configurações › sua agenda › Integrar agenda › Endereço secreto no formato iCal. Somente leitura; conecta diretamente.",
-  "bundledReleaseNotes": "## O e-mail, feito leve\n- Mais simples: saíram as regras locais e o tratamento especial do e-mail certificado italiano (PEC)\n- Os contatos do servidor da sua conta nas sugestões de destinatários\n- Rascunhos, caixa de saída e mensagens agendadas mais seguros\n- O Piuma Sync está mais confiável e avisa quando algo dá errado\n- Dá para alcançar tudo pelo teclado\n- Com estrela, Aguardando e Adiados abrem mais rápido em caixas grandes",
+  "bundledReleaseNotes": "## O e-mail, feito leve\n- Mais simples: saíram as regras locais e o tratamento especial do e-mail certificado italiano (PEC)\n- Os contatos do servidor da sua conta nas sugestões de destinatários\n- Rascunhos, caixa de saída e mensagens agendadas mais seguros\n- O Piuma Sync está mais confiável e avisa quando algo dá errado\n- Dá para acessar tudo pelo teclado\n- Com estrela, Aguardando e Adiados abrem mais rápido em caixas grandes",
   "notificationNotices": "{count, plural, =1{1 aviso} other{{count} avisos}}",
   "syncHeldTitle": "{email} foi removida em outro dispositivo",
   "syncHeldWaiting": "Aqui ela ainda tem {what}. Remover também deste dispositivo ou manter em todos?",
@@ -1971,6 +1971,6 @@
   "inviteCalendarError": "Não foi possível verificar o seu calendário",
   "inviteAddToGoogleCalendar": "Adicionar ao Google Agenda",
   "contactsGoogleAppPassword": "O Contatos do Google não funciona com uma senha de app.",
-  "contactsGoogleAppPasswordPhone": "Você pode usar os contatos do telefone em Configurações › Privacidade e segurança ou importar um arquivo .vcf exportado do Contatos do Google. Seu e-mail continua funcionando de qualquer forma.",
-  "contactsGoogleAppPasswordDesktop": "Exporte seus contatos do Contatos do Google como arquivo .vcf ou use os contatos do telefone no celular. Seu e-mail continua funcionando de qualquer forma."
+  "contactsGoogleAppPasswordPhone": "Você pode usar os contatos do telefone em Configurações › Privacidade e segurança. Seu e-mail continua funcionando de qualquer forma.",
+  "contactsGoogleAppPasswordDesktop": "No celular, o Piuma pode usar os contatos do telefone. Seu e-mail continua funcionando de qualquer forma."
 }

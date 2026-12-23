@@ -111,9 +111,9 @@ jobs:
             echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
             echo "Reports go to $RELAY"
           fi
-      # The OAuth clients of this build (secret PIUMA_OAUTH_CLIENTS), read by the
-      # engine at compile time. They end up in
-      # the app, so they protect nothing; a secret keeps them out of the log.
+      # The OAuth clients of this build (secret PIUMA_OAUTH_CLIENTS), read by
+      # the engine at compile time. They end up in the app, so they protect
+      # nothing; a secret keeps them out of the log.
       - name: OAuth clients
         env:
           CLIENTS: ${{ secrets.PIUMA_OAUTH_CLIENTS }}

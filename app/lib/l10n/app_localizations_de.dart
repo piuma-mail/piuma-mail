@@ -8293,9 +8293,9 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get contactsGoogleAppPasswordPhone =>
-      'Du kannst die Kontakte deines Telefons unter Einstellungen › Datenschutz & Sicherheit nutzen oder eine aus Google Kontakte exportierte .vcf-Datei importieren. Deine E-Mails funktionieren so oder so.';
+      'Du kannst die Kontakte deines Telefons unter Einstellungen › Datenschutz & Sicherheit nutzen. Deine E-Mails funktionieren so oder so.';
 
   @override
   String get contactsGoogleAppPasswordDesktop =>
-      'Exportiere deine Kontakte aus Google Kontakte als .vcf-Datei oder nutze auf dem Smartphone die Kontakte deines Telefons. Deine E-Mails funktionieren so oder so.';
+      'Auf dem Smartphone kann Piuma stattdessen die Kontakte deines Telefons nutzen. Deine E-Mails funktionieren so oder so.';
 }

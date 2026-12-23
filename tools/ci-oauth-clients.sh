@@ -6,19 +6,29 @@
 # keys are there, never their values.
 set -euo pipefail
 
-entries=$(printf '%s' "${CLIENTS:-}" | tr -d '\r' | tr '\n' ';')
-[ -n "${entries//[; ]/}" ] || { echo "No OAuth clients: people enter their own."; exit 0; }
+trim() {
+  local s=$1
+  s="${s#"${s%%[![:space:]]*}"}"
+  printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
 
+entries=$(printf '%s' "${CLIENTS:-}" | tr -d '\r' | tr '\n' ';')
+clean=""
 keys=""
-IFS=';' read -ra list <<< "$entries"
-for entry in "${list[@]}"; do
-  [ -n "${entry// /}" ] || continue
-  key=$(printf '%s' "${entry%%=*}" | tr -d ' ')
-  if ! [[ "$entry" == *=* && "$key" =~ ^(microsoft|google)(\.(secret|tenant|android|ios|macos))?$ ]]; then
+while [ -n "$entries" ]; do
+  entry=$(trim "${entries%%;*}")
+  case "$entries" in *";"*) entries=${entries#*;} ;; *) entries="" ;; esac
+  [ -n "$entry" ] || continue
+  key=$(trim "${entry%%=*}")
+  value=$(trim "${entry#*=}")
+  if ! [[ "$entry" == *=* && -n "$value" && "$key" =~ ^(microsoft|google)(\.(secret|tenant|android|ios|macos))?$ ]]; then
     echo "::error::PIUMA_OAUTH_CLIENTS has an entry that is not <provider>=<value> (see CONTRIBUTING.md)."
     exit 1
   fi
+  clean="$clean${clean:+;}$key=$value"
   keys="$keys $key"
 done
-echo "PIUMA_OAUTH_CLIENTS=$entries" >> "$GITHUB_ENV"
+[ -n "$clean" ] || { echo "No OAuth clients: people enter their own."; exit 0; }
+
+printf 'PIUMA_OAUTH_CLIENTS=%s\n' "$clean" >> "$GITHUB_ENV"
 echo "OAuth clients:$keys"

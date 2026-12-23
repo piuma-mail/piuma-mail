@@ -4,7 +4,7 @@
 
 ## New
 
-- Contacts: recipient suggestions can read the address book on your account's own server (CardDAV). Read only. Gmail accounts that use an app password can import a .vcf file instead.
+- Contacts: recipient suggestions can read the address book on your account's own server (CardDAV). Read only. Gmail accounts that use an app password can use the phone's own contacts instead.
 - Settings › This device gathers what belongs to the device you are using.
 - Every control can be reached and used from the keyboard, with a visible focus ring.
 - Calendars say why a source couldn't be read.
@@ -34,4 +34,4 @@
 ## Settings
 
 - A setting that couldn't be saved goes back to what it was and says so.
-- More reliable Out of office, calendar invitations and app lock.
+- More reliable away message, calendar invitations and app lock.

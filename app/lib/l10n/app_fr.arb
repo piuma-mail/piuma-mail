@@ -1971,6 +1971,6 @@
   "inviteCalendarError": "Impossible de vérifier votre calendrier",
   "inviteAddToGoogleCalendar": "Ajouter à Google Agenda",
   "contactsGoogleAppPassword": "Google Contacts ne fonctionne pas avec un mot de passe d’application.",
-  "contactsGoogleAppPasswordPhone": "Vous pouvez utiliser les contacts du téléphone dans Paramètres › Confidentialité et sécurité, ou importer un fichier .vcf exporté depuis Google Contacts. Vos e-mails fonctionnent dans tous les cas.",
-  "contactsGoogleAppPasswordDesktop": "Exportez vos contacts depuis Google Contacts au format .vcf, ou utilisez les contacts de votre téléphone sur mobile. Vos e-mails fonctionnent dans tous les cas."
+  "contactsGoogleAppPasswordPhone": "Vous pouvez utiliser les contacts du téléphone dans Paramètres › Confidentialité et sécurité. Vos e-mails fonctionnent dans tous les cas.",
+  "contactsGoogleAppPasswordDesktop": "Sur votre téléphone, Piuma peut utiliser les contacts du téléphone à la place. Vos e-mails fonctionnent dans tous les cas."
 }

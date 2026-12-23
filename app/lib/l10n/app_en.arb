@@ -2634,6 +2634,6 @@
   "inviteCalendarError": "Couldn’t check your calendar",
   "inviteAddToGoogleCalendar": "Add to Google Calendar",
   "contactsGoogleAppPassword": "Google Contacts doesn’t work with an app password.",
-  "contactsGoogleAppPasswordPhone": "You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.",
-  "contactsGoogleAppPasswordDesktop": "Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way."
+  "contactsGoogleAppPasswordPhone": "You can use your phone’s own contacts in Settings › Privacy & security. Your mail keeps working either way.",
+  "contactsGoogleAppPasswordDesktop": "On your phone, Piuma can use the phone’s own contacts instead. Your mail keeps working either way."
 }

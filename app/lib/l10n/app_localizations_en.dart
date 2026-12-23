@@ -8226,9 +8226,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get contactsGoogleAppPasswordPhone =>
-      'You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.';
+      'You can use your phone’s own contacts in Settings › Privacy & security. Your mail keeps working either way.';
 
   @override
   String get contactsGoogleAppPasswordDesktop =>
-      'Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way.';
+      'On your phone, Piuma can use the phone’s own contacts instead. Your mail keeps working either way.';
 }

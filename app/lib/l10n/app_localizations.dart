@@ -11929,13 +11929,13 @@ abstract class AppLocalizations {
   /// No description provided for @contactsGoogleAppPasswordPhone.
   ///
   /// In en, this message translates to:
-  /// **'You can use your phone’s own contacts in Settings › Privacy & security, or import a .vcf file exported from Google Contacts. Your mail keeps working either way.'**
+  /// **'You can use your phone’s own contacts in Settings › Privacy & security. Your mail keeps working either way.'**
   String get contactsGoogleAppPasswordPhone;
 
   /// No description provided for @contactsGoogleAppPasswordDesktop.
   ///
   /// In en, this message translates to:
-  /// **'Export your contacts from Google Contacts as a .vcf file, or use your phone’s contacts on mobile. Your mail keeps working either way.'**
+  /// **'On your phone, Piuma can use the phone’s own contacts instead. Your mail keeps working either way.'**
   String get contactsGoogleAppPasswordDesktop;
 }
 

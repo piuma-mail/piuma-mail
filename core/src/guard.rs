@@ -9,6 +9,7 @@
 //! starts.
 
 use std::cell::Cell;
+use std::io::Write as _;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, Once};
 
@@ -41,16 +42,16 @@ pub fn install() {
     HOOK.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            let place = info.location().map(|l| (l.file(), l.line()));
-            if let Some((file, line)) = place {
-                let file = log_name(file);
-                LAST.with(|c| c.set(Some((file.clone(), line))));
-                *LAST_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()) = Some((file, line));
+            let place = info.location().map(|l| (log_name(l.file()), l.line()));
+            // Nothing here may panic: that would abort the app.
+            if place.is_some() {
+                let _ = LAST.try_with(|c| c.set(place.clone()));
+                *LAST_ANYWHERE.lock().unwrap_or_else(|e| e.into_inner()) = place.clone();
             }
             if FULL_MESSAGES {
                 previous(info);
             } else {
-                eprintln!("{}", place_only(place));
+                let _ = writeln!(std::io::stderr(), "{}", place_only(place.as_ref()));
             }
         }));
     });
@@ -61,7 +62,7 @@ pub fn install() {
 const FULL_MESSAGES: bool = cfg!(debug_assertions);
 
 /// What a release build prints for a panic: where, never what.
-fn place_only(place: Option<(&str, u32)>) -> String {
+fn place_only(place: Option<&(String, u32)>) -> String {
     match place {
         Some((file, line)) => format!("panic at {file}:{line}"),
         None => "panic".to_owned(),
@@ -101,10 +102,11 @@ pub fn shielded<T>(step: &str, fallback: impl FnOnce() -> T, f: impl FnOnce() ->
 /// " at file:line" of the last panic on any thread, or nothing when the
 /// hook didn't see it.
 pub fn last_panic_place() -> String {
-    LAST_ANYWHERE
+    let place = LAST_ANYWHERE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
+        .take();
+    place
         .map(|(file, line)| format!(" at {file}:{line}"))
         .unwrap_or_default()
 }
@@ -210,8 +212,15 @@ mod tests {
     #[test]
     fn a_release_build_prints_the_place_only() {
         assert_eq!(
-            place_only(Some(("core/src/reading.rs", 902))),
+            place_only(Some(&(log_name("core/src/reading.rs"), 902))),
             "panic at core/src/reading.rs:902"
+        );
+        assert_eq!(
+            place_only(Some(&(
+                log_name("/home/anna/.cargo/registry/src/i/foo-1.0.0/src/lib.rs"),
+                7
+            ))),
+            "panic at library:7"
         );
         assert_eq!(place_only(None), "panic");
     }

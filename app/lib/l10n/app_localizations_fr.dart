@@ -8302,9 +8302,9 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get contactsGoogleAppPasswordPhone =>
-      'Vous pouvez utiliser les contacts du téléphone dans Paramètres › Confidentialité et sécurité, ou importer un fichier .vcf exporté depuis Google Contacts. Vos e-mails fonctionnent dans tous les cas.';
+      'Vous pouvez utiliser les contacts du téléphone dans Paramètres › Confidentialité et sécurité. Vos e-mails fonctionnent dans tous les cas.';
 
   @override
   String get contactsGoogleAppPasswordDesktop =>
-      'Exportez vos contacts depuis Google Contacts au format .vcf, ou utilisez les contacts de votre téléphone sur mobile. Vos e-mails fonctionnent dans tous les cas.';
+      'Sur votre téléphone, Piuma peut utiliser les contacts du téléphone à la place. Vos e-mails fonctionnent dans tous les cas.';
 }

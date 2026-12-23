@@ -253,7 +253,7 @@ void main() {
     });
 
     testWidgets(
-      '$where: Gmail with an app password shows a calm .vcf / phone contacts note',
+      '$where: Gmail with an app password shows a calm note about the phone’s contacts',
       (tester) async {
         final demo = DemoMailSource(now: _now)
           ..contacts[_work] = const ContactsStatus(
@@ -267,7 +267,10 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.descendant(of: _card, matching: find.textContaining('.vcf')),
+          find.descendant(
+            of: _card,
+            matching: find.textContaining('phone’s own contacts'),
+          ),
           findsOneWidget,
         );
         expect(

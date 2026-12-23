@@ -6097,7 +6097,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get bundledReleaseNotes =>
-      '## La posta, resa leggera\n- Più semplice: tolte le regole locali e la gestione speciale della PEC\n- I contatti dal server del tuo account nei suggerimenti dei destinatari\n- Bozze, posta in uscita e messaggi programmati più sicuri\n- Piuma Sync è più affidabile e dice quando qualcosa è andato storto\n- Tutto si raggiunge dalla tastiera\n- Con stella, In attesa e Posticipate si aprono prima nelle caselle grandi';
+      '## La posta, resa leggera\n- Più semplice: tolte le regole locali e la gestione speciale della PEC\n- I contatti dal server del tuo account nei suggerimenti dei destinatari\n- Bozze, posta in uscita e messaggi programmati più sicuri\n- Piuma Sync è più affidabile e dice quando qualcosa è andato storto\n- Tutto si raggiunge dalla tastiera\n- Speciali, In attesa e Posticipate si aprono più velocemente nelle caselle grandi';
 
   @override
   String syncHeldTitle(String email) {
@@ -8294,9 +8294,9 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String get contactsGoogleAppPasswordPhone =>
-      'Puoi usare i contatti del telefono in Impostazioni › Privacy e sicurezza, oppure importare un file .vcf esportato da Contatti Google. La posta continua comunque a funzionare.';
+      'Puoi usare i contatti del telefono in Impostazioni › Privacy e sicurezza. La posta continua comunque a funzionare.';
 
   @override
   String get contactsGoogleAppPasswordDesktop =>
-      'Esporta i tuoi contatti da Contatti Google come file .vcf, oppure usa i contatti del telefono su mobile. La posta continua comunque a funzionare.';
+      'Sul telefono, Piuma può usare invece i contatti del telefono. La posta continua comunque a funzionare.';
 }

@@ -6078,7 +6078,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get bundledReleaseNotes =>
-      '## El correo, hecho ligero\n- Más sencillo: se quitan las reglas locales y el tratamiento especial del correo certificado italiano (PEC)\n- Los contactos del servidor de tu cuenta en las sugerencias de destinatarios\n- Borradores, bandeja de salida y mensajes programados más seguros\n- Piuma Sync es más fiable y avisa cuando algo sale mal\n- Todo se puede alcanzar con el teclado\n- Los correos destacados, en espera y pospuestos se abren antes en buzones grandes';
+      '## El correo, hecho ligero\n- Más sencillo: se quitan las reglas locales y el tratamiento especial del correo certificado italiano (PEC)\n- Los contactos del servidor de tu cuenta en las sugerencias de destinatarios\n- Borradores, bandeja de salida y mensajes programados más seguros\n- Piuma Sync es más fiable y avisa cuando algo sale mal\n- Todo se puede manejar con el teclado\n- Los correos destacados, en espera y pospuestos se abren más rápido en buzones grandes';
 
   @override
   String syncHeldTitle(String email) {
@@ -8281,9 +8281,9 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get contactsGoogleAppPasswordPhone =>
-      'Puedes usar los contactos de tu teléfono en Ajustes › Privacidad y seguridad, o importar un archivo .vcf exportado desde Contactos de Google. Tu correo sigue funcionando de todos modos.';
+      'Puedes usar los contactos de tu teléfono en Ajustes › Privacidad y seguridad. Tu correo sigue funcionando de todos modos.';
 
   @override
   String get contactsGoogleAppPasswordDesktop =>
-      'Exporta tus contactos desde Contactos de Google como archivo .vcf o usa los contactos de tu teléfono en el móvil. Tu correo sigue funcionando de todos modos.';
+      'En el móvil, Piuma puede usar en su lugar los contactos del teléfono. Tu correo sigue funcionando de todos modos.';
 }
