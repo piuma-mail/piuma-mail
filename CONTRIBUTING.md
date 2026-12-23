@@ -81,11 +81,11 @@ Piuma Mail is free software: you can build, sign and ship your own copy. Nothing
 | `PIUMA_ANDROID_CERT_SHA256` | variable | recommended | The key's certificate SHA-256 (`keytool -list -v`): signed APKs must match it. |
 | `WINDOWS_SIGN_PFX_B64`, `WINDOWS_SIGN_PFX_PASSWORD` | `signing` secrets | optional | An Authenticode code-signing certificate (`.pfx`, base64). |
 | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` (secrets); `AZURE_SIGN_ENDPOINT`, `AZURE_SIGN_ACCOUNT`, `AZURE_SIGN_PROFILE` (variables) | `signing` | optional | Or Azure Trusted Signing instead of a `.pfx`. Without either, Windows packages are unsigned and the workflow warns. |
-| `APPLE_CERT_P12_B64`, `APPLE_CERT_PASSWORD` | `signing` secrets | for macOS | A "Developer ID Application" certificate with its private key (`.p12`, base64). |
+| `APPLE_CERT_P12_B64`, `APPLE_CERT_PASSWORD` | `signing` secrets | for macOS | A "Developer ID Application" certificate of `APPLE_TEAM_ID` with its private key (`.p12`, base64). The release signs with that team's certificate, picked by its SHA-1, and fails without one. |
 | `APPLE_API_KEY_P8_B64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`, `APPLE_TEAM_ID` | `signing` secrets | for macOS | An App Store Connect API key (role Developer) for notarisation, and your team id. |
 | `PIUMA_MACOS_SIGNING` | variable | for a signed macOS app | `true` once the Apple secrets are in `signing`: the release then signs and notarises the macOS app [an ad-hoc signed app, `PiumaMail-macos-universal-unsigned.zip`]. |
 | `PIUMA_REPORT_RELAY` | variable | optional | Your report relay's address, compiled into your release builds [the project's relay; leaving it unset never turns reports off]. |
-| `PIUMA_REQUIRE_SIGNED` | variable | optional | Comma-separated platforms (`android`, `windows`) that must be signed: the release fails instead of leaving them out or unsigned. |
+| `PIUMA_REQUIRE_SIGNED` | variable | optional | Comma-separated platforms (`android`, `windows`, `macos`) that must be signed: the release fails instead of leaving them out or unsigned. `macos` needs `PIUMA_MACOS_SIGNING` to be `true`. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `FEEDBACK_GITHUB_TOKEN` (secrets); `FEEDBACK_REPO` (variable) | | for in-app reports | Your report relay, see `.github/workflows/report-relay.yml`. |
 | environment `signing` | environment | for signing | `main`-only deployment rule, no reviewers: holds the signing secrets above. |
 | environment `release` | environment | recommended | Required reviewers and a `main`-only deployment rule: the upload and publish jobs wait for approval. |
@@ -103,7 +103,7 @@ Piuma Mail is free software: you can build, sign and ship your own copy. Nothing
 | Relay contact and repository | `relay/wrangler.toml`, `FEEDBACK_REPO` | upstream's | Where reports become issues. |
 | OAuth client IDs (Google, Microsoft) | *to be defined by the OAuth work* | none | Placeholder: sign-in with Google and Microsoft accounts needs client IDs registered by whoever ships the build; they will be listed here, overridable at build time. |
 
-Also yours to change: the application ids (`mail.piuma.piuma_mail` in `app/android`, `app/linux/CMakeLists.txt`, `app/macos`, `app/ios`) if your build should install next to the upstream app, the Velopack package id (`PiumaMail` in `tools/windows-release.ps1`), `.github/CODEOWNERS` and the contact in `SECURITY.md`.
+Also yours to change: the application ids (`mail.piuma.piuma_mail` in `app/android`, `app/linux/CMakeLists.txt`, `app/macos`, `app/ios`) if your build should install next to the upstream app, the Apple team (`DEVELOPMENT_TEAM` in `app/macos/Runner.xcodeproj/project.pbxproj`), the Velopack package id (`PiumaMail` in `tools/windows-release.ps1`), `.github/CODEOWNERS` and the contact in `SECURITY.md`.
 
 ## Platform differences in compose
 
@@ -112,7 +112,7 @@ Also yours to change: the application ids (`mail.piuma.piuma_mail` in `app/andro
 
 ## Sign-in with Microsoft and Google
 
-Microsoft 365 and Outlook.com no longer accept passwords from mail apps, and Gmail takes them only as app passwords. Piuma Mail signs in to them with OAuth 2.0 instead: Authorization Code with PKCE in the system browser (never a web view of the app's own), as RFC 8252 asks of native apps. The engine side is `core/src/oauth.rs`; the providers are data in `core/src/oauth_providers.json` (endpoints, scopes, servers, domains and MX hosts), so another provider is a new entry there, not new code.
+Microsoft 365 and Outlook.com no longer accept passwords from mail apps, and Gmail takes them only as app passwords. Piuma Mail signs in to them with OAuth 2.0 instead: Authorization Code with PKCE in the system browser (never a web view of the app's own), as RFC 8252 asks of native apps. The browser comes back to a one-time listener on `127.0.0.1` on Windows and Linux, and to a URL scheme of the app's on Android, iOS and macOS. On iOS and macOS the page opens in the system's sign-in sheet (`ASWebAuthenticationSession`, `app/lib/mail/apple_sign_in.dart`), which hands the answer straight to the app: the sandboxed Mac app needs no `network.server` entitlement. The engine side is `core/src/oauth.rs`; the providers are data in `core/src/oauth_providers.json` (endpoints, scopes, servers, domains and MX hosts), so another provider is a new entry there, not new code.
 
 Every build needs its own registration with each provider, called a client. **None is in the repository, and none is needed to build**: without one, the app explains that it can't sign in to Microsoft, keeps app passwords for Gmail, and anyone can enter their own client ID under "Advanced: your own client ID" when adding the account.
 
@@ -121,15 +121,17 @@ Every build needs its own registration with each provider, called a client. **No
 The engine reads `PIUMA_OAUTH_CLIENTS` when it is compiled (`flutter build` and `flutter run` compile it through cargokit), as entries separated by `;` or new lines:
 
 ```sh
-export PIUMA_OAUTH_CLIENTS="microsoft=<application id>;google=<desktop client id>;google.secret=<desktop client secret>;google.android=<android client id>"
+export PIUMA_OAUTH_CLIENTS="microsoft=<application id>;google=<desktop client id>;google.secret=<desktop client secret>;google.android=<android client id>;google.ios=<ios client id>"
 ```
 
-- `<provider>`: the client ID on Windows, macOS and Linux (and on Android when there is no `.android` entry).
-- `<provider>.android`: a client of Android type, used on Android. Google needs it; Microsoft's one client works everywhere.
+- `<provider>`: the client ID on Windows and Linux. Also on Android, iOS and macOS for Microsoft, whose one client works everywhere, when they have no entry of their own.
+- `<provider>.android`: a client of Android type, used on Android. Google needs it.
+- `<provider>.ios`: a client of iOS type, used on iOS and, without a `.macos` entry, on macOS. Google needs it on both: its desktop clients can't come back to an app's URL scheme.
+- `<provider>.macos`: another client for macOS alone (for Google, of iOS type too).
 - `<provider>.secret`: the client "secret" of a Google **desktop** client. It is not a secret: an installed app can't keep one, anyone can read it from the program, and Google documents it as such for installed apps (RFC 8252 section 8.5). PKCE is what protects the sign-in. Still, keep it out of the repository with the rest.
 - `<provider>.tenant`: Microsoft's tenant, when not `common` (`organizations` for work and school accounts only, or a tenant ID).
 
-The Android build (`app/android/app/build.gradle.kts`) reads the same variable to register Google's redirect scheme (the reversed Android client ID). Microsoft's redirect scheme on Android is always `mail.piuma.app://oauth`.
+The Android build (`app/android/app/build.gradle.kts`) reads the same variable to register Google's redirect scheme (the reversed Android client ID). Microsoft's redirect on Android, iOS and macOS is always `mail.piuma.app://oauth`. On iOS and macOS no scheme has to be registered at build time: the sign-in sheet is told which one to wait for.
 
 Refresh tokens are kept only in the system keychain (the Android Keystore on Android), in the account's entry, never in the database or the logs, and never travel through the device-sync space: another device signs in on its own. Access tokens stay in memory and are renewed five minutes before they run out, or once after a server refuses one; a second refusal asks the person to sign in again. Removing an account gives Google its refresh token back (Microsoft has no revocation endpoint for public clients; its token runs out on its own).
 
@@ -140,8 +142,8 @@ No paid verification is needed. In the [Microsoft Entra admin center](https://en
 1. **Name**: Piuma Mail. **Supported account types**: "Accounts in any organizational directory and personal Microsoft accounts" (multitenant and personal), so both Microsoft 365 and Outlook.com sign in.
 2. **Authentication** › Add a platform › **Mobile and desktop applications**, with these redirect URIs:
    - `http://localhost` (the portal's own suggestion; keeps working if a later version uses it).
-   - `http://127.0.0.1`: what the desktop apps use. The port is chosen at random each time and Microsoft ignores the port of loopback addresses. If the portal refuses an `http` address, add it in the **Manifest** under `replyUrlsWithType` as `{ "url": "http://127.0.0.1", "type": "InstalledClient" }`.
-   - `mail.piuma.app://oauth`: Android.
+   - `http://127.0.0.1`: what the Windows and Linux apps use. The port is chosen at random each time and Microsoft ignores the port of loopback addresses. If the portal refuses an `http` address, add it in the **Manifest** under `replyUrlsWithType` as `{ "url": "http://127.0.0.1", "type": "InstalledClient" }`.
+   - `mail.piuma.app://oauth`: Android, iOS and macOS.
    - Turn on **Allow public client flows** (Advanced settings). There is no client secret for Microsoft.
 3. **API permissions** › Add a permission › APIs my organization uses › **Office 365 Exchange Online** (search "Office 365 Exchange Online"), Delegated: `IMAP.AccessAsUser.All` and `SMTP.Send`. `offline_access` (Microsoft Graph, delegated) gives the refresh token; add it too. The app asks for `https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access`.
 4. **Branding & properties**: the publisher domain and the links to the privacy statement and terms.
@@ -155,8 +157,9 @@ In the [Google Cloud console](https://console.cloud.google.com), in a project of
 1. **Google Auth Platform** › Branding (the OAuth consent screen): app name, support email, logo, the home page, privacy policy and terms links, and the authorized domain they live on. **Audience**: External.
 2. **Data access** › Add scope: `https://mail.google.com/` (full mailbox access, needed for IMAP and SMTP). It is a **restricted** scope.
 3. **Clients** › Create client:
-   - **Desktop app**: for Windows, macOS and Linux. Copy its client ID and client secret into `google=` and `google.secret=`. Desktop clients take any loopback port on `http://127.0.0.1`; there is nothing to add.
+   - **Desktop app**: for Windows and Linux. Copy its client ID and client secret into `google=` and `google.secret=`. Desktop clients take any loopback port on `http://127.0.0.1`; there is nothing to add.
    - **Android**: package name `mail.piuma.piuma_mail` and the SHA-1 of the signing key (the beta key for beta builds, the store key for store builds). In its **Advanced settings**, enable **Custom URI scheme**: Google turned it off by default for new Android clients. The redirect is `com.googleusercontent.apps.<id>:/oauth2redirect`. Copy the client ID into `google.android=`.
+   - **iOS**: for iOS and macOS, with the bundle ID `mail.piuma.piumaMail` (the same on both). It has no secret, and the redirect is made from its ID as on Android. Copy the client ID into `google.ios=`.
 4. **Testing** (before verification): while the app's publishing status is "Testing", only the **test users** listed in Audience can sign in, at most **100**, and their refresh tokens expire after **7 days**, so they must sign in again every week.
 5. **Verification** for "In production": because `https://mail.google.com/` is restricted, Google requires the app verification (brand, domain ownership, a video of the sign-in and of how the data is used, a privacy policy that follows the Google API Services User Data Policy, including its Limited Use requirements) **and** a yearly **CASA security assessment** (Cloud Application Security Assessment) by an authorized assessor, whose cost falls on the publisher. Until it passes, Gmail users outside the test list sign in with an app password, which the app offers on its own.
 
@@ -164,7 +167,7 @@ In the [Google Cloud console](https://console.cloud.google.com), in a project of
 
 A fork, or a person whose organization requires its own app registration, follows the same steps, then either builds with `PIUMA_OAUTH_CLIENTS` or enters the client ID (and, for Microsoft, the tenant; for a Google desktop client, the secret) under "Advanced: your own client ID" in the add-account flow. The client is kept with the account in the keychain and used for every renewal.
 
-One exception: **Google on Android** takes only the client the build was made with. Google sends Android sign-ins back to a scheme made from the client ID (`com.googleusercontent.apps.<id>`), and the app can only answer the scheme registered in its manifest at build time, so the option is hidden there and the engine refuses another Google client on Android. A Microsoft client of one's own works on Android too: its redirect, `mail.piuma.app://oauth`, is the same for every client (add it to your registration).
+One exception: **Google on Android** takes only the client the build was made with. Google sends Android sign-ins back to a scheme made from the client ID (`com.googleusercontent.apps.<id>`), and the app can only answer the scheme registered in its manifest at build time, so the option is hidden there and the engine refuses another Google client on Android. A Microsoft client of one's own works on Android too: its redirect, `mail.piuma.app://oauth`, is the same for every client (add it to your registration). On iOS and macOS a Google client of one's own works when it is of iOS type, without a secret; Google refuses a desktop one there.
 
 The sign-in answer is accepted only with this sign-in's `state` (compared in constant time); answers with another `state` are ignored and the app keeps waiting until the five minutes run out. When the provider names itself in the answer (`iss`, RFC 9207; Google does), it must be the `issuer` in `oauth_providers.json`.
 

@@ -100,12 +100,27 @@ mixin _EngineOAuth on _EngineState, _EngineSync {
   }
 
   @override
-  void cancelOAuth() => oauth.cancelOauth();
+  void cancelOAuth() {
+    if (_apple) {
+      _appleSignIn.cancel();
+    } else {
+      oauth.cancelOauth();
+    }
+  }
 }
 
-/// The provider's page in the system browser: Custom Tabs on Android,
-/// the default browser elsewhere; never a web view of the app's own.
+bool get _apple => Platform.isMacOS || Platform.isIOS;
+
+final _appleSignIn = AppleSignIn(
+  deliver: (address) => oauth.deliverOauthRedirect(url: address),
+  cancelEngine: oauth.cancelOauth,
+);
+
+/// The provider's page in the system browser: Custom Tabs on Android, the
+/// system's sign-in sheet on iOS and macOS (done once the person signed
+/// in), the default browser elsewhere; never a web view of the app's own.
 Future<void> _openSignInPage(String url) async {
+  if (_apple) return _appleSignIn.open(url);
   final opened = await launchUrl(
     Uri.parse(url),
     mode: Platform.isAndroid

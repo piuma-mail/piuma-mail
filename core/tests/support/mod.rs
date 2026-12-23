@@ -137,7 +137,7 @@ pub fn provider(base: &str, mechanism: Mechanism) -> Provider {
         "mechanism": mechanism,
         "imap": { "host": "localhost", "port": 993, "security": "tls" },
         "smtp": { "host": "localhost", "port": 465, "security": "tls" },
-        "android_redirect": "{app_scheme}://oauth",
+        "app_redirect": "{app_scheme}://oauth",
     }))
     .unwrap()
 }

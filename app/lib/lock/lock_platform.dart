@@ -138,7 +138,9 @@ class SystemDeviceUnlock implements DeviceUnlock {
 
 /// The device's boot clock, which counts through sleep and can't be set:
 /// Android's `elapsedRealtime` with the boot count (`MainActivity.kt`),
-/// Linux's `CLOCK_BOOTTIME` (`/proc/uptime`) with the kernel's boot id.
+/// Linux's `CLOCK_BOOTTIME` (`/proc/uptime`) with the kernel's boot id, and
+/// on iOS and macOS `CLOCK_MONOTONIC_RAW` with the kernel's boot session
+/// (`MainFlutterWindow.swift`).
 /// Null elsewhere: the wrong-PIN wait then starts over at each launch.
 Future<BootTime?> systemBootClock() async {
   if (Platform.isAndroid) {
@@ -151,6 +153,33 @@ Future<BootTime?> systemBootClock() async {
       await File('/proc/sys/kernel/random/boot_id').readAsString(),
       await File('/proc/uptime').readAsString(),
     );
+  }
+  if (Platform.isMacOS || Platform.isIOS) return appleBootClock();
+  return null;
+}
+
+/// Asks the native side's `piuma/boot_clock` channel. Null where nothing
+/// answers it (tests, a build without it).
+@visibleForTesting
+Future<BootTime?> appleBootClock() async {
+  const channel = MethodChannel('piuma/boot_clock');
+  try {
+    return appleBootTime(
+      await channel.invokeMapMethod<String, Object?>('clock'),
+    );
+  } on MissingPluginException {
+    return null;
+  }
+}
+
+/// What `piuma/boot_clock` answers: `bootId`, different after every boot
+/// and the same through sleep and clock changes, and `uptimeMs`, the time
+/// since then with the time asleep.
+@visibleForTesting
+BootTime? appleBootTime(Map<String, Object?>? answer) {
+  if (answer case {'bootId': final String id, 'uptimeMs': final num ms}
+      when id.trim().isNotEmpty && ms >= 0) {
+    return BootTime('apple:${id.trim()}', Duration(milliseconds: ms.toInt()));
   }
   return null;
 }

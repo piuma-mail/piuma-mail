@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/lock/app_lock.dart';
 import 'package:piuma_mail/lock/lock_platform.dart';
@@ -92,6 +93,34 @@ void main() {
       expect(linuxBootTime('abc', 'nope'), isNull);
       expect(linuxBootTime('abc', '-5 2'), isNull);
       expect(linuxBootTime('abc', 'Infinity 2'), isNull);
+    });
+
+    test("Apple's boot session and its clock", () {
+      final t = appleBootTime({'bootId': 'ABC-1', 'uptimeMs': 5000})!;
+      expect(t.id, 'apple:ABC-1');
+      expect(t.since, const Duration(seconds: 5));
+      expect(appleBootTime(null), isNull);
+      expect(appleBootTime({}), isNull);
+      expect(appleBootTime({'bootId': ' ', 'uptimeMs': 1}), isNull);
+      expect(appleBootTime({'bootId': 'a'}), isNull);
+      expect(appleBootTime({'bootId': 'a', 'uptimeMs': -1}), isNull);
+      expect(appleBootTime({'bootId': 'a', 'uptimeMs': '1'}), isNull);
+    });
+
+    test('the Apple clock comes over its channel, or not at all', () async {
+      final binding = TestWidgetsFlutterBinding.ensureInitialized();
+      // Nothing answers: no clock, not an error.
+      expect(await appleBootClock(), isNull);
+      const channel = MethodChannel('piuma/boot_clock');
+      final messenger = binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'clock');
+        return {'bootId': 'ABC-1', 'uptimeMs': 1234};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final t = (await appleBootClock())!;
+      expect(t.id, 'apple:ABC-1');
+      expect(t.since, const Duration(milliseconds: 1234));
     });
   });
 }

@@ -21,7 +21,7 @@
       "live.com", "live.it", "live.de", "live.fr", "live.co.uk", "msn.com"
     ],
     "mx": ["mail.protection.outlook.com", "olc.protection.outlook.com"],
-    "android_redirect": "{app_scheme}://oauth",
+    "app_redirect": "{app_scheme}://oauth",
     "app_passwords": false,
     "refresh_scopes": true,
     "server_domains": ["office365.com", "outlook.com"]
@@ -41,7 +41,7 @@
     "smtp": { "host": "smtp.gmail.com", "port": 465, "security": "tls" },
     "domains": ["gmail.com", "googlemail.com"],
     "mx": ["google.com", "googlemail.com"],
-    "android_redirect": "{reversed_client_id}:/oauth2redirect",
+    "app_redirect": "{reversed_client_id}:/oauth2redirect",
     "app_passwords": true,
     "server_domains": ["gmail.com", "googlemail.com"]
   }
