@@ -203,8 +203,10 @@ fn person(l: &Line) -> Person {
     }
 }
 
-/// Maximum STANDARD/DAYLIGHT observances parsed per VTIMEZONE block.
+/// Maximum STANDARD/DAYLIGHT observances kept per VTIMEZONE block (latest by DTSTART).
 const MAX_OBSERVANCES: usize = 64;
+/// Maximum VTIMEZONE blocks stored per iCalendar document.
+const MAX_ZONES: usize = 128;
 
 /// One way a zone keeps time, from when to when: its STANDARD or DAYLIGHT.
 #[derive(Debug, Clone)]
@@ -430,16 +432,36 @@ pub fn parse(ics: &str) -> Option<Invite> {
         .and_then(|e| event(&all, &zones, e))
 }
 
+/// Every event in a calendar along with whether any referenced `VTIMEZONE`
+/// had its observances truncated by [`MAX_OBSERVANCES`].
+pub(crate) fn events_with_uncertainty(ics: &str) -> (Vec<Invite>, bool) {
+    let all = lines(ics);
+    let zones = zones(&all);
+    let raw_events = event_lines(&all);
+    let mut uncertain = false;
+    let mut out = Vec::new();
+    for ev in &raw_events {
+        if ev
+            .iter()
+            .find(|l| l.name == "DTSTART")
+            .and_then(|l| l.param("TZID"))
+            .and_then(|id| zones.iter().find(|z| z.id == id))
+            .is_some_and(|z| z.truncated)
+        {
+            uncertain = true;
+        }
+        if let Some(item) = event(&all, &zones, ev) {
+            out.push(item);
+        }
+    }
+    (out, uncertain)
+}
+
 /// Every event in a calendar, as a CalDAV server or an .ics feed gives
 /// them; those that can't be read are left out. Does not expand `RRULE`s;
 /// use [`events_in`] when checking availability across a time window.
 pub fn events(ics: &str) -> Vec<Invite> {
-    let all = lines(ics);
-    let zones = zones(&all);
-    event_lines(&all)
-        .iter()
-        .filter_map(|e| event(&all, &zones, e))
-        .collect()
+    events_with_uncertainty(ics).0
 }
 
 /// Lightweight calendar occurrence used for availability checks and calendar
@@ -685,7 +707,7 @@ fn resolve_value_time(
 const MAX_EVENT_STEPS: usize = 10_000;
 const MAX_EVENT_OCCURRENCES: usize = 1_000;
 const MAX_CALENDAR_STEPS: usize = 50_000;
-const MAX_CALENDAR_OCCURRENCES: usize = 4_000;
+const MAX_CALENDAR_OCCURRENCES: usize = 12_000;
 const MAX_BY_ITEMS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1582,19 +1604,38 @@ fn zones(all: &[Line]) -> Vec<Zone> {
         let value = l.value.trim();
         match (l.name.as_str(), value.to_ascii_uppercase().as_str()) {
             ("BEGIN", "VTIMEZONE") => zone = Some(Zone::default()),
-            ("END", "VTIMEZONE") => zones.extend(zone.take()),
+            ("END", "VTIMEZONE") => {
+                if let Some(z) = zone.take() {
+                    if zones.len() < MAX_ZONES {
+                        zones.push(z);
+                    }
+                }
+            }
             ("BEGIN", "STANDARD" | "DAYLIGHT") if zone.is_some() => part = Some((None, None, None)),
             ("END", "STANDARD" | "DAYLIGHT") => {
                 if let (Some(z), Some((Some(start), Some(offset), rule))) = (&mut zone, part.take())
                 {
+                    let obs = Observance {
+                        start,
+                        offset,
+                        rule,
+                    };
                     if z.observances.len() < MAX_OBSERVANCES {
-                        z.observances.push(Observance {
-                            start,
-                            offset,
-                            rule,
-                        });
+                        z.observances.push(obs);
                     } else {
+                        // Keep the 64 latest observances by DTSTART so old-to-new
+                        // VTIMEZONE blocks (e.g. 1980-2037) preserve current DST rules.
                         z.truncated = true;
+                        if let Some((min_idx, min_obs)) = z
+                            .observances
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, o)| o.start)
+                        {
+                            if obs.start > min_obs.start {
+                                z.observances[min_idx] = obs;
+                            }
+                        }
                     }
                 }
             }
@@ -2180,9 +2221,9 @@ DTSTART;TZID=W. Europe Standard Time:20261023T150000\nEND:VEVENT\nEND:VCALENDAR\
         // ~52 Mondays in 2026.
         assert!((50..=54).contains(&res.occurrences.len()));
 
-        // Calendar-wide occurrence cap across many daily events.
+        // Calendar-wide occurrence cap across many daily events (40 * 365 > 12,000).
         let mut many = String::from("BEGIN:VCALENDAR\r\n");
-        for i in 0..20 {
+        for i in 0..40 {
             many.push_str(&format!(
                 "BEGIN:VEVENT\r\nUID:e{i}\r\nDTSTART:20260101T090000Z\r\n\
                  DTEND:20260101T100000Z\r\nSUMMARY:Daily {i}\r\n\
@@ -2193,6 +2234,35 @@ DTSTART;TZID=W. Europe Standard Time:20261023T150000\nEND:VEVENT\nEND:VCALENDAR\
         let res = expand_in(&many, at(2026, 1, 1, 0, 0), at(2027, 1, 1, 0, 0));
         assert!(res.occurrences.len() <= MAX_CALENDAR_OCCURRENCES);
         assert!(res.uncertain);
+    }
+
+    #[test]
+    fn vtimezone_with_116_historical_observances_keeps_latest_transitions() {
+        // 58 years (1980..=2037) * 2 transitions/year = 116 observances in
+        // chronological order (like older ICU/Outlook VTIMEZONE exports).
+        let mut ics = String::from("BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n");
+        for year in 1980..=2037 {
+            ics.push_str(&format!(
+                "BEGIN:DAYLIGHT\r\nDTSTART:{year:04}0329T020000\r\n\
+                 TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nEND:DAYLIGHT\r\n\
+                 BEGIN:STANDARD\r\nDTSTART:{year:04}1025T030000\r\n\
+                 TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\n"
+            ));
+        }
+        ics.push_str(
+            "END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:berlin-summer\r\n\
+             DTSTART;TZID=Europe/Berlin:20260701T100000\r\n\
+             DTEND;TZID=Europe/Berlin:20260701T110000\r\n\
+             SUMMARY:Summer sync\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        );
+        // 2026-07-01T10:00:00 CEST (+02:00) == 2026-07-01T08:00:00Z == 1782892800.
+        let parsed = parse(&ics).expect("invite parses");
+        assert_eq!(parsed.start, 1_782_892_800);
+        assert_eq!(parsed.end, 1_782_896_400);
+        let (evs, truncated) = events_with_uncertainty(&ics);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].start, 1_782_892_800);
+        assert!(truncated);
     }
 
     #[test]

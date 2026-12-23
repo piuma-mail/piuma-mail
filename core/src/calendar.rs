@@ -397,12 +397,13 @@ impl CalDav {
                 uncertain = true;
                 break;
             }
-            let raw = invite::events(text);
+            let (raw, raw_uncertain) = invite::events_with_uncertainty(text);
             if raw.iter().any(|e| e.repeats) {
                 let expanded = invite::expand_in_with_budget(text, from, to, &mut budget);
                 uncertain |= expanded.uncertain;
                 occurrences.extend(expanded.occurrences);
             } else {
+                uncertain |= raw_uncertain;
                 for ev in &raw {
                     if budget.remaining_occurrences == 0 {
                         uncertain = true;

@@ -456,10 +456,10 @@ pub fn same_message(local: &AwayMessage, live: &AwayMessage) -> bool {
 }
 
 /// Whether a live Sieve away script may be auto-removed at `now_secs`.
-/// When `expected.on` is true (auto-ending after `end`), requires knowing the
-/// script's original timezone (`live_zone`) and verifying that `live.end` has
-/// actually passed in that timezone so a device in another timezone never
-/// deletes an active away message early.
+/// When `expected.on` is true (auto-ending after `end`), uses the script's
+/// original timezone (`live_zone`) when known, or UTC-12 (`-720` min) for
+/// legacy scripts without a stored zone so auto-removal only fires once
+/// `live.end` has passed in every timezone on Earth.
 pub fn sieve_should_remove(
     expected: &AwayMessage,
     live: &AwayMessage,
@@ -470,9 +470,7 @@ pub fn sieve_should_remove(
         return false;
     }
     if expected.on && live.end.is_some() {
-        let Some(script_zone) = live_zone else {
-            return false;
-        };
+        let script_zone = live_zone.unwrap_or(-12 * 60);
         if live.end.is_some_and(|e| e >= today(now_secs, script_zone)) {
             return false;
         }
@@ -1016,15 +1014,18 @@ mod tests {
         );
         assert_eq!(read_script_with_zone(&legacy), Some((m.clone(), Some(60))));
 
-        // Dateless legacy script with no zone yields None and is NEVER auto-removed.
+        // Dateless legacy script with no zone yields None: waits until `end`
+        // has passed even in UTC-12 (2026-11-03T12:00Z), then safely removes.
         let no_zone = format!(
             "# Away message\r\n{MARK}{}\r\nrequire [\"vacation\"];\r\nvacation :days 7 \"hi\";\r\n",
             serde_json::to_string(&m).unwrap()
         );
         let (parsed, z) = read_script_with_zone(&no_zone).unwrap();
         assert_eq!(z, None);
-        let nov5 = day("2026-11-05") * 86_400;
-        assert!(!sieve_should_remove(&m, &parsed, z, nov5));
+        let nov3_1159 = day("2026-11-03") * 86_400 + 11 * 3600 + 59 * 60;
+        assert!(!sieve_should_remove(&m, &parsed, z, nov3_1159));
+        let nov3_1201 = day("2026-11-03") * 86_400 + 12 * 3600 + 60;
+        assert!(sieve_should_remove(&m, &parsed, z, nov3_1201));
     }
 
     #[test]
