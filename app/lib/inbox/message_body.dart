@@ -77,10 +77,6 @@ class MessageBody extends StatelessWidget {
     final children = <Widget>[];
     BodyBlock? previous;
     final dates = dateChip == null ? const <FoundDate>[] : readable.dates;
-    // The email reads its own way, whatever the app's language: as its
-    // markup says, else as its first letters do.
-    final around = Directionality.of(context);
-    final whole = readingDirection(readable) ?? around;
     for (final (i, b) in readable.blocks.indexed) {
       if (previous != null) {
         children.add(SizedBox(height: _gap(previous, b, article)));
@@ -89,19 +85,9 @@ class MessageBody extends StatelessWidget {
         for (final d in dates)
           if (d.block == i) d,
       ];
-      final own = blockDirection(b, whole);
-      Widget block = _block(context, b, [
-        for (final d in found) (d.start, d.end),
-      ]);
-      // A paragraph written the other way starts on its own side, as a
-      // browser sets `dir="auto"`.
-      if (own != whole && b.kind != BlockKind.image) {
-        block = Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: block,
-        );
-      }
-      children.add(Directionality(textDirection: own, child: block));
+      children.add(
+        _block(context, b, [for (final d in found) (d.start, d.end)]),
+      );
       for (final d in found) {
         children.add(
           Padding(
@@ -117,12 +103,9 @@ class MessageBody extends StatelessWidget {
       previous = b;
     }
     return _ReaderSelection(
-      child: Directionality(
-        textDirection: whole,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: children,
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
       ),
     );
   }
@@ -219,29 +202,6 @@ class MessageBody extends StatelessWidget {
     return child;
   }
 }
-
-/// Which way a whole email reads: the `dir` its markup sets on its first
-/// block, else its first strong letter. Null when nothing decides (an
-/// email of only pictures or numbers): the layout's own then.
-TextDirection? readingDirection(Readable r) {
-  for (final b in r.blocks) {
-    if (b.kind == BlockKind.image || b.kind == BlockKind.rule) continue;
-    if (b.rtl case final rtl?) {
-      return rtl ? TextDirection.rtl : TextDirection.ltr;
-    }
-    if (firstStrongDirection(b.text) case final d?) return d;
-  }
-  return null;
-}
-
-/// Which way one block reads: as the markup says, else as its own first
-/// strong letter (Unicode's paragraph rule), else as the email does.
-TextDirection blockDirection(BodyBlock b, TextDirection whole) =>
-    switch (b.rtl) {
-      true => TextDirection.rtl,
-      false => TextDirection.ltr,
-      null => firstStrongDirection(b.text) ?? whole,
-    };
 
 /// Text runs with their looks; links open outside the app, after a check
 /// when they lie about where they go.

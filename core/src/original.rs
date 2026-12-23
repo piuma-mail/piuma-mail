@@ -166,8 +166,8 @@ impl Writer<'_> {
             let _ = write!(attrs, " {key}=\"{}\"", escape(&value));
         }
         // The email's own `dir` and `lang` are kept as written. Without a
-        // `dir` the document reads the way its first letters do, as the
-        // clean view does, rather than left to right whatever it says.
+        // `dir` the web view goes by the document's first letters, rather
+        // than left to right whatever it says.
         if name == "html" && el.value().attr("dir").is_none() {
             attrs.push_str(" dir=\"auto\"");
         }

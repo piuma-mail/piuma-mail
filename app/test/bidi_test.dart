@@ -1,21 +1,14 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, SystemChannels;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:piuma_mail/compose/compose_pane.dart';
 import 'package:piuma_mail/compose/quoting.dart'
     show quoteSource, readerSelection;
-import 'package:piuma_mail/inbox/attach_preview.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
-import 'package:piuma_mail/inbox/mail_pager.dart';
 import 'package:piuma_mail/inbox/message_body.dart';
 import 'package:piuma_mail/inbox/message_list.dart';
-import 'package:piuma_mail/inbox/phone_parts.dart' show ComposeFab;
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/readable.dart';
 import 'package:piuma_mail/main.dart';
@@ -26,53 +19,26 @@ final _now = DateTime(2026, 10, 15, 10, 30);
 const _phone = Size(390, 844);
 const _desktop = Size(1440, 900);
 
-/// The inbox at [size], laid out right to left unless [rtl] is false,
-/// with the demo's Arabic and Hebrew emails.
-Future<DemoMailSource> _pump(
-  WidgetTester tester, {
-  Size size = _phone,
-  bool rtl = true,
-  bool dark = false,
-  bool rtlMail = true,
-  bool spoofed = false,
-}) async {
-  tester.view.physicalSize = size;
+/// The desktop inbox with the demo's spoofed mail.
+Future<void> _pumpSpoofed(WidgetTester tester) async {
+  tester.view.physicalSize = _desktop;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final source = DemoMailSource(
-    now: _now,
-    rightToLeft: rtlMail,
-    spoofed: spoofed,
-  );
+  final source = DemoMailSource(now: _now, spoofed: true);
   await tester.pumpWidget(
     PiumaApp(
-      initialDark: dark,
-      textDirection: rtl ? TextDirection.rtl : null,
       home: (_, _) =>
           InboxScreen(source: source, onAddAccount: () {}, now: () => _now),
     ),
   );
   await tester.pump(const Duration(seconds: 2));
   await tester.pumpAndSettle();
-  return source;
 }
 
 Finder _row(String subject) => find.descendant(
   of: find.byType(InboxRowTile),
   matching: find.text(subject),
 );
-
-Rect _rowRect(WidgetTester tester, String subject) => tester.getRect(
-  find.ancestor(of: _row(subject), matching: find.byType(InboxRowTile)),
-);
-
-/// The direction [text] is laid out in, wherever it is drawn.
-TextDirection _drawnDirection(WidgetTester tester, Finder text) {
-  final paragraph = tester.renderObject<RenderParagraph>(
-    find.descendant(of: text, matching: find.byType(RichText)).first,
-  );
-  return paragraph.textDirection;
-}
 
 /// Every text on screen, outside a message's body (the email's own text,
 /// shown as written), that still holds a RIGHT-TO-LEFT OVERRIDE.
@@ -199,108 +165,7 @@ Future<void> _ctrlC(WidgetTester tester) async {
 }
 
 void main() {
-  group('which way text reads', () {
-    test('by its first strong letter', () {
-      expect(firstStrongDirection('مرحبا Matteo'), TextDirection.rtl);
-      expect(firstStrongDirection('שלום'), TextDirection.rtl);
-      expect(firstStrongDirection('Hello مرحبا'), TextDirection.ltr);
-      expect(firstStrongDirection('12:30 — مرحبا'), TextDirection.rtl);
-      expect(firstStrongDirection('Ελληνικά'), TextDirection.ltr);
-      expect(firstStrongDirection('日本語'), TextDirection.ltr);
-      expect(firstStrongDirection('١٢٣ 456 !?'), isNull);
-      expect(firstStrongDirection(''), isNull);
-    });
-
-    test('only L, R and AL letters are strong', () {
-      // Arabic digits with the Arabic decimal and thousands separators
-      // (AN), percent sign (ET), European digits and separators (EN, ES,
-      // CS) don't decide.
-      expect(firstStrongDirection('١٢٫٥ Hello'), TextDirection.ltr);
-      expect(firstStrongDirection('١٬٠٠٠ Hello'), TextDirection.ltr);
-      expect(firstStrongDirection('٪٥٠ off'), TextDirection.ltr);
-      expect(
-        firstStrongDirection('\u0600\u06DD 1.5 + 2 Go'),
-        TextDirection.ltr,
-      );
-      expect(firstStrongDirection('\u{10D30}\u{10D39} ok'), TextDirection.ltr);
-      // Punctuation goes by its own class: the Arabic comma (CS) and per
-      // mille sign (ET) are neutral, the Arabic question mark (AL) and
-      // Hebrew maqaf and geresh (R) are right to left.
-      expect(firstStrongDirection('\u060C\u0609 Hello'), TextDirection.ltr);
-      expect(firstStrongDirection('\u061F Hello'), TextDirection.rtl);
-      expect(firstStrongDirection('\u05BE Hello'), TextDirection.rtl);
-      expect(firstStrongDirection('\u05F3 Hello'), TextDirection.rtl);
-      // A leading combining mark (NSM) or format character (BN) is skipped.
-      expect(firstStrongDirection('\u064B\u0651 Hi'), TextDirection.ltr);
-      expect(firstStrongDirection('\u0301\u200B مرحبا'), TextDirection.rtl);
-      expect(firstStrongDirection('\u05B0Abc'), TextDirection.ltr);
-      // Letters elsewhere: Syriac and Thaana are right to left, a
-      // Devanagari spacing mark (L, not a letter) left to right.
-      expect(firstStrongDirection('ܐܒ'), TextDirection.rtl);
-      expect(firstStrongDirection('ހށ'), TextDirection.rtl);
-      expect(firstStrongDirection('\u0903'), TextDirection.ltr);
-      // A modifier letter that is ON, not L.
-      expect(firstStrongDirection('\u02B9 مرحبا'), TextDirection.rtl);
-    });
-
-    test('marks decide, isolates do not', () {
-      expect(firstStrongDirection('\u200F123 abc'), TextDirection.rtl);
-      expect(firstStrongDirection('\u2068Anna\u2069 مرحبا'), TextDirection.rtl);
-    });
-
-    test('as the engine reads it for the mail it sends', () {
-      // The same cases `core/src/bidi.rs` checks `first_strong_rtl`
-      // against, so the composer and the sent message agree.
-      final cases = jsonDecode(
-        File('../core/tests/fixtures/first_strong.json').readAsStringSync(),
-      ) as List<dynamic>;
-      expect(cases.length, greaterThan(20));
-      for (final c in cases.cast<List<dynamic>>()) {
-        final want = switch (c[1] as String?) {
-          'rtl' => TextDirection.rtl,
-          'ltr' => TextDirection.ltr,
-          _ => null,
-        };
-        expect(firstStrongDirection(c[0] as String), want, reason: c[0]);
-      }
-    });
-
-    test('a subject skips its reply prefixes', () {
-      expect(
-        firstStrongDirection('Re: Fwd: مرحبا', subject: true),
-        TextDirection.rtl,
-      );
-      expect(firstStrongDirection('Re: مرحبا'), TextDirection.ltr);
-      expect(firstStrongDirection('Reunion', subject: true), TextDirection.ltr);
-    });
-
-    test('an email reads as its markup says, else as its text', () {
-      Readable mail(List<BodyBlock> blocks) => Readable(blocks: blocks);
-      const arabic = BodyBlock.text([BodySpan('مرحباً ماتيو')]);
-      const english = BodyBlock.text([BodySpan('Hi Matteo')]);
-      const marked = BodyBlock.text([BodySpan('Hi Matteo')], rtl: true);
-      expect(readingDirection(mail([arabic, english])), TextDirection.rtl);
-      expect(readingDirection(mail([english, arabic])), TextDirection.ltr);
-      expect(readingDirection(mail([marked])), TextDirection.rtl);
-      expect(
-        readingDirection(
-          mail([
-            const BodyBlock.text([BodySpan('2026')]),
-          ]),
-        ),
-        isNull,
-      );
-      expect(blockDirection(english, TextDirection.rtl), TextDirection.ltr);
-      expect(blockDirection(marked, TextDirection.ltr), TextDirection.rtl);
-      expect(
-        blockDirection(
-          const BodyBlock.text([BodySpan('—')]),
-          TextDirection.rtl,
-        ),
-        TextDirection.rtl,
-      );
-    });
-
+  group('names in the interface\'s sentences', () {
     testWidgets('names are isolated only where they could scramble', (
       tester,
     ) async {
@@ -328,6 +193,36 @@ void main() {
       expect(arabicInLtr, '\u2068ليلى\u2069');
       expect(latinInRtl, '\u2068Anna\u2069');
       expect(isolate(''), '');
+    });
+
+    testWidgets('every right-to-left script is isolated', (tester) async {
+      late BuildContext context;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Builder(
+            builder: (c) {
+              context = c;
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+      // Hebrew, Arabic, Syriac, Thaana, NKo, Arabic Extended, the Hebrew
+      // and Arabic presentation forms, Phoenician, Adlam and Arabic
+      // Mathematical, among Latin letters.
+      for (final r in [
+        0x05D0, 0x05F3, 0x0627, 0x061F, 0x0710, 0x0780, 0x07CA, 0x08A0, //
+        0xFB1D, 0xFB4F, 0xFB50, 0xFDFC, 0xFE70, 0xFEFC, //
+        0x10800, 0x10900, 0x10FFF, 0x1E800, 0x1E900, 0x1EE00, 0x1EFFF,
+      ]) {
+        final name = 'Anna ${String.fromCharCode(r)}';
+        final reason = r.toRadixString(16);
+        expect(bidiArg(context, name), '\u2068$name\u2069', reason: reason);
+      }
+      for (final name in ['Été', 'Ελλη', 'Анна', '日本語', 'नमस्ते', '👍 12']) {
+        expect(bidiArg(context, name), name);
+      }
     });
   });
 
@@ -387,7 +282,6 @@ void main() {
       );
       final text = tester.widget<Text>(find.byType(Text));
       expect(text.data, 'Bank\uFFFDgro.evil');
-      expect(text.textDirection, TextDirection.ltr);
     });
 
     testWidgets('a link\'s text keeps no override and is isolated', (
@@ -558,13 +452,7 @@ void main() {
     testWidgets('a spoofed subject opens with its override made visible', (
       tester,
     ) async {
-      await _pump(
-        tester,
-        size: _desktop,
-        rtl: false,
-        rtlMail: false,
-        spoofed: true,
-      );
+      await _pumpSpoofed(tester);
       expect(_bareOverrides(tester), isEmpty);
       await tester.tap(_row('Fattura \uFFFDtxt.exe'));
       await tester.pumpAndSettle();
@@ -578,13 +466,7 @@ void main() {
     testWidgets('newsletters show no override, from list to toast', (
       tester,
     ) async {
-      await _pump(
-        tester,
-        size: _desktop,
-        rtl: false,
-        rtlMail: false,
-        spoofed: true,
-      );
+      await _pumpSpoofed(tester);
       await tester.tap(find.text('Newsletters'));
       await tester.pumpAndSettle();
       expect(_bareOverrides(tester), isEmpty);
@@ -624,16 +506,18 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
         PiumaApp(
-          textDirection: TextDirection.rtl,
-          home: (_, _) => Material(
-            child: SingleChildScrollView(
-              child: PrivacySheet(
-                readable: const Readable(blocks: [], remoteImages: 1),
-                sender: 'PayPal\u2069\u202E moc.liame',
-                imagesShown: false,
-                onLoadOnce: () {},
-                onTrust: (_) {},
-                onBlockImages: (_) {},
+          home: (_, _) => Directionality(
+            textDirection: TextDirection.rtl,
+            child: Material(
+              child: SingleChildScrollView(
+                child: PrivacySheet(
+                  readable: const Readable(blocks: [], remoteImages: 1),
+                  sender: 'PayPal\u2069\u202E moc.liame',
+                  imagesShown: false,
+                  onLoadOnce: () {},
+                  onTrust: (_) {},
+                  onBlockImages: (_) {},
+                ),
               ),
             ),
           ),
@@ -646,274 +530,6 @@ void main() {
       expect(shown, 'Always trust \u2068PayPal\uFFFD\uFFFD moc.liame\u2069');
     });
   });
-
-  group('a right-to-left layout', () {
-    testWidgets('mirrors the phone inbox', (tester) async {
-      await _pump(tester, rtlMail: false);
-      final row = _rowRect(tester, 'Dinner on Friday?');
-      final subject = tester.getRect(_row('Dinner on Friday?'));
-      // The text starts on the right, after the picture.
-      expect(subject.right, greaterThan(row.center.dx));
-      expect(subject.right, lessThan(row.right - 50));
-      // The time sits at the left end of the name's line.
-      final time = tester.getRect(
-        find
-            .descendant(
-              of: find.ancestor(
-                of: _row('Dinner on Friday?'),
-                matching: find.byType(InboxRowTile),
-              ),
-              matching: find.text('09:42'),
-            )
-            .first,
-      );
-      expect(time.left, lessThan(row.center.dx));
-      // Compose floats at the bottom left.
-      expect(
-        tester.getCenter(find.byType(ComposeFab)).dx,
-        lessThan(_phone.width / 2),
-      );
-    });
-
-    testWidgets('a swipe toward the reading end (left) archives', (
-      tester,
-    ) async {
-      await _pump(tester, rtlMail: false);
-      await tester.drag(_row('Dinner on Friday?'), const Offset(-220, 0));
-      await tester.pumpAndSettle();
-      expect(_row('Dinner on Friday?'), findsNothing);
-      expect(find.text('Archived'), findsOneWidget);
-    });
-
-    testWidgets('a swipe to the right does not archive', (tester) async {
-      await _pump(tester, rtlMail: false);
-      await tester.drag(_row('Dinner on Friday?'), const Offset(220, 0));
-      await tester.pumpAndSettle();
-      expect(find.text('Archived'), findsNothing);
-    });
-
-    testWidgets('an open email turns to the next with a swipe right', (
-      tester,
-    ) async {
-      await _pump(tester, rtlMail: false);
-      final subjects = [
-        for (final t in tester.widgetList<InboxRowTile>(
-          find.byType(InboxRowTile),
-        ))
-          t.row.subject,
-      ];
-      await tester.tap(_row(subjects[1]));
-      await tester.pumpAndSettle();
-      String showing() =>
-          tester.widget<MailPager>(find.byType(MailPager)).row.subject;
-      expect(showing(), subjects[1]);
-      await tester.fling(find.byType(MailPager), const Offset(300, 0), 1000);
-      await tester.pumpAndSettle();
-      expect(showing(), subjects[2]);
-      await tester.fling(find.byType(MailPager), const Offset(-300, 0), 1000);
-      await tester.pumpAndSettle();
-      expect(showing(), subjects[1]);
-    });
-
-    testWidgets('the phone reader puts Back on the right', (tester) async {
-      await _pump(tester, rtlMail: false);
-      await tester.tap(_row('Dinner on Friday?'));
-      await tester.pumpAndSettle();
-      final back = find.bySemanticsLabel('Inbox').first;
-      expect(tester.getCenter(back).dx, greaterThan(_phone.width / 2));
-    });
-
-    testWidgets('mirrors the desktop: sidebar on the right, reader on the '
-        'left', (tester) async {
-      await _pump(tester, size: _desktop, rtlMail: false);
-      final list = tester.getRect(find.byType(MessageList));
-      final compose = tester.getCenter(find.text('Compose'));
-      expect(compose.dx, greaterThan(list.right));
-      await tester.tap(_row('Dinner on Friday?'));
-      await tester.pumpAndSettle();
-      final body = tester.getRect(find.byType(MessageBody));
-      expect(body.right, lessThan(list.left + 1));
-    });
-
-    testWidgets('settings rows start on the right', (tester) async {
-      await _pump(tester, size: _desktop, rtlMail: false);
-      await tester.tap(find.text('Settings'));
-      await tester.pumpAndSettle();
-      final title = tester.getRect(find.text('Appearance').last);
-      expect(title.center.dx, greaterThan(_desktop.width / 2));
-    });
-  });
-
-  group('mail reads its own way', () {
-    testWidgets('Arabic and Hebrew rows in an English inbox', (tester) async {
-      await _pump(tester, rtl: false);
-      expect(
-        _drawnDirection(tester, _row(DemoMailSource.arabicSubject)),
-        TextDirection.rtl,
-      );
-      expect(
-        _drawnDirection(tester, _row(DemoMailSource.hebrewSubject)),
-        TextDirection.rtl,
-      );
-      expect(
-        _drawnDirection(tester, _row('Dinner on Friday?')),
-        TextDirection.ltr,
-      );
-      // Lined up with the other rows all the same.
-      final row = _rowRect(tester, DemoMailSource.arabicSubject);
-      final subject = tester.getRect(_row(DemoMailSource.arabicSubject));
-      expect(subject.left, lessThan(row.center.dx));
-    });
-
-    testWidgets('an Arabic email opens right to left in an English app', (
-      tester,
-    ) async {
-      await _pump(tester, size: _desktop, rtl: false);
-      await tester.tap(_row(DemoMailSource.arabicSubject));
-      await tester.pumpAndSettle();
-      final body = _richTextContaining('هل يناسبك');
-      expect(body, findsOneWidget);
-      expect(
-        tester.renderObject<RenderParagraph>(body).textDirection,
-        TextDirection.rtl,
-      );
-      // The paragraph starts at the body's right edge.
-      final column = tester.getRect(find.byType(MessageBody));
-      expect(tester.getRect(body).right, closeTo(column.right, 2));
-      // The quote's bar is on its right too.
-      final quote = _richTextContaining('شكراً على الملفات');
-      expect(tester.getRect(quote).right, lessThan(column.right - 10));
-    });
-
-    testWidgets('a Hebrew email keeps its English line left to right', (
-      tester,
-    ) async {
-      await _pump(tester, size: _desktop, rtl: false);
-      await tester.tap(_row(DemoMailSource.hebrewSubject));
-      await tester.pumpAndSettle();
-      final hebrew = _richTextContaining('הסדנה מתחילה');
-      final english = _richTextContaining('Thanks for the files');
-      expect(
-        tester.renderObject<RenderParagraph>(hebrew).textDirection,
-        TextDirection.rtl,
-      );
-      expect(
-        tester.renderObject<RenderParagraph>(english).textDirection,
-        TextDirection.ltr,
-      );
-      final column = tester.getRect(find.byType(MessageBody));
-      expect(tester.getRect(english).left, closeTo(column.left, 2));
-    });
-
-    testWidgets('an English email reads left to right in an RTL app', (
-      tester,
-    ) async {
-      await _pump(tester, size: _desktop, rtlMail: false);
-      await tester.tap(_row('Dinner on Friday?'));
-      await tester.pumpAndSettle();
-      final body = _richTextContaining('Osteria del Ponte');
-      expect(
-        tester.renderObject<RenderParagraph>(body).textDirection,
-        TextDirection.ltr,
-      );
-    });
-
-    testWidgets('what is typed in compose reads its own way', (tester) async {
-      await _pump(tester, rtl: false, rtlMail: false);
-      await tester.tap(find.byType(ComposeFab));
-      await tester.pumpAndSettle();
-      final fields = find.descendant(
-        of: find.byType(ComposePane),
-        matching: find.byType(TextField),
-      );
-      final subject = fields.at(1);
-      final body = fields.at(2);
-      TextDirection? dir(Finder f) => tester.widget<TextField>(f).textDirection;
-      expect(dir(body), TextDirection.ltr);
-      await tester.enterText(body, 'مرحباً، أراك يوم الخميس');
-      await tester.pump();
-      expect(dir(body), TextDirection.rtl);
-      await tester.enterText(subject, 'Re: موعد');
-      await tester.pump();
-      expect(dir(subject), TextDirection.rtl);
-      await tester.enterText(body, 'Hello, مرحباً');
-      await tester.pump();
-      expect(dir(body), TextDirection.ltr);
-    });
-  });
-
-  for (final dark in [false, true]) {
-    final name = dark ? 'dark' : 'light';
-    testWidgets('rtl phone inbox golden $name', (tester) async {
-      await _pump(tester, dark: dark, rtlMail: false);
-      await expectLater(
-        find.byType(MaterialApp),
-        matchesGoldenFile('goldens/rtl_phone_inbox_$name.png'),
-      );
-    }, tags: ['golden']);
-
-    testWidgets('rtl desktop reader golden $name', (tester) async {
-      await _pump(tester, size: _desktop, dark: dark, rtlMail: false);
-      await tester.tap(_row('Dinner on Friday?'));
-      await tester.pumpAndSettle();
-      await expectLater(
-        find.byType(MaterialApp),
-        matchesGoldenFile('goldens/rtl_desktop_reader_$name.png'),
-      );
-    }, tags: ['golden']);
-  }
-
-  for (final (kind, size) in [('desktop', _desktop), ('phone', _phone)]) {
-    testWidgets('$kind PDF pages turn the same way by button and key', (
-      tester,
-    ) async {
-      await _pump(tester, size: size, rtlMail: false);
-      await tester.tap(find.text('Mockup v3 review').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('mockup-v3.pdf').first);
-      await tester.pumpAndSettle();
-      expect(find.byType(AttachPreview), findsOneWidget);
-      final prev = find.bySemanticsLabel('Previous page');
-      final next = find.bySemanticsLabel('Next page');
-      // Physical, like the swipe and the arrow keys: previous on the
-      // left pointing left, next on the right pointing right.
-      expect(tester.getCenter(prev).dx, lessThan(tester.getCenter(next).dx));
-      for (final button in [prev, next]) {
-        final flipped = find.descendant(
-          of: button,
-          matching: find.byWidgetPredicate(
-            (w) => w is Transform && w.transform.storage[0] < 0,
-          ),
-        );
-        expect(flipped, findsNothing);
-      }
-      expect(find.text('Page 1 of 2'), findsOneWidget);
-      await tester.tap(next);
-      await tester.pumpAndSettle();
-      expect(find.text('Page 2 of 2'), findsOneWidget);
-      if (kind == 'desktop') {
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
-        await tester.pumpAndSettle();
-        expect(find.text('Page 1 of 2'), findsOneWidget);
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-        await tester.pumpAndSettle();
-        expect(find.text('Page 2 of 2'), findsOneWidget);
-      }
-      await tester.tap(prev);
-      await tester.pumpAndSettle();
-      expect(find.text('Page 1 of 2'), findsOneWidget);
-    });
-  }
-
-  testWidgets('rtl phone compose golden', (tester) async {
-    await _pump(tester, rtlMail: false);
-    await tester.tap(find.byType(ComposeFab));
-    await tester.pumpAndSettle();
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/rtl_phone_compose_light.png'),
-    );
-  }, tags: ['golden']);
 
   group('a selection over paragraphs', () {
     // Plain text as a server sends it, and the blocks the reader draws.
@@ -988,33 +604,6 @@ void main() {
       ],
     );
 
-    testWidgets('right to left, through links, without isolates', (
-      tester,
-    ) async {
-      final copied = _clipboard(tester);
-      await _body(tester, arabic);
-      final first = _richTextContaining('مرحبا');
-      final last = _richTextContaining('شكرا');
-      expect(
-        tester.widget<RichText>(last).text.toPlainText(),
-        'شكرا \u2068example.org\u2069 جزيلا',
-      );
-      // From "صديقي" to the middle of the last link ("exam", after the
-      // reader's FSI).
-      await _drag(tester, _at(tester, first, 9), _at(tester, last, 10));
-      const picked = 'صديقي العزيز\n\nزر bank.example اليوم\n\nشكرا exam';
-      expect(readerSelection.value, picked);
-      await _ctrlC(tester);
-      expect(copied, [picked]);
-      for (final c in ['\u2066', '\u2067', '\u2068', '\u2069']) {
-        expect(copied.single, isNot(contains(c)));
-      }
-      expect(
-        quoteSource(arabicPlain, readerSelection.value, trim: true),
-        picked,
-      );
-    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
-
     testWidgets('on a phone, Select all copies every paragraph', (
       tester,
     ) async {
@@ -1068,91 +657,6 @@ void main() {
       expect(readerSelection.value, picked);
       await _ctrlC(tester);
       expect(copied, [picked]);
-    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
-
-    // Right to left the marker sits on the right, after the words on
-    // screen; a copy still starts with it, as the body's text does.
-    const arabicList = Readable(
-      blocks: [
-        BodyBlock.text([BodySpan('أحضر معك:')]),
-        BodyBlock(
-          kind: BlockKind.listItem,
-          level: 1,
-          marker: '•',
-          spans: [BodySpan('خبز طازج')],
-        ),
-        BodyBlock(
-          kind: BlockKind.listItem,
-          level: 1,
-          marker: '•',
-          spans: [
-            BodySpan('حليب من '),
-            BodySpan('shop.example', link: 'https://shop.example/'),
-            BodySpan(' اليوم'),
-          ],
-        ),
-      ],
-    );
-    const arabicListPlain =
-        'أحضر معك:\n'
-        '\n'
-        '• خبز طازج\n'
-        '• حليب من shop.example اليوم';
-
-    testWidgets('right to left, a list item copies marker first', (
-      tester,
-    ) async {
-      final copied = _clipboard(tester);
-      await _body(tester, arabicList);
-      final first = _richTextContaining('أحضر');
-      final last = _richTextContaining('حليب');
-      final length = tester
-          .renderObject<RenderParagraph>(last)
-          .text
-          .toPlainText()
-          .length;
-      // From the first letter to the last one, on the left. (Past the
-      // text, on its left, Flutter takes a point as before it.)
-      await _drag(
-        tester,
-        _at(tester, first, 0) - const Offset(1, 0),
-        _at(tester, last, length),
-      );
-      const picked = 'أحضر معك:\n\n• خبز طازج\n\n• حليب من shop.example اليوم';
-      expect(readerSelection.value, picked);
-      await _ctrlC(tester);
-      expect(copied, [picked]);
-      for (final c in ['\u2066', '\u2067', '\u2068', '\u2069']) {
-        expect(copied.single, isNot(contains(c)));
-      }
-      // A reply quotes just that, not the whole message.
-      expect(
-        quoteSource(arabicListPlain, readerSelection.value, trim: true),
-        picked,
-      );
-    }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
-
-    testWidgets('right to left, one list item from the line above', (
-      tester,
-    ) async {
-      final copied = _clipboard(tester);
-      await _body(tester, arabicList);
-      final first = _richTextContaining('أحضر');
-      final bread = _richTextContaining('خبز');
-      // From the end of the line above, on its left, to the end of the
-      // first item.
-      await _drag(
-        tester,
-        _at(tester, first, 'أحضر معك:'.length),
-        _at(tester, bread, 'خبز طازج'.length),
-      );
-      expect(readerSelection.value, '• خبز طازج');
-      await _ctrlC(tester);
-      expect(copied, ['• خبز طازج']);
-      expect(
-        quoteSource(arabicListPlain, readerSelection.value, trim: true),
-        '• خبز طازج',
-      );
     }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
     // A reply in a thread: the reader shows quoted lines without their
