@@ -606,86 +606,101 @@ class _SearchPanelState extends State<SearchPanel> {
           },
         },
       },
-      child: Semantics(
-        scopesRoute: true,
-        explicitChildNodes: true,
-        label: l.searchAllAccounts,
-        child: widget.phone
-            ? ColoredBox(
-                color: c.surface,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _phoneHeader(context),
-                    Expanded(child: _resultList(context, words)),
-                  ],
-                ),
-              )
-            : Container(
-                constraints: const BoxConstraints(maxWidth: 1140),
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
+      // Tab goes round the panel's own controls, never to the inbox under
+      // it: the field and its filters, the results, then the preview.
+      child: FocusScope(
+        child: Semantics(
+          scopesRoute: true,
+          explicitChildNodes: true,
+          label: l.searchAllAccounts,
+          child: widget.phone
+              ? ColoredBox(
                   color: c.surface,
-                  borderRadius: BorderRadius.circular(PiumaRadius.panel),
-                  border: Border.all(color: c.line),
-                  boxShadow: [
-                    BoxShadow(
-                      color: c.shadow,
-                      offset: const Offset(0, 18),
-                      blurRadius: 50,
-                      spreadRadius: -24,
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _header(context),
-                    Expanded(
-                      // A narrow window drops the preview; Enter opens.
-                      child: LayoutBuilder(
-                        builder: (context, box) => box.maxWidth < 820
-                            ? _resultList(context, words)
-                            : Row(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Container(
-                                    width: 420,
-                                    decoration: BoxDecoration(
-                                      border: BorderDirectional(
-                                        end: BorderSide(color: c.line),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      FocusTraversalGroup(child: _phoneHeader(context)),
+                      Expanded(
+                        child: FocusTraversalGroup(
+                          child: _resultList(context, words),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : Container(
+                  constraints: const BoxConstraints(maxWidth: 1140),
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: c.surface,
+                    borderRadius: BorderRadius.circular(PiumaRadius.panel),
+                    border: Border.all(color: c.line),
+                    boxShadow: [
+                      BoxShadow(
+                        color: c.shadow,
+                        offset: const Offset(0, 18),
+                        blurRadius: 50,
+                        spreadRadius: -24,
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      FocusTraversalGroup(child: _header(context)),
+                      Expanded(
+                        // A narrow window drops the preview; Enter opens.
+                        child: LayoutBuilder(
+                          builder: (context, box) => box.maxWidth < 820
+                              ? FocusTraversalGroup(
+                                  child: _resultList(context, words),
+                                )
+                              : Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Container(
+                                      width: 420,
+                                      decoration: BoxDecoration(
+                                        border: BorderDirectional(
+                                          end: BorderSide(color: c.line),
+                                        ),
+                                      ),
+                                      child: FocusTraversalGroup(
+                                        child: _resultList(context, words),
                                       ),
                                     ),
-                                    child: _resultList(context, words),
-                                  ),
-                                  Expanded(
-                                    child: current == null
-                                        ? Center(
-                                            child: Text(
-                                              l.noMessageToShow,
-                                              style: PiumaType.body.copyWith(
-                                                color: c.muted,
+                                    Expanded(
+                                      child: current == null
+                                          ? Center(
+                                              child: Text(
+                                                l.noMessageToShow,
+                                                style: PiumaType.body.copyWith(
+                                                  color: c.muted,
+                                                ),
+                                              ),
+                                            )
+                                          : FocusTraversalGroup(
+                                              child: _Preview(
+                                                key: ValueKey(current.row.key),
+                                                source: widget.source,
+                                                hit: current,
+                                                words: words,
+                                                onOpen: widget.onOpen,
+                                                onReply: widget.onReply,
+                                                onArchive: widget.onArchive,
                                               ),
                                             ),
-                                          )
-                                        : _Preview(
-                                            key: ValueKey(current.row.key),
-                                            source: widget.source,
-                                            hit: current,
-                                            words: words,
-                                            onOpen: widget.onOpen,
-                                            onReply: widget.onReply,
-                                            onArchive: widget.onArchive,
-                                          ),
-                                  ),
-                                ],
-                              ),
+                                    ),
+                                  ],
+                                ),
+                        ),
                       ),
-                    ),
-                    _footer(context),
-                  ],
+                      _footer(context),
+                    ],
+                  ),
                 ),
-              ),
+        ),
       ),
     );
   }
@@ -769,15 +784,11 @@ class _SearchPanelState extends State<SearchPanel> {
                   ),
                 ],
                 const SizedBox(width: 10),
-                Semantics(
-                  button: true,
-                  label: l.close,
-                  child: GestureDetector(
-                    onTap: widget.onClose,
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: _Kbd('esc', boxed: true),
-                    ),
+                PiumaPressable(
+                  onTap: widget.onClose,
+                  semanticLabel: l.close,
+                  child: const ExcludeSemantics(
+                    child: _Kbd('esc', boxed: true),
                   ),
                 ),
               ],

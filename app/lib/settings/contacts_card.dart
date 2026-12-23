@@ -6,12 +6,14 @@ import 'package:intl/intl.dart';
 import '../design/motion.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
+import '../inbox/civil_date.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/bidi.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/switch.dart';
+import 'saving.dart';
 
 /// An account's Contacts card (`ContactsAccountToApprove`,
 /// `ContactsStatesToApprove`): its address book, found with the account's
@@ -91,8 +93,9 @@ class _ContactsCardState extends State<ContactsCard> {
   /// say), not a spinner for ever: the address can be typed instead.
   Future<void> _look(
     ContactsStatus s,
-    Future<ContactsStatus> Function() ask,
-  ) async {
+    Future<ContactsStatus> Function() ask, {
+    ContactsStatus? before,
+  }) async {
     var failed = false;
     await _run(s.copyWith(state: ContactsState.looking), () async {
       try {
@@ -101,7 +104,7 @@ class _ContactsCardState extends State<ContactsCard> {
         failed = true;
         rethrow;
       }
-    });
+    }, before: before);
     final now = _status;
     if (!mounted || now == null) return;
     if (now.state == ContactsState.unknown ||
@@ -141,38 +144,60 @@ class _ContactsCardState extends State<ContactsCard> {
   /// Requests of the card's own still on their way.
   int _waiting = 0;
 
+  /// Shows [showing] until `ask` answers. When it fails the card says what
+  /// the engine has, or [before] if that can't be read either.
   Future<void> _run(
     ContactsStatus showing,
-    Future<ContactsStatus> Function() ask,
-  ) async {
+    Future<ContactsStatus> Function() ask, {
+    ContactsStatus? before,
+  }) async {
     _show(showing);
     _waiting++;
     final s = await _safe(ask);
     _waiting--;
     if (!mounted) return;
-    _show(s ?? await _safe(() => widget.source.contactsStatus(_id)) ?? showing);
+    final next = s ?? await _safe(() => widget.source.contactsStatus(_id));
+    if (mounted) _show(next ?? before ?? showing);
   }
 
-  void _turn(bool on) {
+  /// The switch: when it can't be saved it goes back, and says so.
+  Future<void> _turn(bool on) async {
     final s = _status;
     if (s == null) return;
     _changing = false;
-    if (on) {
-      _look(s, () => widget.source.setContactsOn(_id, true));
-      return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final text = AppLocalizations.of(context).settingNotSaved;
+    var failed = false;
+    Future<ContactsStatus> ask() async {
+      try {
+        return await widget.source.setContactsOn(_id, on);
+      } catch (_) {
+        failed = true;
+        rethrow;
+      }
     }
-    _run(
-      // As the engine will say: an account that reads its provider's
-      // server still names it.
-      ContactsStatus(
-        state: ContactsState.off,
-        domain: s.domain,
-        provider: s.provider,
-        server: s.provider.isEmpty ? '' : s.server,
-        via: s.provider.isEmpty ? ContactsVia.account : s.via,
-      ),
-      () => widget.source.setContactsOn(_id, false),
-    );
+
+    if (on) {
+      await _look(s, ask, before: s);
+    } else {
+      await _run(
+        // As the engine will say: an account that reads its provider's
+        // server still names it.
+        ContactsStatus(
+          state: ContactsState.off,
+          domain: s.domain,
+          provider: s.provider,
+          server: s.provider.isEmpty ? '' : s.server,
+          via: s.provider.isEmpty ? ContactsVia.account : s.via,
+        ),
+        ask,
+        before: s,
+      );
+    }
+    if (!failed) return;
+    // Turned on but nothing found, say, is not a change that was lost.
+    final off = _status?.state == ContactsState.off;
+    if (!mounted || off == on) settingsNotice(messenger, text);
   }
 
   void _sync() {
@@ -231,10 +256,9 @@ class _ContactsCardState extends State<ContactsCard> {
     final minutes = now.difference(at).inMinutes;
     if (minutes < 1) return l.accountJustNow;
     if (minutes < 60) return l.accountMinutesAgo(minutes);
-    final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(at.year, at.month, at.day);
-    if (day == today) return l.accountAtTime(DateFormat.Hm(locale).format(at));
-    if (today.difference(day).inDays == 1) return l.contactsYesterday;
+    final days = civilDaysBetween(at, now);
+    if (days == 0) return l.accountAtTime(DateFormat.Hm(locale).format(at));
+    if (days == 1) return l.contactsYesterday;
     return l.contactsOnDate(DateFormat('d MMM', locale).format(at));
   }
 
@@ -307,7 +331,7 @@ class _ContactsCardState extends State<ContactsCard> {
         children.add(_StateLine(busy: true, text: l.contactsLooking(where)));
       case ContactsState.syncing:
         children.addAll([
-          const SizedBox(height: 12),
+          const SizedBox(height: 12 - _switchRoom),
           _StateLine(
             busy: true,
             text: s.total > 0
@@ -317,7 +341,7 @@ class _ContactsCardState extends State<ContactsCard> {
         ]);
       case ContactsState.on:
         children.addAll([
-          const SizedBox(height: 12),
+          const SizedBox(height: 12 - _switchRoom),
           _StateLine(
             dot: c.ok,
             text: switch (s.syncedAt) {
@@ -344,7 +368,7 @@ class _ContactsCardState extends State<ContactsCard> {
           _ => l.contactsCantReach(server),
         };
         children.addAll([
-          const SizedBox(height: 12),
+          const SizedBox(height: 12 - _switchRoom),
           _StateLine(
             dot: c.warn,
             color: c.warn,
@@ -384,14 +408,10 @@ class _ContactsCardState extends State<ContactsCard> {
                 : l.contactsProviderOkNote(provider),
             style: PiumaType.small.copyWith(color: c.muted),
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              _SoftButton(
-                label: declined ? l.contactsTryAgain : l.contactsAllowInBrowser,
-                onTap: _allowing ? null : _allow,
-              ),
-            ],
+          const SizedBox(height: 10 - _SoftButton.room),
+          _SoftButton(
+            label: declined ? l.contactsTryAgain : l.contactsAllowInBrowser,
+            onTap: _allowing ? null : _allow,
           ),
         ]);
       case ContactsState.notFound when ownServer:
@@ -420,11 +440,7 @@ class _ContactsCardState extends State<ContactsCard> {
               l.contactsNotFoundShort(domain),
               style: PiumaType.body.copyWith(color: c.fg),
             ),
-            const SizedBox(height: 4),
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: _Link(l.contactsEnterAddress, _openSheet),
-            ),
+            _Links([_Link(l.contactsEnterAddress, _openSheet)]),
           ]);
         } else {
           children.addAll([
@@ -484,12 +500,24 @@ class _ContactsCardState extends State<ContactsCard> {
       ]);
     }
 
+    // Links and buttons at the foot bring their own room, inside their
+    // targets, as the switch does at the top.
+    final foot = switch (children.last) {
+      _Links() || _AddressForm() || _SoftButton() => _SoftButton.room,
+      _ when s.state == ContactsState.off => _switchRoom,
+      _ => 0.0,
+    };
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: Semantics(
         container: true,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: EdgeInsets.fromLTRB(
+            14,
+            12 - (hasSwitch ? _switchRoom : 0),
+            14,
+            12 - foot,
+          ),
           decoration: BoxDecoration(
             color: c.surface,
             border: Border.all(color: c.line),
@@ -505,6 +533,9 @@ class _ContactsCardState extends State<ContactsCard> {
   }
 }
 
+/// What the switch's target adds above and below its row of text.
+const _switchRoom = 4.0;
+
 /// "CONTACTS", as the Connection card's label.
 class _Cap extends StatelessWidget {
   const _Cap(this.text);
@@ -518,7 +549,7 @@ class _Cap extends StatelessWidget {
       child: Text(
         text.toUpperCase(),
         style: PiumaType.small.copyWith(
-          fontSize: 12,
+          fontSize: PiumaFontSize.label,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.72,
           color: c.muted,
@@ -582,7 +613,11 @@ class _Mono extends StatelessWidget {
     final c = PiumaTheme.of(context);
     return Text(
       text,
-      style: PiumaType.mono.copyWith(fontSize: 12, height: 1.5, color: c.muted),
+      style: PiumaType.mono.copyWith(
+        fontSize: PiumaFontSize.label,
+        height: 1.5,
+        color: c.muted,
+      ),
     );
   }
 }
@@ -593,10 +628,7 @@ class _Links extends StatelessWidget {
   final List<Widget> links;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 4),
-    child: Wrap(spacing: 20, children: links),
-  );
+  Widget build(BuildContext context) => Wrap(spacing: 20, children: links);
 }
 
 class _Link extends StatelessWidget {
@@ -612,6 +644,8 @@ class _Link extends StatelessWidget {
     return PiumaPressable(
       onTap: onTap,
       semanticLabel: label,
+      target: PiumaTouch.target,
+      targetAlign: AlignmentDirectional.centerStart,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: ExcludeSemantics(
@@ -893,7 +927,6 @@ class _AddressFormState extends State<_AddressForm>
           onSubmitted: go,
         ),
         ...otherFields(l),
-        const SizedBox(height: 8),
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
@@ -917,7 +950,7 @@ class _AddressFormState extends State<_AddressForm>
             liveRegion: true,
             child: Text(e, style: PiumaType.small.copyWith(color: c.danger)),
           ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 2),
         Row(
           children: [
             _SoftButton(label: l.contactsConnect, onTap: busy ? null : go),
@@ -1009,7 +1042,6 @@ class _AddressSheetState extends State<_AddressSheet>
               style: PiumaType.small.copyWith(color: c.muted),
             ),
           ],
-          const SizedBox(height: 2),
           _Link(
             other ? l.contactsAccountSignIn : l.contactsOtherSignIn,
             () => setState(() => other = !other),
@@ -1020,7 +1052,7 @@ class _AddressSheetState extends State<_AddressSheet>
               liveRegion: true,
               child: Text(e, style: PiumaType.small.copyWith(color: c.danger)),
             ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 6),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
@@ -1046,6 +1078,10 @@ class _AddressSheetState extends State<_AddressSheet>
 class _SoftButton extends StatelessWidget {
   const _SoftButton({required this.label, required this.onTap});
 
+  /// The empty room above and below the button, inside its target.
+  static const room = (PiumaTouch.target - _height) / 2;
+  static const _height = 34.0;
+
   final String label;
   final VoidCallback? onTap;
 
@@ -1055,9 +1091,10 @@ class _SoftButton extends StatelessWidget {
     return PiumaPressable(
       onTap: onTap,
       semanticLabel: label,
+      target: PiumaTouch.target,
       child: ExcludeSemantics(
         child: Container(
-          height: 34,
+          height: _height,
           padding: const EdgeInsets.symmetric(horizontal: 14),
           alignment: Alignment.center,
           decoration: BoxDecoration(

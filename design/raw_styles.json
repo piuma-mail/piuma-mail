@@ -42,8 +42,8 @@
     "radius": 4
   },
   "inbox/attachments.dart": {
-    "fontSize": 14,
-    "radius": 7
+    "fontSize": 3,
+    "radius": 6
   },
   "inbox/found_date.dart": {
     "fontSize": 1
@@ -66,8 +66,8 @@
     "radius": 1
   },
   "inbox/invite_card.dart": {
-    "fontSize": 12,
-    "radius": 4
+    "fontSize": 6,
+    "radius": 2
   },
   "inbox/labels.dart": {
     "fontSize": 4,
@@ -94,8 +94,7 @@
     "radius": 3
   },
   "inbox/newsletters.dart": {
-    "fontSize": 18,
-    "radius": 1
+    "fontSize": 4
   },
   "inbox/phone_parts.dart": {
     "fontSize": 10,
@@ -247,21 +246,18 @@
     "radius": 2
   },
   "settings/account_page.dart": {
-    "fontSize": 4
+    "fontSize": 1
   },
   "settings/appearance_page.dart": {
     "fontSize": 7,
     "radius": 2
-  },
-  "settings/away_page.dart": {
-    "fontSize": 2
   },
   "settings/calendars_page.dart": {
     "fontSize": 10,
     "radius": 9
   },
   "settings/contacts_card.dart": {
-    "fontSize": 3,
+    "fontSize": 1,
     "radius": 1
   },
   "settings/groups_page.dart": {
@@ -297,10 +293,6 @@
   },
   "settings/templates_page.dart": {
     "fontSize": 2
-  },
-  "settings/transfer_page.dart": {
-    "fontSize": 1,
-    "radius": 1
   },
   "updates/updates_group.dart": {
     "fontSize": 4

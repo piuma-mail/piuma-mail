@@ -2818,6 +2818,12 @@ abstract class AppLocalizations {
   /// **'No newsletters'**
   String get newslettersEmpty;
 
+  /// No description provided for @newslettersFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t show your newsletters.'**
+  String get newslettersFailed;
+
   /// No description provided for @newslettersToRead.
   ///
   /// In en, this message translates to:
@@ -3052,6 +3058,12 @@ abstract class AppLocalizations {
   /// **'Parcels, spending, trips and more show up here, read on this device from their emails.'**
   String get vaultEmpty;
 
+  /// No description provided for @vaultFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t show your Vault.'**
+  String get vaultFailed;
+
   /// No description provided for @folderAttachments.
   ///
   /// In en, this message translates to:
@@ -3195,6 +3207,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Files you receive show up here, from every account.'**
   String get attachmentsEmpty;
+
+  /// No description provided for @attachmentsFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t show your files.'**
+  String get attachmentsFailed;
 
   /// No description provided for @attachmentsNoMatch.
   ///

@@ -3,10 +3,14 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:piuma_mail/inbox/attachments.dart';
 import 'package:piuma_mail/inbox/civil_date.dart';
 import 'package:piuma_mail/inbox/found_date.dart';
+import 'package:piuma_mail/inbox/invite_card.dart';
+import 'package:piuma_mail/inbox/newsletters.dart';
 import 'package:piuma_mail/inbox/sections.dart';
 import 'package:piuma_mail/l10n/app_localizations_en.dart';
+import 'package:piuma_mail/mail/mail_source.dart';
 
 /// Runs [body] with this process's clock set in [zone]: the days clocks
 /// change exist only in the zones that change them.
@@ -154,4 +158,31 @@ void main() {
       DateTime.utc(2025, 12, 31),
     );
   });
+
+  test('files, newsletters and all-day invites keep their day', () {
+    _in('Europe/Rome', () {
+      // Monday, right after the 23-hour Sunday.
+      final now = DateTime(2026, 3, 30, 9);
+      final saturday = DateTime(2026, 3, 28, 23);
+      final sunday = DateTime(2026, 3, 29, 0, 10);
+      expect(fileWhen(l, sunday, now, 'en'), l.dayYesterday);
+      expect(newsletterDay(l, sunday, now, 'en'), l.dayYesterday);
+      expect(fileWhen(l, saturday, now, 'en'), 'Sat');
+      expect(newsletterDay(l, saturday, now, 'en'), 'Sat');
+
+      // The 25-hour Sunday, all day, without an end of its own.
+      final day = DateTime(2026, 10, 25);
+      final url = googleCalendarTemplateUrl(
+        MailInvite(
+          method: InviteMethod.request,
+          uid: 'x',
+          summary: 'Open day',
+          start: day,
+          end: day,
+          allDay: true,
+        ),
+      );
+      expect(url.queryParameters['dates'], '20261025/20261026');
+    });
+  }, skip: Platform.isWindows ? 'needs setenv and tzset' : false);
 }

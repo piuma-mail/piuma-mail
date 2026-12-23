@@ -703,7 +703,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     ),
                                   ),
                                 ),
-                                const SizedBox(height: 18),
+                                const SizedBox(
+                                  height: 18 - SettingsBackLink.room,
+                                ),
                                 GroupsPage(source: widget.source),
                               ],
                             ),

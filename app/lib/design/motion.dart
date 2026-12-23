@@ -166,13 +166,14 @@ class _PiumaEnterState extends State<PiumaEnter>
       child: RepaintBoundary(child: widget.child),
       builder: (context, child) {
         final v = _c.value;
-        if (v == 1) return child!;
         // The fade is done in [PiumaMotion.enter]; the rise settles later.
         final fadeAt =
             PiumaMotion.enter.inMicroseconds /
             PiumaMotion.spatial.inMicroseconds;
         final fade = PiumaMotion.curve.transform((v / fadeAt).clamp(0, 1));
         final rise = PiumaSprings.spatial.transform(v);
+        // The same widgets once it has ended: taking them away would build
+        // the child again from scratch, losing its state.
         return Opacity(
           opacity: fade,
           child: Transform.translate(

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:piuma_mail/design/motion.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/mail_source.dart';
@@ -87,6 +88,28 @@ class _CountingServer extends DemoMailSource {
     asked++;
     return super.searchServer(query, limit: limit);
   }
+}
+
+/// What holds the focus in the search: its field, or a control's label (a
+/// result's after "row "). Null outside the search.
+String? _focused() {
+  final context = FocusManager.instance.primaryFocus?.context;
+  if (context?.findAncestorWidgetOfExactType<SearchPanel>() == null) {
+    return null;
+  }
+  if (context!.findAncestorWidgetOfExactType<TextField>() != null) {
+    return 'field';
+  }
+  var row = false;
+  context.visitAncestorElements((e) {
+    row = row || '${e.widget.runtimeType}' == '_ResultRow';
+    return e.widget is! SearchPanel;
+  });
+  final label =
+      context.findAncestorWidgetOfExactType<PiumaPressable>()?.semanticLabel ??
+      context.findAncestorWidgetOfExactType<PiumaButton>()?.label ??
+      '$context';
+  return row ? 'row $label' : label;
 }
 
 void main() {
@@ -663,5 +686,83 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
       });
     }
+  });
+
+  for (final (name, size) in [
+    ('desktop', const Size(1440, 900)),
+    ('narrow window', const Size(1440, 900)),
+    ('phone', const Size(390, 844)),
+  ]) {
+    testWidgets('Tab goes through the search’s controls in order: $name', (
+      tester,
+    ) async {
+      final phone = name == 'phone';
+      await _pump(tester, DemoMailSource(now: _now), size: size);
+      await tester.tap(find.textContaining('Search').first);
+      await tester.pumpAndSettle();
+      if (name == 'narrow window') {
+        // Too narrow for the preview.
+        tester.view.physicalSize = const Size(840, 900);
+        await tester.pumpAndSettle();
+      }
+      await _type(tester, 'quote');
+      expect(_focused(), 'field');
+
+      final seen = <String>[];
+      for (var i = 0; i < 60; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        final at = _focused();
+        // Never to the inbox under it.
+        expect(at, isNotNull, reason: 'after $seen');
+        if (at == 'field') break;
+        seen.add(at!);
+      }
+      expect(_focused(), 'field', reason: 'all the way round: $seen');
+      int at(String label) {
+        final i = seen.indexWhere((s) => s.contains(label));
+        expect(i, isNonNegative, reason: '$label in $seen');
+        return i;
+      }
+
+      // The header: what closes it, then the filters.
+      expect(at(phone ? 'Cancel' : 'Close'), lessThan(at('Attachments')));
+      expect(at('Attachments'), lessThan(at('Last month')));
+      expect(at('Last month'), lessThan(at('Unread')));
+      // Then every result, then the preview's buttons.
+      final rows = [
+        for (final (i, s) in seen.indexed)
+          if (s.startsWith('row ')) i,
+      ];
+      expect(rows.length, greaterThan(1), reason: '$seen');
+      expect(rows.first, greaterThan(at('Unread')));
+      expect(rows.last - rows.first, rows.length - 1, reason: '$seen');
+      if (name == 'desktop') {
+        expect(at('Reply'), greaterThan(rows.last));
+        expect(at('Archive'), greaterThan(at('Reply')));
+      }
+
+      // And back.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(_focused(), seen.last);
+    });
+  }
+
+  testWidgets('esc in the search is reached and pressed by keyboard', (
+    tester,
+  ) async {
+    await _pump(tester, DemoMailSource(now: _now));
+    await _open(tester);
+    for (var i = 0; i < 10 && _focused() != 'Close'; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+    }
+    expect(_focused(), 'Close');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchPanel), findsNothing);
   });
 }

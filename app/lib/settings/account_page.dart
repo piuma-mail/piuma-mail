@@ -19,6 +19,7 @@ import '../widgets/switch.dart';
 import '../widgets/text_field.dart';
 import 'contacts_card.dart';
 import 'quota_card.dart';
+import 'saving.dart';
 import '../widgets/bidi.dart';
 
 /// An account's details, as on `FeaturesToApprove` (section 2): its name,
@@ -57,12 +58,19 @@ class AccountPage extends StatefulWidget {
 }
 
 class _AccountPageState extends State<AccountPage> {
-  late MailAccount _account = widget.account;
+  /// The account as the page shows it; a change that can't be saved goes
+  /// back.
+  late final _saved = SavedSetting(widget.account);
+  MailAccount get _account => _saved.value;
+
+  /// For a change still waiting as the page goes.
+  ScaffoldMessengerState? _messenger;
+  late AppLocalizations _l;
   late final _name = TextEditingController(text: _account.name);
   late final _senderName = TextEditingController(text: _account.senderName);
   AccountServers? _servers;
   MailSignature? _signature;
-  bool _alert = true;
+  var _alert = SavedSetting(true);
 
   /// The away message, once the server says it takes one.
   AwayMessage? _away;
@@ -95,12 +103,19 @@ class _AccountPageState extends State<AccountPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+    _l = AppLocalizations.of(context);
+  }
+
+  @override
   void dispose() {
     widget.source.status.removeListener(_statusChanged);
     _clock?.cancel();
     if (_saveTimer?.isActive ?? false) {
       _saveTimer!.cancel();
-      _save();
+      unawaited(_saveLast());
     }
     _name.dispose();
     _senderName.dispose();
@@ -126,7 +141,7 @@ class _AccountPageState extends State<AccountPage> {
       if (!mounted) return;
       setState(() {
         _servers = servers;
-        _alert = alert;
+        _alert = SavedSetting(alert);
         _signature = signatures
             .where((s) => s.accountId == id && s.forNew)
             .firstOrNull;
@@ -158,7 +173,10 @@ class _AccountPageState extends State<AccountPage> {
     }
   }
 
+  bool _filling = false;
+
   void _typed() {
+    if (_filling) return;
     if (_name.text == _account.name &&
         _senderName.text == _account.senderName) {
       return;
@@ -167,40 +185,60 @@ class _AccountPageState extends State<AccountPage> {
     _saveTimer = Timer(_saveDelay, _save);
   }
 
-  void _save() {
+  /// The account with what is typed, and [color] when one was picked.
+  MailAccount _changed([Color? color]) {
     final name = _name.text.trim();
-    _account = MailAccount(
+    return MailAccount(
       id: _account.id,
       // An account always has a name: an empty one keeps the last.
       name: name.isEmpty ? _account.name : name,
       email: _account.email,
-      color: _account.color,
+      color: color ?? _account.color,
       senderName: _senderName.text.trim(),
     );
-    unawaited(
-      widget.source.updateAccount(_account).catchError((_) => _account),
-    );
-    if (mounted) setState(() {});
   }
 
-  void _pickColor(Color color) {
+  void _save([Color? color]) {
     _saveTimer?.cancel();
-    setState(() {
-      _account = MailAccount(
-        id: _account.id,
-        name: _account.name,
-        email: _account.email,
-        color: color,
-        senderName: _account.senderName,
-      );
-    });
-    _save();
+    final next = _changed(color);
+    unawaited(
+      _saved.change(
+        context,
+        next,
+        setState: (change) {
+          setState(change);
+          // It went back: the fields too, unless they are being typed in.
+          if (!identical(_account, next) && !(_saveTimer?.isActive ?? false)) {
+            _filling = true;
+            _name.text = _account.name;
+            _senderName.text = _account.senderName;
+            _filling = false;
+          }
+        },
+        save: widget.source.updateAccount,
+      ),
+    );
   }
 
-  Future<void> _setAlert(bool on) async {
-    setState(() => _alert = on);
-    await widget.source.setSignInAlert(_account.id, on);
+  /// What was typed last, saved as the page goes: there is nothing to put
+  /// back any more, only to say.
+  Future<void> _saveLast() async {
+    final (messenger, text) = (_messenger, _l.settingNotSaved);
+    try {
+      await widget.source.updateAccount(_changed());
+    } catch (_) {
+      settingsNotice(messenger, text);
+    }
   }
+
+  void _pickColor(Color color) => _save(color);
+
+  Future<void> _setAlert(bool on) => _alert.change(
+    context,
+    on,
+    setState: setState,
+    save: (on) => widget.source.setSignInAlert(_account.id, on),
+  );
 
   Future<void> _editServers() async {
     final servers = _servers;
@@ -281,7 +319,7 @@ class _AccountPageState extends State<AccountPage> {
     final failed =
         widget.source.status.value.failed.contains(_account.id) ||
         health.failedSince != null;
-    final rowHeight = phone ? 52.0 : 46.0;
+    final rowHeight = phone ? 52.0 : PiumaTouch.target;
 
     Widget row(String label, Widget value, {VoidCallback? onTap}) {
       final content = ConstrainedBox(
@@ -347,7 +385,7 @@ class _AccountPageState extends State<AccountPage> {
                       _ColorDot(
                         color: col,
                         selected: col == _account.color,
-                        target: min(phone ? 40 : 28, fit),
+                        width: min(phone ? PiumaTouch.target : 28, fit),
                         onTap: () => _pickColor(col),
                       ),
                   ],
@@ -437,29 +475,37 @@ class _AccountPageState extends State<AccountPage> {
         ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 52),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 8 - PiumaSwitch.room,
+            ),
             child: Row(
               children: [
                 Expanded(
                   child: ExcludeSemantics(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          l.accountSignInAlert,
-                          style: PiumaType.body.copyWith(color: c.fg),
-                        ),
-                        Text(
-                          l.accountSignInAlertNote,
-                          style: PiumaType.small.copyWith(color: c.muted),
-                        ),
-                      ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: PiumaSwitch.room,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l.accountSignInAlert,
+                            style: PiumaType.body.copyWith(color: c.fg),
+                          ),
+                          Text(
+                            l.accountSignInAlertNote,
+                            style: PiumaType.small.copyWith(color: c.muted),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(width: 12),
                 PiumaSwitch(
-                  value: _alert,
+                  value: _alert.value,
                   label: l.accountSignInAlert,
                   onChanged: _setAlert,
                 ),
@@ -519,7 +565,7 @@ class _AccountPageState extends State<AccountPage> {
               onTap: widget.onBack,
             ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 18 - SettingsBackLink.room),
         ],
         Semantics(
           header: true,
@@ -586,7 +632,7 @@ class _AccountPageState extends State<AccountPage> {
         if (awayCard != null) ...[const SizedBox(height: 14), awayCard],
         const SizedBox(height: 14),
         alert,
-        const SizedBox(height: 18),
+        const SizedBox(height: 18 - _TextLink.room),
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: _TextLink(
@@ -595,7 +641,7 @@ class _AccountPageState extends State<AccountPage> {
             onTap: _remove,
           ),
         ),
-        const SizedBox(height: 40),
+        const SizedBox(height: 40 - _TextLink.room),
       ],
     );
   }
@@ -631,10 +677,12 @@ class _ConnectionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     final instant = reduceMotion(context);
+    // A link brings its own room, inside its target.
+    final room = action is _TextLink ? _TextLink.room : 0.0;
     return AnimatedContainer(
       duration: instant ? Duration.zero : PiumaMotion.press,
       curve: PiumaMotion.curve,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: EdgeInsets.fromLTRB(14, 12, 14, 12 - room),
       decoration: BoxDecoration(
         color: failed ? c.warnSoft : c.surface,
         border: Border.all(color: failed ? c.warnLine : c.line),
@@ -648,7 +696,7 @@ class _ConnectionCard extends StatelessWidget {
             child: Text(
               label.toUpperCase(),
               style: PiumaType.small.copyWith(
-                fontSize: 12,
+                fontSize: PiumaFontSize.label,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.72,
                 color: failed ? c.warn : c.muted,
@@ -683,7 +731,7 @@ class _ConnectionCard extends StatelessWidget {
             Text(
               s,
               style: PiumaType.mono.copyWith(
-                fontSize: 12,
+                fontSize: PiumaFontSize.label,
                 height: 1.5,
                 color: c.muted,
               ),
@@ -693,7 +741,7 @@ class _ConnectionCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(n, style: PiumaType.small.copyWith(color: c.muted)),
           ],
-          if (action case final a?) ...[const SizedBox(height: 8), a],
+          if (action case final a?) ...[SizedBox(height: 8 - room), a],
         ],
       ),
     );
@@ -704,13 +752,15 @@ class _ColorDot extends StatelessWidget {
   const _ColorDot({
     required this.color,
     required this.selected,
-    required this.target,
+    required this.width,
     required this.onTap,
   });
 
   final Color color;
   final bool selected;
-  final double target;
+
+  /// How wide its target is; it is always [PiumaTouch.target] tall.
+  final double width;
   final VoidCallback onTap;
 
   @override
@@ -721,8 +771,9 @@ class _ColorDot extends StatelessWidget {
       button: true,
       child: PiumaPressable(
         onTap: onTap,
-        child: SizedBox.square(
-          dimension: target,
+        child: SizedBox(
+          width: width,
+          height: PiumaTouch.target,
           child: Center(
             child: AnimatedContainer(
               duration: reduceMotion(context)
@@ -782,6 +833,9 @@ class _Card extends StatelessWidget {
 class _TextLink extends StatelessWidget {
   const _TextLink({required this.label, required this.onTap, this.color});
 
+  /// About the empty room above and below the link, inside its target.
+  static const room = 7.0;
+
   final String label;
   final VoidCallback onTap;
   final Color? color;
@@ -792,6 +846,7 @@ class _TextLink extends StatelessWidget {
     return PiumaPressable(
       onTap: onTap,
       semanticLabel: label,
+      target: PiumaTouch.target,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: ExcludeSemantics(
@@ -809,6 +864,10 @@ class _TextLink extends StatelessWidget {
 class SettingsBackLink extends StatelessWidget {
   const SettingsBackLink({super.key, required this.label, required this.onTap});
 
+  /// About the empty room below the link, inside its target: what comes
+  /// next is that much closer.
+  static const room = 14.0;
+
   final String label;
   final VoidCallback onTap;
 
@@ -818,6 +877,8 @@ class SettingsBackLink extends StatelessWidget {
     return PiumaPressable(
       onTap: onTap,
       semanticLabel: label,
+      target: PiumaTouch.target,
+      targetAlign: AlignmentDirectional.topStart,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: ExcludeSemantics(
@@ -1006,7 +1067,7 @@ class _ServersFormState extends State<_ServersForm> {
           Text(
             l.accountServersTitle,
             style: PiumaType.body.copyWith(
-              fontSize: 17,
+              fontSize: PiumaFontSize.subtitle,
               fontWeight: FontWeight.w600,
               color: c.fg,
             ),

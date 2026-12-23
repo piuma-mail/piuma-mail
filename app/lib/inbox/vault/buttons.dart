@@ -80,6 +80,7 @@ class FilterPill extends StatelessWidget {
     required this.onTap,
     this.count,
     this.height = 32,
+    this.target = 0,
   });
 
   final String label;
@@ -90,6 +91,9 @@ class FilterPill extends StatelessWidget {
   final int? count;
   final double height;
 
+  /// The least it takes a tap on, when that is more than its [height].
+  final double target;
+
   @override
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
@@ -99,6 +103,7 @@ class FilterPill extends StatelessWidget {
       child: PiumaPressable(
         onTap: onTap,
         semanticLabel: label,
+        target: target,
         child: AnimatedContainer(
           duration: instant ? Duration.zero : PiumaMotion.press,
           curve: PiumaMotion.curve,

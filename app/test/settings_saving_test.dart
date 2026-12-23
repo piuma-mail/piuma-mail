@@ -11,6 +11,9 @@ import 'package:piuma_mail/l10n/app_localizations.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/settings/saving.dart';
 import 'package:piuma_mail/settings/settings_screen.dart';
+import 'package:piuma_mail/settings/account_page.dart';
+import 'package:piuma_mail/settings/away_page.dart';
+import 'package:piuma_mail/widgets/text_field.dart';
 import 'package:piuma_mail/settings/signatures_page.dart';
 import 'package:piuma_mail/settings/templates_page.dart';
 import 'package:piuma_mail/widgets/switch.dart';
@@ -71,6 +74,46 @@ class _Broken extends DemoMailSource {
   @override
   Future<void> setReplyAsWritten(bool on) =>
       _write(() => super.setReplyAsWritten(on));
+  @override
+  Future<MailAccount> updateAccount(MailAccount account) async {
+    if (broken) throw StateError('disk full');
+    return super.updateAccount(account);
+  }
+
+  @override
+  Future<void> setSignInAlert(int accountId, bool on) =>
+      _write(() => super.setSignInAlert(accountId, on));
+  @override
+  Future<int> saveSignature(MailSignature signature) async {
+    if (broken) throw StateError('disk full');
+    return super.saveSignature(signature);
+  }
+
+  @override
+  Future<void> deleteSignature(int id) =>
+      _write(() => super.deleteSignature(id));
+
+  /// The contacts' status can't be read either.
+  bool mute = false;
+
+  @override
+  Future<ContactsStatus> contactsStatus(int accountId) async {
+    if (mute) throw StateError('can’t be read');
+    return super.contactsStatus(accountId);
+  }
+
+  @override
+  Future<ContactsStatus> setContactsOn(int accountId, bool on) async {
+    if (broken) throw StateError('disk full');
+    return super.setContactsOn(accountId, on);
+  }
+
+  @override
+  Future<AwaySaved> setAwayMessage(int accountId, AwayMessage message) async {
+    if (broken) throw StateError('offline');
+    return super.setAwayMessage(accountId, message);
+  }
+
   @override
   Future<void> saveDesktopSettings(DesktopSettings settings) =>
       _write(() => super.saveDesktopSettings(settings));
@@ -398,4 +441,197 @@ void main() {
       expect(closed, 1);
     });
   });
+
+  for (final (name, size) in [
+    ('desktop', const Size(1440, 900)),
+    ('phone', const Size(390, 844)),
+  ]) {
+    Future<_Broken> account(WidgetTester tester) async {
+      final source = await _show(tester, SettingsSection.accounts, size: size);
+      await tester.tap(find.text('Work').first);
+      await tester.pumpAndSettle();
+      expect(find.byType(AccountPage), findsOneWidget);
+      return source;
+    }
+
+    Finder field(int i) => find
+        .descendant(
+          of: find.byType(AccountPage),
+          matching: find.byType(TextField),
+        )
+        .at(i);
+    String text(WidgetTester tester, Finder f) =>
+        tester.widget<TextField>(f).controller!.text;
+
+    testWidgets('an account’s details go back, on the $name', (tester) async {
+      final source = await account(tester);
+      final sender = text(tester, field(1));
+      await tester.enterText(field(0), 'Studio');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(text(tester, field(0)), 'Work');
+      expect(text(tester, field(1)), sender);
+      expect(find.text(_notSaved), findsOneWidget);
+      await _forget(tester);
+
+      await _turn(tester, "Tell me when it can't sign in");
+      await tester.pumpAndSettle();
+      expect(_on(tester, "Tell me when it can't sign in"), isTrue);
+      expect(find.text(_notSaved), findsOneWidget);
+      await _forget(tester);
+
+      source.broken = false;
+      await tester.ensureVisible(field(0));
+      await tester.pumpAndSettle();
+      await tester.enterText(field(0), 'Studio');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(text(tester, field(0)), 'Studio');
+      expect(source.accounts.any((a) => a.name == 'Studio'), isTrue);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('a name typed as the page goes is saved, or said, on the '
+        '$name', (tester) async {
+      final source = await account(tester);
+      await tester.enterText(field(0), 'Studio');
+      await tester.pump();
+      tester.widget<AccountPage>(find.byType(AccountPage)).onBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(AccountPage), findsNothing);
+      expect(find.text(_notSaved), findsOneWidget);
+      expect(source.accounts.any((a) => a.name == 'Studio'), isFalse);
+      await _forget(tester);
+    });
+
+    testWidgets('contacts go back, on the $name', (tester) async {
+      final source = await account(tester);
+      final label = tester
+          .widgetList<PiumaSwitch>(find.byType(PiumaSwitch))
+          .map((s) => s.label)
+          .firstWhere((l) => l.startsWith('Contacts'));
+      for (final mute in [false, true]) {
+        // The engine still says how things are, or can't.
+        source.mute = mute;
+        await _turn(tester, label);
+        await tester.pumpAndSettle();
+        expect(_on(tester, label), isTrue, reason: 'mute: $mute');
+        expect(find.text(_notSaved), findsOneWidget, reason: 'mute: $mute');
+        await _forget(tester);
+      }
+      source.mute = source.broken = false;
+      await _turn(tester, label);
+      await tester.pumpAndSettle();
+      expect(_on(tester, label), isFalse);
+      expect(find.byType(SnackBar), findsNothing);
+
+      // Off, and it can't be turned on.
+      source.broken = source.mute = true;
+      await _turn(tester, label);
+      await tester.pumpAndSettle();
+      expect(_on(tester, label), isFalse);
+      expect(find.text(_notSaved), findsOneWidget);
+      await _forget(tester);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('the away message goes back to what the server has, on the '
+        '$name', (tester) async {
+      final source = await account(tester);
+      await tester.ensureVisible(find.text('Away message'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Away message'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AwayPage), findsOneWidget);
+      bool on() => tester.widget<PiumaSwitch>(find.byType(PiumaSwitch)).value;
+      Future<void> tap() async {
+        await tester.tap(find.byType(PiumaSwitch));
+        await tester.pumpAndSettle();
+      }
+
+      const offline = "Couldn't reach the server. Try again in a moment.";
+      await tap();
+      expect(on(), isFalse);
+      expect(find.text(offline), findsOneWidget);
+
+      source.broken = false;
+      await tap();
+      expect(on(), isTrue);
+      expect(find.text(offline), findsNothing);
+
+      // On the server it still answers: it must not read as off.
+      source.broken = true;
+      await tap();
+      expect(on(), isTrue);
+      expect(find.text(offline), findsOneWidget);
+
+      // What was typed stays, and it is still on; the day goes back.
+      final subject = find
+          .descendant(
+            of: find.byType(AwayPage),
+            matching: find.byType(TextField),
+          )
+          .first;
+      await tester.enterText(subject, 'Out of the studio');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(on(), isTrue);
+      expect(text(tester, subject), 'Out of the studio');
+      await tester.tap(find.text('No end'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('30').last);
+      await tester.pumpAndSettle();
+      expect(find.text('No end'), findsOneWidget);
+      expect(find.textContaining('30'), findsNothing);
+
+      // And goes with the next change.
+      source.broken = false;
+      await tap();
+      expect(on(), isFalse);
+      expect(source.awaySets.last.$2.subject, 'Out of the studio');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('a signature goes back, its text too, on the $name', (
+      tester,
+    ) async {
+      final source = await _show(tester, SettingsSection.writing, size: size);
+      final first = (await source.signatures()).first;
+      if (name == 'phone') {
+        await tester.tap(find.text(first.label).first);
+        await tester.pumpAndSettle();
+      }
+      Finder labelled(String label) => find.descendant(
+        of: find.byWidgetPredicate(
+          (w) => w is PiumaTextField && w.label == label,
+        ),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(labelled('Role'), 'Diver');
+      await tester.pumpAndSettle();
+      expect(text(tester, labelled('Role')), first.role);
+      expect(find.text(_notSaved), findsOneWidget);
+      await _forget(tester);
+
+      await tester.ensureVisible(find.text('Delete signature'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete signature'));
+      await tester.pumpAndSettle();
+      expect(find.text(_notSaved), findsOneWidget);
+      expect(find.text('Delete signature'), findsOneWidget);
+      expect((await source.signatures()).first.id, first.id);
+      await _forget(tester);
+
+      source.broken = false;
+      await tester.ensureVisible(labelled('Role'));
+      await tester.pumpAndSettle();
+      await tester.enterText(labelled('Role'), 'Diver');
+      await tester.pumpAndSettle();
+      expect(text(tester, labelled('Role')), 'Diver');
+      expect((await source.signatures()).first.role, 'Diver');
+      expect(find.byType(SnackBar), findsNothing);
+    });
+  }
 }

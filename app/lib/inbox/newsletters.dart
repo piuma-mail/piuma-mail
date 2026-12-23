@@ -12,7 +12,9 @@ import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
+import '../widgets/load_failed.dart';
 import 'account_data.dart';
+import 'civil_date.dart';
 import 'message_body.dart';
 import 'reader.dart' show MessageView;
 import 'vault.dart' show ZoneTile;
@@ -28,8 +30,7 @@ String newsletterDay(
   DateTime now,
   String locale,
 ) {
-  final today = DateTime(now.year, now.month, now.day);
-  final days = today.difference(DateTime(t.year, t.month, t.day)).inDays;
+  final days = civilDaysBetween(t, now);
   if (days <= 0) return l.dayToday;
   if (days == 1) return l.dayYesterday;
   if (days < 7) return DateFormat.E(locale).format(t);
@@ -103,6 +104,9 @@ mixin _Letters<T extends StatefulWidget> on AccountData<T, List<Newsletter>> {
       source.newsletters(0, _limit, account: account);
 
   List<Newsletter>? get letters => data;
+
+  /// They couldn't be read, and there are none to show instead.
+  bool get broken => failed && (letters ?? const []).isEmpty;
 }
 
 /// The left half of `DesktopEdicola`: the date, "Newsletters" with what
@@ -156,7 +160,7 @@ class _NewsletterListState extends State<NewsletterList>
                 DateFormat.MMMMEEEEd(locale).format(now).toUpperCase(),
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 12,
+                  fontSize: PiumaFontSize.label,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.96,
                   color: c.muted,
@@ -180,14 +184,14 @@ class _NewsletterListState extends State<NewsletterList>
                       ),
                     ),
                   ),
-                  if (this.letters != null)
+                  if (this.letters != null && !broken)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 4),
                       child: Text(
                         newslettersSummary(l, letters),
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
-                          fontSize: 13,
+                          fontSize: PiumaFontSize.small,
                           color: c.muted,
                         ),
                       ),
@@ -197,6 +201,11 @@ class _NewsletterListState extends State<NewsletterList>
             ],
           ),
         ),
+        if (broken)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+            child: LoadFailed(text: l.newslettersFailed, onRetry: retry),
+          ),
         for (final n in letters)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
@@ -242,7 +251,7 @@ class _DesktopRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
         decoration: BoxDecoration(
           color: selected ? c.sel : const Color(0x00000000),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(PiumaRadius.button),
         ),
         child: ExcludeSemantics(
           child: Row(
@@ -264,7 +273,7 @@ class _DesktopRow extends StatelessWidget {
                       ? l.newsletterRowMeta(letter.minutes, when)
                       : when,
                   unread: !row.seen,
-                  sizes: (11, 15, 12),
+                  sizes: (11, PiumaFontSize.body, PiumaFontSize.label),
                 ),
               ),
             ],
@@ -397,7 +406,7 @@ class _NewsletterPaneState extends State<NewsletterPane> {
       return Center(
         child: Text(
           l.nothingSelected,
-          style: TextStyle(fontSize: 14, color: c.muted),
+          style: TextStyle(fontSize: PiumaFontSize.medium, color: c.muted),
         ),
       );
     }
@@ -406,7 +415,10 @@ class _NewsletterPaneState extends State<NewsletterPane> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          // The back button's room is inside its target.
+          padding: widget.onBack == null
+              ? const EdgeInsets.symmetric(horizontal: 20, vertical: 14)
+              : const EdgeInsetsDirectional.fromSTEB(6, 6, 20, 6),
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: c.line)),
           ),
@@ -416,13 +428,13 @@ class _NewsletterPaneState extends State<NewsletterPane> {
                 PiumaPressable(
                   onTap: back,
                   semanticLabel: l.back,
+                  target: PiumaTouch.target,
                   child: PiumaIconView(
                     PiumaIcon.chevronLeft,
                     size: 20,
                     color: c.accentText,
                   ),
                 ),
-                const SizedBox(width: 10),
               ],
               Expanded(
                 child: Text(
@@ -431,7 +443,7 @@ class _NewsletterPaneState extends State<NewsletterPane> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
+                    fontSize: PiumaFontSize.small,
                     color: c.muted,
                   ),
                 ),
@@ -474,7 +486,7 @@ class _NewsletterPaneState extends State<NewsletterPane> {
                         safeBidi(row.sender.toUpperCase()),
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
-                          fontSize: 12,
+                          fontSize: PiumaFontSize.label,
                           fontWeight: FontWeight.w600,
                           letterSpacing: 0.96,
                           color: c.accentText,
@@ -508,7 +520,7 @@ class _NewsletterPaneState extends State<NewsletterPane> {
                             ),
                             style: TextStyle(
                               fontFamily: PiumaFonts.sans,
-                              fontSize: 14,
+                              fontSize: PiumaFontSize.medium,
                               color: c.muted,
                             ),
                           );
@@ -582,14 +594,14 @@ class _PhoneNewslettersState extends State<PhoneNewsletters>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: PiumaPressable(
               onTap: widget.onBack,
               semanticLabel: l.inbox,
               child: SizedBox(
-                height: 44,
+                height: PiumaTouch.target,
                 child: Padding(
                   padding: const EdgeInsetsDirectional.fromSTEB(4, 0, 10, 0),
                   child: Row(
@@ -604,7 +616,10 @@ class _PhoneNewslettersState extends State<PhoneNewsletters>
                       ExcludeSemantics(
                         child: Text(
                           l.inbox,
-                          style: TextStyle(fontSize: 16, color: c.accentText),
+                          style: TextStyle(
+                            fontSize: PiumaFontSize.large,
+                            color: c.accentText,
+                          ),
                         ),
                       ),
                     ],
@@ -627,7 +642,7 @@ class _PhoneNewslettersState extends State<PhoneNewsletters>
                       DateFormat.MMMMEEEEd(locale).format(now).toUpperCase(),
                       style: TextStyle(
                         fontFamily: PiumaFonts.sans,
-                        fontSize: 12,
+                        fontSize: PiumaFontSize.label,
                         fontWeight: FontWeight.w600,
                         letterSpacing: 0.96,
                         color: c.muted,
@@ -649,18 +664,27 @@ class _PhoneNewslettersState extends State<PhoneNewsletters>
                       ),
                     ),
                     const SizedBox(height: 2),
-                    if (this.letters != null)
+                    if (this.letters != null && !broken)
                       Text(
                         newslettersSummary(l, letters, long: true),
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
-                          fontSize: 14,
+                          fontSize: PiumaFontSize.medium,
                           color: c.muted,
                         ),
                       ),
                   ],
                 ),
               ),
+              if (broken)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
+                  child: LoadFailed(
+                    text: l.newslettersFailed,
+                    onRetry: retry,
+                    phone: true,
+                  ),
+                ),
               if (cover != null)
                 _Cover(
                   source: widget.source,
@@ -683,7 +707,7 @@ class _PhoneNewslettersState extends State<PhoneNewsletters>
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 13,
+                      fontSize: PiumaFontSize.small,
                       color: c.muted,
                     ),
                   ),
@@ -740,7 +764,7 @@ class _Cover extends StatelessWidget {
                 safeBidi(row.sender.toUpperCase()),
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 12,
+                  fontSize: PiumaFontSize.label,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.72,
                   color: c.accentText,
@@ -766,7 +790,7 @@ class _Cover extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 15,
+                    fontSize: PiumaFontSize.body,
                     height: 1.55,
                     color: c.muted,
                   ),
@@ -777,7 +801,7 @@ class _Cover extends StatelessWidget {
                 arrival,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 13,
+                  fontSize: PiumaFontSize.small,
                   color: c.muted,
                 ),
               ),
@@ -828,7 +852,11 @@ class _PhoneRow extends StatelessWidget {
                       ? l.newsletterRowMeta(letter.minutes, when)
                       : when,
                   unread: !row.seen,
-                  sizes: (12, 17, 13),
+                  sizes: (
+                    PiumaFontSize.label,
+                    PiumaFontSize.subtitle,
+                    PiumaFontSize.small,
+                  ),
                 ),
               ),
               NewsletterPicture(
@@ -982,7 +1010,10 @@ class UnsubscribeMailPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
-    final mono = PiumaType.mono.copyWith(color: c.muted, fontSize: 12);
+    final mono = PiumaType.mono.copyWith(
+      color: c.muted,
+      fontSize: PiumaFontSize.label,
+    );
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(PiumaSpace.s12),

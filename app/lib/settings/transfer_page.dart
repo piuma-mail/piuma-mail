@@ -512,7 +512,7 @@ class _Box extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         border: Border.all(color: c.line),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -583,6 +583,10 @@ class _FolderChoice extends StatelessWidget {
     required this.onTap,
   });
 
+  /// The empty room above and below the chip, inside its target.
+  static const room = (PiumaTouch.target - _height) / 2;
+  static const _height = 36.0;
+
   final String label;
   final MailAccount? account;
   final AccountFolder? folder;
@@ -608,13 +612,14 @@ class _FolderChoice extends StatelessWidget {
           child: Builder(
             builder: (button) => PiumaPressable(
               semanticLabel: '$label: $text',
+              target: PiumaTouch.target,
               onTap: () {
                 final box = button.findRenderObject()! as RenderBox;
                 onTap(box.localToGlobal(Offset.zero) & box.size);
               },
               child: ExcludeSemantics(
                 child: Container(
-                  constraints: const BoxConstraints(minHeight: 36),
+                  constraints: const BoxConstraints(minHeight: _height),
                   padding: const EdgeInsets.symmetric(
                     horizontal: PiumaSpace.s12,
                   ),
@@ -1150,14 +1155,14 @@ class _TransferPageState extends State<TransferPage> {
                   title: l.transferExportTitle,
                   hint: l.transferExportHint,
                 ),
-                const SizedBox(height: PiumaSpace.s12),
+                const SizedBox(height: PiumaSpace.s12 - _FolderChoice.room),
                 _FolderChoice(
                   label: l.transferFrom,
                   account: _exportAccount,
                   folder: _named(_exportFolder, l),
                   onTap: (at) => _choose(true, at),
                 ),
-                const SizedBox(height: PiumaSpace.s12),
+                const SizedBox(height: PiumaSpace.s12 - _FolderChoice.room),
                 Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   alignment: WrapAlignment.spaceBetween,
@@ -1195,12 +1200,12 @@ class _TransferPageState extends State<TransferPage> {
                   title: l.transferImportTitle,
                   hint: l.transferImportHint,
                 ),
-                const SizedBox(height: PiumaSpace.s12),
+                const SizedBox(height: PiumaSpace.s12 - _FolderChoice.room),
                 Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   alignment: WrapAlignment.spaceBetween,
                   spacing: PiumaSpace.s12,
-                  runSpacing: PiumaSpace.s12,
+                  runSpacing: PiumaSpace.s12 - _FolderChoice.room,
                   children: [
                     _FolderChoice(
                       label: l.transferInto,
@@ -1542,7 +1547,7 @@ class _ExportFolderPanelState extends State<_ExportFolderPanel> {
           child: Text(
             widget.title,
             style: PiumaType.body.copyWith(
-              fontSize: 17,
+              fontSize: PiumaFontSize.subtitle,
               fontWeight: FontWeight.w600,
               color: c.fg,
             ),

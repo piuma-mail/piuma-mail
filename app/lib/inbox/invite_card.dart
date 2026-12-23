@@ -7,6 +7,7 @@ import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
+import 'civil_date.dart';
 import 'message_list.dart' show initials;
 import '../widgets/bidi.dart';
 import '../widgets/links.dart' show openExternalLink;
@@ -29,7 +30,7 @@ Uri googleCalendarTemplateUrl(MailInvite invite, {String? details}) {
   if (invite.allDay) {
     final end = invite.end.isAfter(invite.start)
         ? invite.end
-        : invite.start.add(const Duration(days: 1));
+        : civilDay(invite.start, 1);
     dates = '${formatDate(invite.start)}/${formatDate(end)}';
   } else {
     final end = invite.end.isAfter(invite.start) ? invite.end : invite.start;
@@ -237,7 +238,7 @@ class _InviteCardState extends State<InviteCard> {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: c.bg,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(PiumaRadius.group),
           border: Border.all(color: c.line),
         ),
         child: Column(
@@ -256,7 +257,7 @@ class _InviteCardState extends State<InviteCard> {
                         i.summary,
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
-                          fontSize: 16,
+                          fontSize: PiumaFontSize.large,
                           height: 1.35,
                           fontWeight: FontWeight.w600,
                           letterSpacing: -0.16,
@@ -270,7 +271,7 @@ class _InviteCardState extends State<InviteCard> {
                         where,
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
-                          fontSize: 14,
+                          fontSize: PiumaFontSize.medium,
                           height: 1.35,
                           color: c.muted,
                         ),
@@ -298,27 +299,26 @@ class _InviteCardState extends State<InviteCard> {
                 _addedTo == null &&
                 (isGoogleMailAccount(widget.source, widget.row.accountId) ||
                     !_hasWritableCalendar)) ...[
-              const SizedBox(height: 10),
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: PiumaPressable(
                   onTap: () => openExternalLink(googleCalendarTemplateUrl(i)),
                   semanticLabel: l.inviteAddToGoogleCalendar,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
+                  target: PiumaTouch.target,
+                  child: ExcludeSemantics(
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         PiumaIconView(
                           PiumaIcon.calendar,
                           size: 14,
-                          color: c.accent,
+                          color: c.accentText,
                         ),
                         const SizedBox(width: 6),
                         Text(
                           l.inviteAddToGoogleCalendar,
                           style: PiumaType.small.copyWith(
-                            color: c.accent,
+                            color: c.accentText,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -342,7 +342,7 @@ class _InviteCardState extends State<InviteCard> {
     final day = DateFormat.MMMd(locale);
     final sameDay = DateUtils.isSameDay(i.start, i.end);
     if (i.allDay) {
-      final last = i.end.subtract(const Duration(days: 1));
+      final last = civilDay(i.end, -1);
       if (!last.isAfter(i.start) || DateUtils.isSameDay(i.start, last)) {
         return l.inviteAllDay;
       }
@@ -479,7 +479,7 @@ class _Timeline extends StatelessWidget {
     final statusColor = clash != null || uncertain ? c.warn : c.ok;
     final mono = TextStyle(
       fontFamily: PiumaFonts.mono,
-      fontSize: 10,
+      fontSize: 11,
       color: c.muted,
     );
     return Semantics(
@@ -490,7 +490,7 @@ class _Timeline extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
           decoration: BoxDecoration(
             color: c.surface,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(PiumaRadius.row),
             border: Border.all(color: c.line),
           ),
           child: LayoutBuilder(
@@ -528,7 +528,7 @@ class _Timeline extends StatelessWidget {
                             softWrap: false,
                             style: TextStyle(
                               fontFamily: PiumaFonts.sans,
-                              fontSize: 10,
+                              fontSize: 11,
                               color: c.muted,
                             ),
                           ),
@@ -602,7 +602,7 @@ class _Timeline extends StatelessWidget {
                           note,
                           style: TextStyle(
                             fontFamily: PiumaFonts.sans,
-                            fontSize: 12,
+                            fontSize: PiumaFontSize.label,
                             color: statusColor,
                           ),
                         ),
@@ -656,7 +656,7 @@ class _DateTile extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 10,
+                  fontSize: 11,
                   height: 1,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.8,
@@ -684,7 +684,7 @@ class _DateTile extends StatelessWidget {
                 DateFormat.MMM(locale).format(day).toUpperCase(),
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 10,
+                  fontSize: 11,
                   height: 1.2,
                   fontWeight: FontWeight.w500,
                   letterSpacing: 0.6,
@@ -723,7 +723,7 @@ class _People extends StatelessWidget {
         text,
         style: TextStyle(
           fontFamily: PiumaFonts.sans,
-          fontSize: 9.5,
+          fontSize: 11,
           fontWeight: FontWeight.w600,
           letterSpacing: -0.2,
           color: count ? c.muted : c.fg,
@@ -753,7 +753,7 @@ class _People extends StatelessWidget {
           l.inviteAttendees(people.length),
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 12,
+            fontSize: PiumaFontSize.label,
             color: c.muted,
           ),
         ),
@@ -779,8 +779,8 @@ class _Answers extends StatelessWidget {
       container: true,
       label: l.inviteRespond,
       child: Container(
-        height: 46,
-        padding: const EdgeInsets.all(3),
+        height: PiumaTouch.target,
+        padding: const EdgeInsets.symmetric(horizontal: 3),
         decoration: BoxDecoration(
           color: c.chip,
           borderRadius: BorderRadius.circular(PiumaRadius.row),
@@ -794,8 +794,8 @@ class _Answers extends StatelessWidget {
                   duration: instant ? Duration.zero : PiumaMotion.move,
                   curve: PiumaMotion.curve,
                   left: third * (at < 0 ? 0 : at),
-                  top: 0,
-                  bottom: 0,
+                  top: 3,
+                  bottom: 3,
                   width: third,
                   child: AnimatedOpacity(
                     duration: instant ? Duration.zero : PiumaMotion.press,
@@ -842,7 +842,7 @@ class _Answers extends StatelessWidget {
                                 },
                                 style: TextStyle(
                                   fontFamily: PiumaFonts.sans,
-                                  fontSize: 15,
+                                  fontSize: PiumaFontSize.body,
                                   fontWeight: a == answer
                                       ? FontWeight.w600
                                       : FontWeight.w500,
@@ -919,7 +919,7 @@ class _Status extends StatelessWidget {
                 ),
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   height: 1.3,
                   color: c.fg,
                 ),
