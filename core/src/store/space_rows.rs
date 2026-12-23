@@ -493,6 +493,24 @@ impl Store {
                 }
             }
         }
+        // Rows of tables this version doesn't sync (rules) aren't among those
+        // looked at above: the stale ones the space no longer has go here, or
+        // this device would write them back.
+        if let (Some(h), Some(remote)) = (stale_before, remote) {
+            let last_merge = local.last_merge;
+            for (table, rows) in &mut local.doc {
+                if table == SECRETS || space_merge::spec(table).is_some() {
+                    continue;
+                }
+                let theirs = remote.get(table);
+                rows.retain(|gid, p| {
+                    p.del
+                        || p.s.t >= h
+                        || p.s.t > last_merge
+                        || theirs.is_some_and(|t| t.contains_key(gid))
+                });
+            }
+        }
         // Rows that were here and are gone: removed on this device.
         let gone: Vec<String> = local
             .here
@@ -505,6 +523,9 @@ impl Store {
             let Some((table, gid)) = key.split_once('/') else {
                 continue;
             };
+            for rows in local.held.values_mut() {
+                rows.remove(&key);
+            }
             // A table this version no longer syncs (rules) isn't looked at,
             // so its rows aren't removed: they stay in the space as they
             // are, for the devices that still use them.
@@ -515,9 +536,6 @@ impl Store {
                 local.removing.remove(gid);
                 local.confirmed.remove(gid);
                 local.held.remove(gid);
-            }
-            for rows in local.held.values_mut() {
-                rows.remove(&key);
             }
             let live = local
                 .doc

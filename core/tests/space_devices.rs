@@ -1127,6 +1127,61 @@ async fn rules_of_older_versions_stay_in_the_space() {
     assert_eq!(s.content.tables["rule"], rules);
 }
 
+/// A rule an older device removed while this one was away, its tombstone
+/// dropped since, isn't written back; one the space still has stays.
+#[tokio::test]
+async fn rules_removed_past_the_horizon_do_not_come_back() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    a.add(HOME);
+    b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+    let rule = |value: &str| space_merge::Row {
+        s: space_merge::Stamp {
+            t: space_merge::now_ms(),
+            c: 0,
+            d: "older".into(),
+        },
+        del: false,
+        v: serde_json::json!({"value": value})
+            .as_object()
+            .unwrap()
+            .clone(),
+    };
+    let mut s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    s.content.tables.insert(
+        "rule".into(),
+        [("gone", rule("@acme.it")), ("kept", rule("@studio.it"))]
+            .map(|(gid, r)| (gid.to_owned(), r))
+            .into(),
+    );
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+    b.round(&mut t).await;
+    let known = b.store.lock().unwrap().space_local().unwrap().doc["rule"].clone();
+    assert_eq!(known.keys().collect::<Vec<_>>(), ["gone", "kept"]);
+    tick().await;
+
+    // B is away. The rule is removed, its tombstone compacted.
+    let mut s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    s.content.tables.get_mut("rule").unwrap().remove("gone");
+    s.content.horizon = space_merge::now_ms();
+    s.content.generation += 1;
+    replace(&mut t, &s, &a).await;
+
+    // Back, with a change of its own to write.
+    tick().await;
+    b.set("appearance.theme", "dark");
+    b.note();
+    assert!(b.round(&mut t).await.pushed);
+    let s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
+    assert_eq!(
+        s.content.tables["rule"].keys().collect::<Vec<_>>(),
+        ["kept"]
+    );
+    let local = b.store.lock().unwrap().space_local().unwrap();
+    assert_eq!(local.doc["rule"], s.content.tables["rule"]);
+}
+
 #[tokio::test]
 async fn the_same_label_made_on_two_devices_is_one() {
     let (a, b) = (dev("Mac"), dev("Pixel"));
