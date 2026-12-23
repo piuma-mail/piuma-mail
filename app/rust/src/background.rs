@@ -5,11 +5,11 @@
 //! everywhere.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use piuma_core::remote::Remote;
-use piuma_core::{AccountId, Store};
+use piuma_core::{Account, AccountId, Login, Store};
 
 use crate::api::engine::{self, MailNotice};
 
@@ -243,6 +243,37 @@ pub fn start(passwords: &[(i64, String)]) -> Result<(), engine::EngineError> {
     Ok(())
 }
 
+/// Delivers waiting outbox mail and syncs INBOX for one account, returning
+/// notices for newly arrived messages. Shared between Android's periodic
+/// `check_once` and iOS's `BGAppRefreshTask` (`background_check_account`).
+async fn check_account_once(
+    account: &Account,
+    password: &Login,
+    store: &Arc<Mutex<Store>>,
+    report_sign_in: bool,
+) -> Vec<MailNotice> {
+    // The same way the app sends it: claimed in the database, so
+    // the app and this look never send one message twice, and
+    // its copy in Drafts goes once it is sent.
+    engine::deliver_outbox(account, password).await;
+    let mut conn = match Remote::open(account, password).await {
+        Ok(conn) => conn,
+        Err(e) => {
+            if report_sign_in && (e.is_auth() || e.is_certificate()) {
+                tell(account.id, e.is_certificate());
+            }
+            return Vec::new();
+        }
+    };
+    signed_in(account.id);
+    let report = conn.sync_mailbox(store, account.id, "INBOX").await.ok();
+    conn.close().await;
+    match report {
+        Some(r) => engine::notices_for(&r.arrived, store),
+        None => Vec::new(),
+    }
+}
+
 /// One look at every inbox, for "Every 15 minutes": new mail, and the
 /// outbox. Accounts already followed are left alone. Returns the notices.
 pub fn check_once(passwords: &[(i64, String)]) -> Result<Vec<MailNotice>, engine::EngineError> {
@@ -262,30 +293,33 @@ pub fn check_once(passwords: &[(i64, String)]) -> Result<Vec<MailNotice>, engine
             continue;
         }
         let store = engine.store.clone();
-        let arrived = engine.runtime.block_on(async {
-            // The same way the app sends it: claimed in the database, so
-            // the app and this look never send one message twice, and
-            // its copy in Drafts goes once it is sent.
-            engine::deliver_outbox(&account, &password).await;
-            let mut conn = match Remote::open(&account, &password).await {
-                Ok(conn) => conn,
-                Err(e) => {
-                    if e.is_auth() || e.is_certificate() {
-                        tell(account.id, e.is_certificate());
-                    }
-                    return None;
-                }
-            };
-            signed_in(account.id);
-            let report = conn.sync_mailbox(&store, account.id, "INBOX").await.ok();
-            conn.close().await;
-            report.map(|r| r.arrived)
-        });
-        if let Some(arrived) = arrived {
-            notices.extend(engine::notices_for(&arrived, &engine.store));
-        }
+        notices.extend(
+            engine
+                .runtime
+                .block_on(check_account_once(&account, &password, &store, true)),
+        );
     }
     Ok(notices)
+}
+
+/// One background outbox delivery and INBOX check for `account_id`, returning
+/// any new-mail notices. Used by iOS `BGAppRefreshTask`, where accounts are
+/// registered in `WATCHED` while the app is suspended by the OS.
+pub(crate) async fn check_account(account_id: i64) -> Result<Vec<MailNotice>, engine::EngineError> {
+    let engine = engine::engine()?;
+    let id = AccountId(account_id);
+    let Some(account) = engine::store()?.account(id)? else {
+        return Ok(Vec::new());
+    };
+    let Ok(password) = crate::login::load(id) else {
+        return Ok(Vec::new());
+    };
+    let store = engine.store.clone();
+    engine
+        .runtime
+        .spawn(async move { check_account_once(&account, &password, &store, false).await })
+        .await
+        .map_err(|e| engine::EngineError::new(engine::ErrorKind::Other, e.to_string()))
 }
 
 /// Sends what waits in every account's outbox, once, the way the app

@@ -14,13 +14,20 @@ import '../widgets/button.dart';
 import '../widgets/text_field.dart';
 import '../widgets/bidi.dart';
 
+/// The `file_selector` type group for signature logos, with iOS UTIs so
+/// `file_selector_ios` never throws `ArgumentError`.
+@visibleForTesting
+XTypeGroup logoTypeGroup(String label) => XTypeGroup(
+  label: label,
+  extensions: const ['png', 'jpg', 'jpeg'],
+  mimeTypes: const ['image/png', 'image/jpeg'],
+  uniformTypeIdentifiers: const ['public.image', 'public.png', 'public.jpeg'],
+);
+
 /// Asks the person for a logo; [label] names the images in the system's
 /// window. Tests replace it.
-Future<XFile?> Function(String label) pickLogo = (label) => openFile(
-  acceptedTypeGroups: [
-    XTypeGroup(label: label, extensions: const ['png', 'jpg', 'jpeg']),
-  ],
-);
+Future<XFile?> Function(String label) pickLogo = (label) =>
+    openFile(acceptedTypeGroups: [logoTypeGroup(label)]);
 
 /// Settings → Signatures, as the `Signatures` mockup: the list of
 /// signatures, the one being edited (template, logo, fields, accent, when
@@ -248,21 +255,24 @@ class SignaturesPageState extends State<SignaturesPage> {
   }
 
   Future<void> _upload(MailSignature s) async {
-    final file = await pickLogo(AppLocalizations.of(context).fileTypeImages);
-    if (file == null) return;
+    final l = AppLocalizations.of(context);
     try {
+      final file = await pickLogo(l.fileTypeImages);
+      if (file == null || !mounted) return;
       final logo = await widget.source.shrinkLogo(await file.readAsBytes());
       if (!mounted) return;
       setState(() => _logoError = null);
       _save(s.copyWith(logo: logo));
     } on LogoException catch (e) {
       if (!mounted) return;
-      final l = AppLocalizations.of(context);
       setState(
         () => _logoError = e.error == LogoError.tooBig
             ? l.logoTooBig
             : l.logoNotImage,
       );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _logoError = l.logoNotImage);
     }
   }
 

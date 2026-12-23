@@ -1,0 +1,337 @@
+name: TestFlight
+
+# Manual iOS and iPadOS TestFlight build and upload (`workflow_dispatch`).
+#
+# Keeps the same build/sign boundary as `.github/workflows/release.yml`:
+# - `ios-build` runs with zero secrets and read-only permissions, compiles
+#   Flutter + Rust (`aarch64-apple-ios`) + CocoaPods into an unsigned
+#   `.xcarchive`, and uploads it as a short-lived artifact.
+# - `ios-testflight` compiles nothing. It runs in the `signing` environment
+#   (deployment branches: `main` only), imports the Apple Distribution
+#   certificate and App Store provisioning profile into a temporary
+#   keychain, exports a signed `.ipa`, and uploads it to TestFlight with an
+#   App Store Connect API key.
+#
+# Required settings (Settings > Secrets and variables > Actions, and
+# Settings > Environments):
+#   repository variable:
+#     PIUMA_IOS_TESTFLIGHT            "true" to run the signing and upload job
+#     PIUMA_REPORT_RELAY              optional fork report relay address
+#   environment "signing" (deployment branches: main only):
+#     APPLE_IOS_DIST_CERT_P12_B64     Apple Distribution cert + key (.p12, base64)
+#     APPLE_IOS_DIST_CERT_PASSWORD    password for that .p12
+#     APPLE_IOS_PROVISION_PROFILE_B64 App Store Connect provisioning profile
+#                                     for mail.piuma.piumaMail (.mobileprovision, base64)
+#     APPLE_API_KEY_P8_B64            App Store Connect API key (.p8, base64)
+#     APPLE_API_KEY_ID                App Store Connect API Key ID
+#     APPLE_API_ISSUER_ID             App Store Connect Issuer ID
+#     APPLE_APP_ID                    App Store Connect numeric Apple ID for the app
+#     APPLE_TEAM_ID                   optional Apple Developer Team ID (defaults to PWQDRZ3P9C)
+#
+# Every action is pinned by commit (the tag in the comment), matching
+# `ci.yml` and `release.yml` (CONTRIBUTING.md › Actions policy).
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "Optional build number (defaults to commit count + 700)"
+        type: string
+        required: false
+        default: ""
+      release_notes:
+        description: "Optional TestFlight 'What to Test' notes (logged in run summary)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  ios-build:
+    name: iOS unsigned archive
+    runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.version.outputs.build }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version and build number
+        id: version
+        env:
+          INPUT_BUILD: ${{ inputs.build_number }}
+        run: |
+          set -eu
+          if [ -n "$INPUT_BUILD" ]; then
+            if ! printf '%s' "$INPUT_BUILD" | grep -Eq '^[1-9][0-9]*$'; then
+              echo "::error::build_number must be a positive integer, got '$INPUT_BUILD'."
+              exit 1
+            fi
+            build="$INPUT_BUILD"
+          else
+            build=$(( $(git rev-list --count HEAD) + 700 ))
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "version=0.1.0" >> "$GITHUB_OUTPUT"
+          echo "Building iOS 0.1.0 ($build)"
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ios-testflight
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Report relay
+        env:
+          RELAY: ${{ vars.PIUMA_REPORT_RELAY }}
+        run: |
+          if [ -n "$RELAY" ]; then
+            echo "PIUMA_REPORT_RELAY=$RELAY" >> "$GITHUB_ENV"
+            echo "Reports go to $RELAY"
+          fi
+
+      - name: Build unsigned iOS archive
+        working-directory: app
+        env:
+          BUILD: ${{ steps.version.outputs.build }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          xcodebuild -version
+          flutter build ios --release --no-codesign \
+            --build-name "$VERSION" --build-number "$BUILD" \
+            --dart-define=PIUMA_BUILD="$BUILD" \
+            --dart-define=PIUMA_UPDATE_CHANNEL=beta
+          xcodebuild \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          test -d "$RUNNER_TEMP/Runner.xcarchive/Products/Applications/Runner.app"
+          ditto -c -k --keepParent "$RUNNER_TEMP/Runner.xcarchive" "$RUNNER_TEMP/ios-archive.zip"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-archive
+          path: ${{ runner.temp }}/ios-archive.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  ios-testflight:
+    name: iOS sign and upload to TestFlight
+    needs: ios-build
+    if: vars.PIUMA_IOS_TESTFLIGHT == 'true'
+    environment: signing
+    runs-on: macos-26
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-archive
+          path: unsigned
+
+      - name: Export signed IPA and upload to TestFlight
+        env:
+          CERT_P12_B64: ${{ secrets.APPLE_IOS_DIST_CERT_P12_B64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_IOS_DIST_CERT_PASSWORD }}
+          PROFILE_B64: ${{ secrets.APPLE_IOS_PROVISION_PROFILE_B64 }}
+          API_KEY_P8_B64: ${{ secrets.APPLE_API_KEY_P8_B64 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_APP_ID: ${{ secrets.APPLE_APP_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID || 'PWQDRZ3P9C' }}
+          VERSION: ${{ needs.ios-build.outputs.version }}
+          BUILD: ${{ needs.ios-build.outputs.build }}
+          NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -eu
+          xcodebuild -version
+          for name in CERT_P12_B64 CERT_PASSWORD PROFILE_B64 API_KEY_P8_B64 API_KEY_ID API_ISSUER_ID APPLE_APP_ID; do
+            eval "val=\${$name:-}"
+            if [ -z "$val" ]; then
+              echo "::error::Missing required signing secret for $name."
+              exit 1
+            fi
+          done
+
+          work="$RUNNER_TEMP/work"
+          out="$RUNNER_TEMP/out"
+          profiles_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
+          keys_dir="$HOME/.appstoreconnect/private_keys"
+          kc="$RUNNER_TEMP/testflight.keychain-db"
+          kcpass=$(openssl rand -hex 24)
+          echo "::add-mask::$kcpass"
+          key="$keys_dir/AuthKey_${API_KEY_ID}.p8"
+          cert="$RUNNER_TEMP/dist.p12"
+          profile_raw="$RUNNER_TEMP/profile.mobileprovision"
+          profile_plist="$RUNNER_TEMP/profile.plist"
+          altool_json="$RUNNER_TEMP/altool.json"
+          profile_installed=""
+
+          cleanup() {
+            security delete-keychain "$kc" 2>/dev/null || true
+            rm -f "$cert" "$profile_raw" "$profile_plist" "$key" "$altool_json" "$RUNNER_TEMP/ExportOptions.plist"
+            if [ -n "$profile_installed" ]; then
+              rm -f "$profile_installed"
+            fi
+          }
+          trap cleanup EXIT
+
+          rm -rf "$work" "$out"
+          mkdir -p "$work" "$out" "$profiles_dir" "$keys_dir"
+          ditto -x -k unsigned/ios-archive.zip "$work"
+          archive="$work/Runner.xcarchive"
+          test -d "$archive"
+
+          # Import Apple Distribution certificate into an isolated keychain.
+          printf '%s' "$CERT_P12_B64" | base64 -d > "$cert"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          security import "$cert" -k "$kc" -P "$CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpass" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+
+          # Decode and install the App Store provisioning profile.
+          printf '%s' "$PROFILE_B64" | base64 -d > "$profile_raw"
+          security cms -D -i "$profile_raw" > "$profile_plist"
+          profile_uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$profile_plist")
+          profile_name=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$profile_plist")
+          profile_app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$profile_plist")
+          if [ "$profile_app_id" != "${TEAM_ID}.mail.piuma.piumaMail" ]; then
+            echo "::error::Provisioning profile application-identifier is '$profile_app_id', expected '${TEAM_ID}.mail.piuma.piumaMail'."
+            exit 1
+          fi
+          profile_installed="$profiles_dir/${profile_uuid}.mobileprovision"
+          cp "$profile_raw" "$profile_installed"
+
+          # Export signed App Store Connect IPA (PlistBuddy avoids XML-escaping pitfalls).
+          export_plist="$RUNNER_TEMP/ExportOptions.plist"
+          rm -f "$export_plist"
+          /usr/libexec/PlistBuddy \
+            -c "Add :method string app-store-connect" \
+            -c "Add :teamID string $TEAM_ID" \
+            -c "Add :signingStyle string manual" \
+            -c "Add :signingCertificate string Apple Distribution" \
+            -c "Add :provisioningProfiles dict" \
+            -c "Add :provisioningProfiles:mail.piuma.piumaMail string $profile_name" \
+            -c "Add :uploadSymbols bool true" \
+            "$export_plist"
+
+          xcodebuild -exportArchive \
+            -archivePath "$archive" \
+            -exportOptionsPlist "$export_plist" \
+            -exportPath "$out"
+
+          ipa=$(find "$out" -maxdepth 1 -name '*.ipa' | head -n 1)
+          if [ -z "$ipa" ] || [ ! -f "$ipa" ]; then
+            echo "::error::No .ipa produced by xcodebuild -exportArchive."
+            exit 1
+          fi
+
+          # Upload to TestFlight using the App Store Connect API key.
+          # `--upload-package` replaces the deprecated `--upload-app`, and
+          # `--output-format json` lets us verify zero `product-errors` and
+          # an explicit success result instead of trusting the exit code alone.
+          printf '%s' "$API_KEY_P8_B64" | base64 -d > "$key"
+          chmod 600 "$key"
+          altool_rc=0
+          xcrun altool --upload-package "$ipa" \
+            --type ios \
+            --apple-id "$APPLE_APP_ID" \
+            --bundle-id "mail.piuma.piumaMail" \
+            --bundle-version "$BUILD" \
+            --bundle-short-version-string "$VERSION" \
+            --apiKey "$API_KEY_ID" \
+            --apiIssuer "$API_ISSUER_ID" \
+            --output-format json > "$altool_json" || altool_rc=$?
+
+          ALTOOL_RC="$altool_rc" python3 - "$altool_json" <<'PY'
+          import json
+          import os
+          import sys
+
+          path = sys.argv[1]
+          rc = int(os.environ.get("ALTOOL_RC", "1"))
+          try:
+              with open(path, "r", encoding="utf-8") as f:
+                  raw = f.read().strip()
+          except OSError as exc:
+              print(f"::error::Could not read altool output: {exc}")
+              sys.exit(1)
+
+          if not raw:
+              print(f"::error::altool produced empty output (exit code {rc}).")
+              sys.exit(1)
+
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              print(f"::error::altool returned non-JSON output (exit code {rc}): {exc}")
+              print(raw)
+              sys.exit(1)
+
+          if not isinstance(data, dict):
+              print(f"::error::altool returned unexpected JSON payload (exit code {rc}).")
+              print(raw)
+              sys.exit(1)
+
+          errors = data.get("product-errors") or []
+          if errors:
+              for err in errors:
+                  msg = err.get("message") if isinstance(err, dict) else str(err)
+                  code = err.get("code") if isinstance(err, dict) else ""
+                  print(f"::error::altool product error ({code}): {msg}")
+              sys.exit(1)
+
+          if rc != 0:
+              print(f"::error::altool exited with status {rc}.")
+              print(json.dumps(data, indent=2))
+              sys.exit(1)
+
+          success = data.get("success-message") or data.get("delivery-uuid")
+          if not success:
+              print("::error::altool JSON output did not confirm upload success.")
+              print(json.dumps(data, indent=2))
+              sys.exit(1)
+
+          print(f"altool upload confirmed: {success}")
+          PY
+
+          {
+            echo "### TestFlight upload complete"
+            echo "- Version: \`$VERSION\` (build \`$BUILD\`)"
+            echo "- Bundle ID: \`mail.piuma.piumaMail\`"
+            echo "- Team ID: \`$TEAM_ID\`"
+            if [ -n "$NOTES" ]; then
+              echo ""
+              echo "#### Release notes"
+              printf '%s\n' "$NOTES"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

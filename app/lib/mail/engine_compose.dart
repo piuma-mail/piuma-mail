@@ -29,14 +29,22 @@ mixin EngineCompose on MailSource {
     }
   }
 
-  /// Android hands the clipboard's picture to Dart (`Clipboard.kt`).
+  /// Android hands the clipboard's picture to Dart (`Clipboard.kt`), and
+  /// iOS reads `UIPasteboard.general.image` (`AppDelegate.swift`).
   static const _clipboard = MethodChannel('mail.piuma/clipboard');
+  static const _iosClipboard = MethodChannel('piuma/clipboard');
 
   @override
   Future<DraftImage?> clipboardImage() async {
     if (defaultTargetPlatform == TargetPlatform.android) {
       return androidClipboardPicture(
         await _clipboard.invokeMapMethod<String, Object?>('picture'),
+        prepareImage,
+      );
+    }
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      return androidClipboardPicture(
+        await _iosClipboard.invokeMapMethod<String, Object?>('picture'),
         prepareImage,
       );
     }

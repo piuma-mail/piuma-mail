@@ -13,6 +13,8 @@ import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
+import '../mail/phone_files.dart';
+import '../settings/transfer_page.dart' show phoneStagingPath, releaseStaging;
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/links.dart' show openLocalFile;
@@ -29,7 +31,14 @@ Future<String?> Function(String name, String label) pickSaveLocation =
       final picked = await getSaveLocation(
         suggestedName: name,
         acceptedTypeGroups: [
-          XTypeGroup(label: label, extensions: const ['eml']),
+          XTypeGroup(
+            label: label,
+            extensions: const ['eml'],
+            uniformTypeIdentifiers: const [
+              'com.apple.mail.email',
+              'public.email-message',
+            ],
+          ),
         ],
       );
       return picked?.path;
@@ -308,10 +317,23 @@ class MessageActions {
     final l = _l;
     final name = ReplyBuilder.emlName(row.subject);
     try {
+      if (PhoneFiles.ios) {
+        final staged = await phoneStagingPath(name);
+        try {
+          await writeSavedFile(staged, raw);
+          final exported = await PhoneFiles.share(staged);
+          if (exported && context.mounted) {
+            toast(l.emlSaved(bidiArg(context, name)));
+          }
+        } finally {
+          releaseStaging(staged);
+        }
+        return;
+      }
       // The phone has no save window: Downloads, then Open hands the file
-      // to the system (the app chooser on Android, the preview with Share
-      // on iPhone), as a saved attachment does.
-      if (phone || kIsWeb || Platform.isAndroid || Platform.isIOS) {
+      // to the system (the app chooser on Android), as a saved attachment
+      // does.
+      if (phone || kIsWeb || Platform.isAndroid) {
         final path = await source.saveFile(name, raw);
         if (context.mounted) {
           toast(

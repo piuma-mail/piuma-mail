@@ -120,6 +120,33 @@ void main() {
     expect(find.byType(TabletSections), findsOneWidget);
   });
 
+  testWidgets('tablet layout respects non-zero SafeArea padding', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    await _inbox(tester, size: const Size(1180, 820));
+    final rail = tester.getRect(find.byType(TabletRail));
+    expect(rail.top, greaterThanOrEqualTo(24));
+    expect(rail.bottom, lessThanOrEqualTo(800));
+  });
+
+  testWidgets('portrait tablet respects non-zero SafeArea padding', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    await _inbox(tester, size: const Size(820, 1180));
+    final sections = tester.getRect(find.byType(TabletSections));
+    expect(sections.top, greaterThanOrEqualTo(24));
+  });
+
+  testWidgets('desktop layout ignores tablet SafeArea padding', (tester) async {
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    await _inbox(tester, size: const Size(1440, 900), touch: false);
+    final sidebar = tester.getRect(find.byType(Sidebar));
+    expect(sidebar.top, 0);
+    expect(sidebar.bottom, 900);
+  });
+
   testWidgets('tablet goldens', (tester) async {
     await _inbox(tester);
     await expectLater(

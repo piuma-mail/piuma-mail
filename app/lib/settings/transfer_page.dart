@@ -25,13 +25,65 @@ import '../widgets/progress.dart';
 import '../widgets/segments.dart';
 import 'settings_screen.dart' show SettingsHeader;
 
+/// The `file_selector` type group for mail imports, with iOS UTIs so
+/// `file_selector_ios` never throws `ArgumentError`. Because `.mbox` has no
+/// universal iOS UTI, `public.item` and `public.data` allow selecting it,
+/// and [isSupportedMailFile] validates the extension after picking.
+@visibleForTesting
+XTypeGroup mailFilesTypeGroup(String label) => XTypeGroup(
+  label: label,
+  extensions: const ['eml', 'mbox', 'mbx'],
+  uniformTypeIdentifiers: const [
+    'com.apple.mail.email',
+    'public.email-message',
+    'public.data',
+    'public.item',
+  ],
+);
+
+/// The `file_selector` type group for settings JSON files, with iOS UTI.
+@visibleForTesting
+XTypeGroup settingsFileTypeGroup(String label) => XTypeGroup(
+  label: label,
+  extensions: const ['json'],
+  mimeTypes: const ['application/json'],
+  uniformTypeIdentifiers: const ['public.json'],
+);
+
+/// Whether [path] has an extension supported by mail import (`.eml`,
+/// `.mbox`, `.mbx`).
+@visibleForTesting
+bool isSupportedMailFile(String path) {
+  final lower = path.toLowerCase();
+  return lower.endsWith('.eml') ||
+      lower.endsWith('.mbox') ||
+      lower.endsWith('.mbx');
+}
+
+/// UTIs corresponding to export file [extensions].
+List<String> _saveUtis(List<String> extensions) => [
+  for (final e in extensions)
+    switch (e.toLowerCase()) {
+      'json' => 'public.json',
+      'zip' => 'public.zip-archive',
+      'eml' => 'public.email-message',
+      _ => 'public.data',
+    },
+];
+
 /// Where an export or the settings file goes on a computer: the system's
 /// save window, with [name] suggested; null when closed. Tests replace it.
 Future<String?> Function(String name, String label, List<String> extensions)
 pickTransferSaveLocation = (name, label, extensions) async {
   final picked = await getSaveLocation(
     suggestedName: name,
-    acceptedTypeGroups: [XTypeGroup(label: label, extensions: extensions)],
+    acceptedTypeGroups: [
+      XTypeGroup(
+        label: label,
+        extensions: extensions,
+        uniformTypeIdentifiers: _saveUtis(extensions),
+      ),
+    ],
   );
   return picked?.path;
 };
@@ -41,10 +93,7 @@ pickTransferSaveLocation = (name, label, extensions) async {
 Future<List<String>> Function(String label) pickMailFiles = (label) async {
   final files = await openFiles(
     acceptedTypeGroups: [
-      if (PhoneFiles.android)
-        const XTypeGroup()
-      else
-        XTypeGroup(label: label, extensions: const ['eml', 'mbox', 'mbx']),
+      if (PhoneFiles.android) const XTypeGroup() else mailFilesTypeGroup(label),
     ],
   );
   return [for (final f in files) f.path];
@@ -57,7 +106,7 @@ Future<String?> Function(String label) pickSettingsFile = (label) async {
       if (PhoneFiles.android)
         const XTypeGroup()
       else
-        XTypeGroup(label: label, extensions: const ['json']),
+        settingsFileTypeGroup(label),
     ],
   );
   return file?.path;
@@ -835,15 +884,73 @@ class _TransferPageState extends State<TransferPage> {
     final account = _importAccount;
     final folder = _named(_importFolder, l);
     if (account == null || folder == null || _running) return;
-    final paths = await pickMailFiles(l.fileTypeMailFiles);
-    if (paths.isEmpty || !mounted || _running) return;
+    final List<String> picked;
+    try {
+      picked = await pickMailFiles(l.fileTypeMailFiles);
+    } catch (_) {
+      return;
+    }
+    if (picked.isEmpty || !mounted || _running) return;
+    final paths = <String>[];
+    final rejected = <TransferSkipped>[];
+    for (final p in picked) {
+      if (isSupportedMailFile(p)) {
+        paths.add(p);
+      } else {
+        rejected.add(
+          TransferSkipped(p.split(RegExp(r'[\\/]')).last, TransferSkip.notMail),
+        );
+      }
+    }
+    final title = l.transferImporting(
+      '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}',
+    );
+    if (paths.isEmpty) {
+      _start(
+        title,
+        false,
+        Stream.value(
+          TransferUpdate(
+            fraction: 1,
+            result: TransferResult(
+              export: false,
+              skipped: rejected,
+              skippedCount: rejected.length,
+            ),
+          ),
+        ),
+      );
+      return;
+    }
     final source = widget.source;
+    var updates = widget.source.importMail(account.id, folder.mailbox, paths);
+    if (rejected.isNotEmpty) {
+      updates = updates.map((u) {
+        final r = u.result;
+        if (r == null) return u;
+        return TransferUpdate(
+          fraction: u.fraction,
+          messages: u.messages,
+          result: TransferResult(
+            export: r.export,
+            done: r.done,
+            rebuilt: r.rebuilt,
+            duplicates: r.duplicates,
+            skipped: [...r.skipped, ...rejected],
+            skippedCount: r.skippedCount + rejected.length,
+            cancelled: r.cancelled,
+            offline: r.offline,
+            error: r.error,
+            path: r.path,
+            busy: r.busy,
+          ),
+        );
+      });
+    }
     _start(
-      l.transferImporting(
-        '${bidiArg(context, account.name)} › ${bidiArg(context, folder.name)}',
-      ),
+      title,
       false,
-      widget.source.importMail(account.id, folder.mailbox, paths),
+      updates,
       // The folder shows what came in, even once the page is left.
       onResult: (r) {
         if (r.done > 0) {
@@ -891,32 +998,41 @@ class _TransferPageState extends State<TransferPage> {
       );
       if (path == null || !mounted) return;
       String? name;
+      var dismissed = false;
       try {
         await widget.source.exportSettings(path);
         kept = await TransferExtras.settle(path);
-        // The name as written: on a phone the place it moves to is a
-        // content:// address, whose end is a number.
-        name = path.split(RegExp(r'[\\/]')).last;
+        if (kept == null) {
+          // On iOS the Share Sheet was dismissed without saving.
+          dismissed = true;
+        } else {
+          // The name as written: on a phone the place it moves to is a
+          // content:// address, whose end is a number.
+          name = path.split(RegExp(r'[\\/]')).last;
+        }
       } catch (_) {
         name = null;
       }
       if (!mounted) return;
-      final note = name == null
+      final note = dismissed
+          ? null
+          : name == null
           ? l.transferSettingsNotSaved
           : l.transferSettingsSaved(bidiArg(context, name));
       setState(() => _settingsNote = note);
     } finally {
       // Its own staging folder only: a mail export's is never touched.
-      if (path != null) releaseStaging(path, kept: kept);
+      final retain = kept != null && kept.isNotEmpty ? kept : null;
+      if (path != null) releaseStaging(path, kept: retain);
       if (mounted) setState(() => _savingSettings = false);
     }
   }
 
   Future<void> _importSettings() async {
     final l = AppLocalizations.of(context);
-    final path = await pickSettingsFile(l.fileTypeSettings);
-    if (path == null || !mounted) return;
     try {
+      final path = await pickSettingsFile(l.fileTypeSettings);
+      if (path == null || !mounted) return;
       final file = await widget.source.readSettingsFile(path);
       if (!mounted) return;
       setState(() {

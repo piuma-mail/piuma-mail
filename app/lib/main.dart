@@ -26,6 +26,7 @@ import 'lock/app_lock.dart';
 import 'lock/lock_platform.dart';
 import 'lock/lock_screen.dart';
 import 'notify/android_background.dart';
+import 'notify/ios_background.dart';
 import 'notify/notifier.dart' show lockedNoticeTitle, notifier;
 import 'mail/android_passwords.dart';
 import 'mail/engine_source.dart';
@@ -102,6 +103,7 @@ Future<void> _start(String dir) async {
   Arrivals.instance.start().ignore();
   // The background service or the 15-minute look, as picked.
   AndroidBackground.apply().ignore();
+  IosBackground.start(source);
   final replies = StreamController<MailRow>.broadcast();
   if (canOpenWindows) {
     listenToReaderWindows(

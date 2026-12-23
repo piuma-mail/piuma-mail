@@ -1590,6 +1590,14 @@ pub async fn sync_mailbox_now(account_id: i64, mailbox: String) -> Result<u32, E
     account_folders::sync_mailbox_now(account_id, mailbox).await
 }
 
+/// Delivers waiting outbox mail and syncs INBOX for one account, returning
+/// any new-mail notices. Used by iOS `BGAppRefreshTask` so newly arrived
+/// messages are handed to notifications and outbox delivery is awaited
+/// before the OS suspends the process.
+pub async fn background_check_account(account_id: i64) -> Result<Vec<MailNotice>, EngineError> {
+    crate::background::check_account(account_id).await
+}
+
 /// Moves messages of one account to one of its own folders. When the
 /// server can't be reached the move waits, the messages stay hidden, and
 /// it goes out once it can; on any other failure they are shown again.

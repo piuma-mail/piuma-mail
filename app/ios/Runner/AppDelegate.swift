@@ -1,6 +1,10 @@
+import AuthenticationServices
+import BackgroundTasks
+import Darwin
 import Flutter
-import UIKit
 import SwiftUI
+import UIKit
+import UserNotifications
 #if canImport(Translation)
   import Translation
 #endif
@@ -10,10 +14,14 @@ import SwiftUI
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private let webSignIn = WebSignIn()
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    Shell.sweepArrivals()
+    BackgroundRefresh.register()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -30,6 +38,419 @@ import SwiftUI
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceName") {
       DeviceName.listen(registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WebSignIn") {
+      webSignIn.listen(registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BootClock") {
+      BootClock.listen(registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "Shell") {
+      Shell.listen(registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "UnreadBadge") {
+      UnreadBadge.listen(registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ClipboardImage") {
+      ClipboardImage.listen(registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BackgroundRefresh") {
+      BackgroundRefresh.listen(registrar.messenger())
+    }
+  }
+}
+
+/// The active key window, for sheets and alerts.
+private func activeKeyWindow() -> UIWindow? {
+  let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+  let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+  return active?.windows.first(where: \.isKeyWindow) ?? active?.windows.first
+}
+
+/// The topmost presented view controller in the active window.
+private func topViewController() -> UIViewController? {
+  var top = activeKeyWindow()?.rootViewController
+  while let shown = top?.presentedViewController { top = shown }
+  return top
+}
+
+/// The provider's sign-in page, in the system's own sheet
+/// (`ASWebAuthenticationSession`, over the "piuma/oauth" channel): the
+/// person's browser with its logins and passkeys, never a web view of the
+/// app's own.
+final class WebSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
+  private var session: ASWebAuthenticationSession?
+  /// The Dart call waiting for the callback address, or for the sheet to
+  /// close: answered once, then nil.
+  private var answer: FlutterResult?
+  /// Tells the sheet on screen from one already closed or replaced.
+  private var number = 0
+
+  func listen(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "piuma/oauth", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      switch call.method {
+      case "authenticate":
+        let args = call.arguments as? [String: Any]
+        guard let self,
+          let address = args?["url"] as? String, let url = URL(string: address),
+          url.scheme?.lowercased() == "https",
+          let scheme = args?["callbackScheme"] as? String, !scheme.isEmpty
+        else {
+          result(FlutterError(code: "arguments", message: "not a sign-in page", details: nil))
+          return
+        }
+        DispatchQueue.main.async { self.start(url, scheme, result) }
+      case "cancel":
+        DispatchQueue.main.async {
+          self?.close()
+          result(nil)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func start(_ url: URL, _ scheme: String, _ result: @escaping FlutterResult) {
+    close()
+    let mine = number
+    let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) {
+      [weak self] address, error in
+      DispatchQueue.main.async {
+        guard let self, self.number == mine else { return }
+        if let address {
+          self.finish(address.absoluteString)
+        } else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
+          self.finish(Self.cancelled)
+        } else {
+          self.finish(
+            FlutterError(code: "failed", message: error?.localizedDescription, details: nil))
+        }
+      }
+    }
+    session.presentationContextProvider = self
+    // The browser's own session: someone already signed in there, or with
+    // a passkey, doesn't start over.
+    session.prefersEphemeralWebBrowserSession = false
+    self.session = session
+    answer = result
+    if !session.start() {
+      finish(FlutterError(code: "failed", message: "the sign-in page did not open", details: nil))
+    }
+  }
+
+  /// Closes the sheet on screen, if any, telling who waits for it.
+  private func close() {
+    let open = session
+    finish(Self.cancelled)
+    open?.cancel()
+  }
+
+  private func finish(_ value: Any?) {
+    number += 1
+    session = nil
+    let answer = self.answer
+    self.answer = nil
+    answer?(value)
+  }
+
+  private static var cancelled: FlutterError {
+    FlutterError(code: "cancelled", message: nil, details: nil)
+  }
+
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+    return activeKeyWindow() ?? ASPresentationAnchor()
+  }
+}
+
+/// The clock App Lock's wrong-PIN wait runs on (`lock_platform.dart`, over
+/// the "piuma/boot_clock" channel): it counts through sleep and nobody can
+/// set it.
+enum BootClock {
+  static func listen(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "piuma/boot_clock", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "clock" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      // CLOCK_MONOTONIC_RAW goes on while the device sleeps, as Linux's
+      // CLOCK_BOOTTIME does; CLOCK_UPTIME_RAW and systemUptime stop.
+      let now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+      guard now > 0, let id = bootId() else {
+        result(nil)
+        return
+      }
+      result(["bootId": id, "uptimeMs": Int64(now / 1_000_000)])
+    }
+  }
+
+  /// Different after every boot, the same through sleep: the kernel's
+  /// boot session. Should it not be readable, the time of the boot, which
+  /// iOS moves along when the clock is changed: the id then changes too,
+  /// and the wait starts over in full, never shorter.
+  private static func bootId() -> String? {
+    var size = 0
+    if sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 0 {
+      var text = [CChar](repeating: 0, count: size + 1)
+      if sysctlbyname("kern.bootsessionuuid", &text, &size, nil, 0) == 0 {
+        let id = String(cString: text)
+        if !id.isEmpty { return id }
+      }
+    }
+    var boot = timeval()
+    size = MemoryLayout<timeval>.stride
+    var name = [CTL_KERN, KERN_BOOTTIME]
+    guard sysctl(&name, 2, &boot, &size, nil, 0) == 0, boot.tv_sec > 0 else { return nil }
+    return String(boot.tv_sec)
+  }
+}
+
+/// Links and `.eml` files the system opens with Piuma (`lib/outside/` in
+/// Dart, over the "piuma/shell" channel). Arrivals that come before Dart
+/// listens wait here.
+enum Shell {
+  private static var channel: FlutterMethodChannel?
+  private static var ready = false
+  private static var waiting: [[String]] = []
+
+  static func listen(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "piuma/shell", binaryMessenger: messenger)
+    Shell.channel = channel
+    channel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "ready":
+        DispatchQueue.main.async {
+          ready = true
+          let all = waiting
+          waiting.removeAll()
+          for words in all { send(words) }
+          result(nil)
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  static func open(_ urls: [URL]) {
+    let words: [String] = urls.prefix(64).compactMap { url in
+      if url.scheme?.lowercased() == "mailto" { return url.absoluteString }
+      if url.isFileURL { return copyEml(url) }
+      return nil
+    }
+    if words.isEmpty { return }
+    DispatchQueue.main.async {
+      if ready {
+        send(words)
+      } else if waiting.count < 16 {
+        waiting.append(words)
+      }
+    }
+  }
+
+  /// Matches `piuma_core::eml::EML_MAX` (50 MiB).
+  private static let maxEmlBytes: Int64 = 50 * 1024 * 1024
+
+  /// Removes temporary `.eml` copies left in `tmp/arrivals/` by earlier runs.
+  /// Lists existing entries synchronously at launch (before `SceneDelegate`
+  /// handles any incoming URLs for this run) and deletes them off the main thread.
+  static func sweepArrivals() {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent("arrivals", isDirectory: true)
+    guard let stale = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil),
+      !stale.isEmpty
+    else { return }
+    DispatchQueue.global(qos: .utility).async {
+      for entry in stale {
+        try? fm.removeItem(at: entry)
+      }
+    }
+  }
+
+  /// Copies a security-scoped `.eml` file into temporary storage so Dart
+  /// can read it after the security scope ends, enforcing the 50 MiB cap
+  /// and cleaning up any iOS `Documents/Inbox/` copy on every exit path.
+  private static func copyEml(_ url: URL) -> String? {
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer {
+      removeInboxCopyIfNeeded(url)
+      if accessed { url.stopAccessingSecurityScopedResource() }
+    }
+    guard url.pathExtension.lowercased() == "eml" else { return nil }
+    let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+    if values?.isRegularFile == false { return nil }
+    let fileSize: Int64?
+    if let size = values?.fileSize {
+      fileSize = Int64(size)
+    } else if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+      let size = attrs[.size] as? NSNumber
+    {
+      fileSize = size.int64Value
+    } else {
+      fileSize = nil
+    }
+    guard let fileSize, fileSize <= maxEmlBytes else { return nil }
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("arrivals", isDirectory: true)
+    let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let name = url.lastPathComponent.isEmpty ? "message.eml" : url.lastPathComponent
+    let dest = dir.appendingPathComponent(name)
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      try FileManager.default.copyItem(at: url, to: dest)
+      return dest.path
+    } catch {
+      try? FileManager.default.removeItem(at: dir)
+      return nil
+    }
+  }
+
+  /// Removes a copy iOS placed into `Documents/Inbox/` after copying it into
+  /// `tmp/arrivals/` (or rejecting it as oversized), leaving external URLs
+  /// untouched.
+  private static func removeInboxCopyIfNeeded(_ url: URL) {
+    guard
+      let docs = FileManager.default.urls(
+        for: .documentDirectory, in: .userDomainMask
+      ).first
+    else { return }
+    let inbox = docs.appendingPathComponent("Inbox", isDirectory: true)
+      .resolvingSymlinksInPath().standardizedFileURL
+    let target = url.resolvingSymlinksInPath().standardizedFileURL
+    let prefix = inbox.path.hasSuffix("/") ? inbox.path : inbox.path + "/"
+    if target.path.hasPrefix(prefix) {
+      try? FileManager.default.removeItem(at: url)
+    }
+  }
+
+  private static func send(_ words: [String]) {
+    channel?.invokeMethod("open", arguments: words)
+  }
+}
+
+/// How many emails are unread, on the app's icon (`unread_badge.dart`).
+enum UnreadBadge {
+  static func listen(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "piuma/badge", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "set" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      let count = max(0, (call.arguments as? [String: Any])?["count"] as? Int ?? 0)
+      if #available(iOS 16.0, *) {
+        UNUserNotificationCenter.current().setBadgeCount(count) { error in
+          DispatchQueue.main.async {
+            if let error {
+              result(
+                FlutterError(code: "badge", message: error.localizedDescription, details: nil))
+            } else {
+              result(nil)
+            }
+          }
+        }
+      } else {
+        DispatchQueue.main.async {
+          UIApplication.shared.applicationIconBadgeNumber = count
+          result(nil)
+        }
+      }
+    }
+  }
+}
+
+/// The picture on the system pasteboard, for compose's "Paste picture"
+/// and hardware-keyboard ⌘V (`engine_compose.dart`).
+enum ClipboardImage {
+  /// The most compose takes for one message (`maxDraftFilesSize`).
+  private static let maxBytes = 18_000_000
+
+  static func listen(_ messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "piuma/clipboard", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "picture" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      DispatchQueue.main.async {
+        let board = UIPasteboard.general
+        guard board.hasImages, let image = board.image else {
+          result(nil)
+          return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+          guard let png = image.pngData() else {
+            DispatchQueue.main.async { result(nil) }
+            return
+          }
+          if png.count > maxBytes {
+            DispatchQueue.main.async { result(["tooBig": true]) }
+            return
+          }
+          let payload: [String: Any] = [
+            "data": FlutterStandardTypedData(bytes: png),
+            "mime": "image/png",
+          ]
+          DispatchQueue.main.async { result(payload) }
+        }
+      }
+    }
+  }
+}
+
+/// Periodic background fetch (`BGAppRefreshTask`) wired to Dart over
+/// "piuma/bg_sync" (`ios_background.dart`).
+enum BackgroundRefresh {
+  static let identifier = "mail.piuma.piumaMail.refresh"
+  private static var registered = false
+  private static var channel: FlutterMethodChannel?
+
+  static func register() {
+    guard !registered else { return }
+    registered = true
+    BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+      guard let refresh = task as? BGAppRefreshTask else { return }
+      handle(refresh)
+    }
+  }
+
+  static func listen(_ messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "piuma/bg_sync", binaryMessenger: messenger)
+  }
+
+  static func schedule() {
+    let request = BGAppRefreshTaskRequest(identifier: identifier)
+    request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+    try? BGTaskScheduler.shared.submit(request)
+  }
+
+  private static func handle(_ task: BGAppRefreshTask) {
+    schedule()
+    var done = false
+    let finish: (Bool) -> Void = { success in
+      DispatchQueue.main.async {
+        guard !done else { return }
+        done = true
+        task.setTaskCompleted(success: success)
+      }
+    }
+    task.expirationHandler = {
+      DispatchQueue.main.async {
+        channel?.invokeMethod("cancel", arguments: nil)
+        finish(false)
+      }
+    }
+    DispatchQueue.main.async {
+      guard let channel else {
+        finish(false)
+        return
+      }
+      channel.invokeMethod("refresh", arguments: nil) { response in
+        let ok = (response as? Bool) ?? false
+        finish(ok)
+      }
     }
   }
 }
@@ -49,9 +470,10 @@ enum DeviceName {
   }
 }
 
-/// Saved attachments (`phone_files.dart`): iOS can't hand a file path to
-/// another app, so the file opens in the system's preview, whose Share
-/// button offers "Save to Files" and "Open in…".
+/// Saved attachments and exports (`phone_files.dart`): previewable files
+/// open in Quick Look, and files without a preview (`.mbox`, `.zip`,
+/// `.json`, `.eml`, binaries) fall back to the Share Sheet (`Save to
+/// Files`, AirDrop, etc.) with a popover anchor on iPad.
 final class SavedFiles: NSObject, UIDocumentInteractionControllerDelegate {
   static let shared = SavedFiles()
   private var showing: UIDocumentInteractionController?
@@ -59,33 +481,88 @@ final class SavedFiles: NSObject, UIDocumentInteractionControllerDelegate {
   static func listen(_ messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "mail.piuma/files", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
-      guard call.method == "open",
-        let path = (call.arguments as? [String: Any])?["path"] as? String
-      else {
+      guard let path = (call.arguments as? [String: Any])?["path"] as? String else {
         result(FlutterMethodNotImplemented)
         return
       }
-      DispatchQueue.main.async {
-        let preview = UIDocumentInteractionController(url: URL(fileURLWithPath: path))
-        preview.delegate = SavedFiles.shared
-        SavedFiles.shared.showing = preview
-        if preview.presentPreview(animated: true) {
-          result(nil)
-        } else {
-          result(FlutterError(code: "files", message: "No preview for this file", details: nil))
+      let url = URL(fileURLWithPath: path)
+      switch call.method {
+      case "open":
+        DispatchQueue.main.async {
+          let preview = UIDocumentInteractionController(url: url)
+          preview.delegate = SavedFiles.shared
+          SavedFiles.shared.showing = preview
+          if preview.presentPreview(animated: true) {
+            result(nil)
+          } else {
+            SavedFiles.shared.showing = nil
+            SavedFiles.presentShareSheet(url: url) { _, error in
+              if let error {
+                result(
+                  FlutterError(code: "files", message: error.localizedDescription, details: nil))
+              } else {
+                result(nil)
+              }
+            }
+          }
         }
+      case "share":
+        DispatchQueue.main.async {
+          SavedFiles.presentShareSheet(url: url) { completed, error in
+            if let error {
+              result(
+                FlutterError(code: "files", message: error.localizedDescription, details: nil))
+            } else {
+              result(completed)
+            }
+          }
+        }
+      default:
+        result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  private static func presentShareSheet(
+    url: URL,
+    completion: @escaping (Bool, Error?) -> Void
+  ) {
+    guard let top = topViewController() else {
+      completion(
+        false,
+        NSError(
+          domain: "mail.piuma.files",
+          code: 1,
+          userInfo: [NSLocalizedDescriptionKey: "No active window to present share sheet"]
+        ))
+      return
+    }
+    let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    if let popover = sheet.popoverPresentationController {
+      popover.sourceView = top.view
+      popover.sourceRect = CGRect(
+        x: top.view.bounds.midX,
+        y: top.view.bounds.midY,
+        width: 1,
+        height: 1
+      )
+      popover.permittedArrowDirections = []
+    }
+    var finished = false
+    sheet.completionWithItemsHandler = { _, completed, _, error in
+      DispatchQueue.main.async {
+        guard !finished else { return }
+        finished = true
+        completion(completed && error == nil, error)
+      }
+    }
+    top.present(sheet, animated: true)
   }
 
   func documentInteractionControllerViewControllerForPreview(
     _ controller: UIDocumentInteractionController
   ) -> UIViewController {
-    var top = UIApplication.shared.connectedScenes
-      .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
-      .first ?? UIViewController()
-    while let shown = top.presentedViewController { top = shown }
-    return top
+    return topViewController() ?? UIViewController()
   }
 
   func documentInteractionControllerDidEndPreview(_ controller: UIDocumentInteractionController) {
@@ -290,11 +767,7 @@ enum Translate {
 
   @MainActor
   func attach<V: View>(_ view: V) -> AnyObject? {
-    var top = UIApplication.shared.connectedScenes
-      .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
-      .first
-    while let shown = top?.presentedViewController { top = shown }
-    guard let parent = top else { return nil }
+    guard let parent = topViewController() else { return nil }
     let hosting = UIHostingController(rootView: view)
     hosting.view.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
     hosting.view.backgroundColor = .clear

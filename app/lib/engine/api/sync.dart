@@ -8,7 +8,7 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `account`, `asks`, `clear_error`, `clear_fingerprint`, `connect`, `error_tag`, `held_here_in`, `home`, `invites`, `join`, `joined`, `me`, `off`, `passwords`, `record_error`, `remember`, `run`, `set`, `setting`, `sync_identity_blocking`, `took`
+// These functions are ignored because they are not marked as `pub`: `account`, `asks`, `clear_error`, `clear_fingerprint`, `clear_join_cancel`, `connect`, `disarm_join_cancel`, `error_tag`, `held_here_in`, `home`, `install_join_cancel`, `invites`, `join`, `joined`, `me`, `off`, `passwords`, `record_error`, `remember`, `run`, `set`, `setting`, `sync_identity_blocking`, `took`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 /// Names this device for the space (at start, from what the app knows of
@@ -149,8 +149,8 @@ Future<Joined> syncJoinInvite({
   link: link,
 );
 
-/// Stops waiting for a pairing. Ignored once the answer arrived and the
-/// apply step has started.
+/// Stops waiting for a pairing. Sticky during connect/request/wait, and
+/// ignored once the answer arrived and the apply step has started.
 void syncJoinCancel() => RustLib.instance.api.crateApiSyncSyncJoinCancel();
 
 /// On a new device: opens the space in `account_id`'s mailbox with the

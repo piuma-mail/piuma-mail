@@ -1,11 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// How many emails are unread, where the system shows it: the Dock's badge
-/// on macOS, an overlay on the taskbar button on Windows, the window's
-/// title on Linux ("Piuma Mail (3)"). On Android the notifications carry
-/// it (`AndroidNotificationDetails.number`), for launchers that show a
-/// count. A platform without the channel (tests, the web) ignores it.
+/// How many emails are unread, where the system shows it: the app icon's
+/// badge on iOS and the Dock on macOS, an overlay on the taskbar button on
+/// Windows, the window's title on Linux ("Piuma Mail (3)"). On Android the
+/// notifications carry it (`AndroidNotificationDetails.number`), for
+/// launchers that show a count. A platform without the channel (tests, the
+/// web) ignores it.
 class UnreadBadge {
   UnreadBadge._();
 
@@ -14,7 +15,11 @@ class UnreadBadge {
   /// The last count shown, for the notifications.
   static int count = 0;
 
-  static int? _shown;
+  /// The last count requested (or shown); cleared on failure if still latest
+  /// so a failed call before permission is retried, while a `3 -> 5 -> 3`
+  /// sequence during an in-flight `5` still sends the final `3`.
+  static int? _requested;
+  static int _gen = 0;
 
   /// Shows [count]: [title] for the window, [label] for screen readers,
   /// [color] for the badge (the theme's accent).
@@ -25,8 +30,9 @@ class UnreadBadge {
     required Color color,
   }) async {
     UnreadBadge.count = count;
-    if (_shown == count) return;
-    _shown = count;
+    if (_requested == count) return;
+    _requested = count;
+    final gen = ++_gen;
     try {
       await channel.invokeMethod<void>('set', {
         'count': count,
@@ -36,7 +42,9 @@ class UnreadBadge {
       });
     } on MissingPluginException {
       // No badge here.
+      if (_gen == gen) _requested = null;
     } on PlatformException catch (e) {
+      if (_gen == gen) _requested = null;
       debugPrint('unread badge: ${e.message}');
     }
   }
@@ -44,7 +52,8 @@ class UnreadBadge {
   /// Forgets what was shown, for tests.
   @visibleForTesting
   static void reset() {
-    _shown = null;
+    _requested = null;
+    _gen = 0;
     count = 0;
   }
 }

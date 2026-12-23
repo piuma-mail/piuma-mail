@@ -6,6 +6,7 @@ import '../design/motion.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
+import '../mail/phone_files.dart';
 import '../widgets/date_time_picker.dart';
 import '../widgets/dialog.dart';
 import '../widgets/bidi.dart';
@@ -269,7 +270,7 @@ class _SendLaterPickerState extends State<SendLaterPicker> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    l.sendLaterNote,
+                    PhoneFiles.ios ? l.sendLaterNoteIos : l.sendLaterNote,
                     style: PiumaType.small.copyWith(color: c.muted),
                   ),
                 ),
