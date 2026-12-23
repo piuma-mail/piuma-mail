@@ -774,12 +774,6 @@ class _ReaderState extends State<Reader> {
                                             ? l.noSubject
                                             : row.subject),
                                   ),
-                                  // The subject reads its own way.
-                                  textDirection: directionOf(
-                                    _subject ?? row.subject,
-                                    Directionality.of(context),
-                                    subject: true,
-                                  ),
                                   style: TextStyle(
                                     fontSize: phone ? 26 : 30,
                                     height: 1.15,

@@ -10,7 +10,6 @@ pub mod automation;
 pub mod away;
 pub mod backoff;
 pub mod bidi;
-mod bidi_table;
 pub mod blocked;
 pub mod brief;
 pub mod calendar;

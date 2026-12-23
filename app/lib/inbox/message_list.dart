@@ -1393,7 +1393,6 @@ class OutboxTile extends StatelessWidget {
                 ),
                 BidiText(
                   item.subject.isEmpty ? l.noSubject : item.subject,
-                  subject: true,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: line.copyWith(color: c.fg),
@@ -1975,7 +1974,6 @@ class _InboxRowTileState extends State<InboxRowTile> {
                               const SizedBox(height: 1),
                               BidiText(
                                 row.subject.isEmpty ? l.noSubject : row.subject,
-                                subject: true,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: title.copyWith(

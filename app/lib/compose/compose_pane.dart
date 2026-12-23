@@ -1553,42 +1553,33 @@ class _BareField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
-    final around = Directionality.of(context);
     return Semantics(
       label: label,
       textField: true,
-      // What is typed reads its own way: Arabic right to left in an
-      // English app, by its first strong letter, as `dir="auto"` does.
-      child: ValueListenableBuilder<TextEditingValue>(
-        valueListenable: controller,
-        builder: (context, value, field) => TextField(
-          controller: controller,
-          textDirection: directionOf(value.text, around, subject: !multiline),
-          focusNode: focusNode,
-          autofocus: autofocus,
-          maxLines: multiline ? null : 1,
-          // The body grows with what is written; the pane scrolls.
-          minLines: multiline ? 6 : null,
-          keyboardType: multiline
-              ? TextInputType.multiline
-              : TextInputType.text,
-          textAlignVertical: TextAlignVertical.top,
-          style: style.copyWith(fontFamily: PiumaFonts.sans),
-          cursorColor: c.accent,
-          decoration: const InputDecoration.collapsed(hintText: null),
-          spellCheckConfiguration: spellCheck,
-          contentInsertionConfiguration: onPicture == null
-              ? null
-              : ContentInsertionConfiguration(
-                  onContentInserted: onPicture!,
-                  allowedMimeTypes: const [
-                    'image/png',
-                    'image/jpeg',
-                    'image/gif',
-                    'image/webp',
-                  ],
-                ),
-        ),
+      child: TextField(
+        controller: controller,
+        focusNode: focusNode,
+        autofocus: autofocus,
+        maxLines: multiline ? null : 1,
+        // The body grows with what is written; the pane scrolls.
+        minLines: multiline ? 6 : null,
+        keyboardType: multiline ? TextInputType.multiline : TextInputType.text,
+        textAlignVertical: TextAlignVertical.top,
+        style: style.copyWith(fontFamily: PiumaFonts.sans),
+        cursorColor: c.accent,
+        decoration: const InputDecoration.collapsed(hintText: null),
+        spellCheckConfiguration: spellCheck,
+        contentInsertionConfiguration: onPicture == null
+            ? null
+            : ContentInsertionConfiguration(
+                onContentInserted: onPicture!,
+                allowedMimeTypes: const [
+                  'image/png',
+                  'image/jpeg',
+                  'image/gif',
+                  'image/webp',
+                ],
+              ),
       ),
     );
   }

@@ -335,7 +335,6 @@ class _RowText extends StatelessWidget {
         const SizedBox(height: 2),
         BidiText(
           title,
-          subject: true,
           maxLines: 3,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -504,11 +503,6 @@ class _NewsletterPaneState extends State<NewsletterPane> {
                       const SizedBox(height: 10),
                       SelectableText(
                         safeBidi(row.subject),
-                        textDirection: directionOf(
-                          row.subject,
-                          Directionality.of(context),
-                          subject: true,
-                        ),
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
                           fontSize: 38,
