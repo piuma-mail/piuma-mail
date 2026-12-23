@@ -176,8 +176,10 @@ fn discovery_may_go_to(asked: &url::Url, to: &url::Url) -> bool {
     let (Some(domain), Some(host)) = (asked.host_str(), to.host_str()) else {
         return false;
     };
+    // Without its closing dot: "com." is one label too.
+    let names = crate::dav::domain_name(domain).is_some_and(|d| d.contains('.'));
     host == domain
-        || (domain.contains('.') && crate::dav::within(host, domain))
+        || (names && crate::dav::within(host, domain))
         || PROVIDERS.iter().any(|p| crate::dav::within(host, p))
 }
 
@@ -2309,13 +2311,18 @@ impl Pages {
     /// came twice, and the ids are as many as the `total`. Without a
     /// `total`, an empty page must have ended them; and more than one page
     /// needs a `queryState` to know they are of the same list.
-    fn listing(self, done: bool) -> Listing {
+    fn listing(mut self, done: bool) -> Listing {
         let (state, total) = self.first.unwrap_or_default();
         let all = match total {
             Some(t) => self.ids.len() as u64 == t,
             None => self.ended && state.is_some(),
         };
-        let unique = self.ids.iter().collect::<HashSet<_>>().len() == self.ids.len();
+        // A folder that moves between two pages can list an id on both: it
+        // is one message, to download and announce once.
+        let listed = self.ids.len();
+        let mut seen = HashSet::new();
+        self.ids.retain(|id| seen.insert(id.clone()));
+        let unique = self.ids.len() == listed;
         Listing {
             complete: done
                 && all
@@ -3110,6 +3117,12 @@ mod tests {
             "https://uni.example/"
         ));
         assert!(!ok("https://com/.well-known/jmap", "https://evil.com/"));
+        assert!(!ok("https://com./.well-known/jmap", "https://evil.com/"));
+        assert!(!ok("https://com./.well-known/jmap", "https://evil.com./"));
+        assert!(ok(
+            "https://studio.example./.well-known/jmap",
+            "https://mail.studio.example/jmap/session"
+        ));
     }
 
     /// What pages of ids add up to, with the state and total each says.
@@ -3158,6 +3171,17 @@ mod tests {
         assert!(moved && !listing.complete);
         assert_eq!(listing.ids, ["a", "b"]);
         assert!(paged(&[(&["a"], s, Some(3)), (&["b"], s, Some(4))]).1);
+    }
+
+    #[test]
+    fn an_id_on_two_pages_is_listed_once() {
+        let (listing, _) = paged(&[
+            (&["d", "b"], Some("s1"), Some(5)),
+            (&["b", "c"], Some("s2"), Some(5)),
+            (&["a"], Some("s2"), Some(5)),
+        ]);
+        assert_eq!(listing.ids, ["d", "b", "c", "a"], "in the order listed");
+        assert!(!listing.complete);
     }
 
     #[test]

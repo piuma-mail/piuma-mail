@@ -104,7 +104,7 @@ pub(crate) async fn message_original(
                 loaded.add_inline(cid, &bytes);
             }
         }
-        if !remote.is_empty() {
+        if !remote.is_empty() && loaded.left() > 0 {
             loaded = engine()?
                 .runtime
                 .spawn(original::load_remote(remote, loaded))

@@ -530,10 +530,31 @@ fn decode_at(text: &str) -> String {
     out
 }
 
+/// A word of a link's text with what UTS #46 reads as ASCII written so, as
+/// a browser takes it: the dots `。` `．` `｡`, full-width letters and signs,
+/// and without the invisible characters it drops. What looks for "www.",
+/// an `@` or a top-level domain then sees them however they are written.
+fn plain_word(word: &str) -> String {
+    word.chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{AD}' | '\u{34F}' | '\u{200B}' | '\u{2060}' | '\u{FEFF}'
+            ) && !('\u{FE00}'..='\u{FE0F}').contains(c)
+        })
+        .map(|c| match c {
+            '\u{3002}' | '\u{FF61}' => '.',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
 /// The part of a word of a link's text that reads as an address, without
 /// the brackets, quotes and arrows around it, and whether it says so
 /// itself, with a scheme or "www.". Without a scheme it is the host alone:
 /// what follows it may name other addresses ("a.example/?to=https://…").
+/// `word` comes from [`plain_word`].
 fn address_in(word: &str) -> (&str, bool) {
     let word = word.trim_matches(|c: char| !c.is_alphanumeric());
     if let Some(at) = word.find("://") {
@@ -555,7 +576,7 @@ fn address_in(word: &str) -> (&str, bool) {
 /// Whether a word among others, with no scheme and no "www.", still reads
 /// as the address of a site rather than as prose: it ends in a common
 /// top-level domain, and not because a space is missing between two
-/// sentences ("Thanks.It works").
+/// sentences ("Thanks.It works"). `word` comes from [`plain_word`].
 fn reads_as_site(word: &str) -> bool {
     let Some((_, last)) = word.rsplit_once('.') else {
         return false;
@@ -586,7 +607,7 @@ pub(crate) fn misleading(text: &str, link: &str) -> Option<String> {
         .collect();
     let count = words.len();
     words.iter().enumerate().find_map(|(i, written)| {
-        let word = decode_at(written);
+        let word = decode_at(&plain_word(written));
         let (address, explicit) = address_in(&word);
         let counts = count == 1
             || explicit
@@ -1801,6 +1822,41 @@ mod tests {
             "evil.com/?to=https://paypal.com",
             "https://evil.com/"
         ));
+    }
+
+    #[test]
+    fn an_address_among_other_words_is_seen_however_it_is_written() {
+        for text in [
+            "Visit paypal\u{FF0E}com",
+            "Visit paypal\u{3002}com",
+            "Visit paypal\u{FF61}com",
+            "Sign in to www\u{FF0E}paypal\u{FF0E}com",
+            // Seen by its "www." alone, wherever it is and however it ends.
+            "See www\u{FF0E}paypal\u{FF0E}example to go on with your order",
+            "See www\u{3002}paypal\u{3002}example to go on with your order",
+            "See www\u{FF61}paypal\u{FF61}example to go on with your order",
+            "Visit paypal.\u{FF43}\u{FF4F}\u{FF4D}",
+            "Visit paypal.c\u{AD}om",
+            "Visit w\u{200B}ww.paypal.com to go on with your order",
+            "Visit www\u{FF0E}paypal\u{FF0E}com@evil.com now",
+            "Visit paypal\u{FF0E}com\u{FF20}evil.com now",
+        ] {
+            assert!(suspicious(text, "https://evil.com/"), "{text}");
+        }
+        assert!(!suspicious(
+            "Sign in to www\u{FF0E}paypal\u{FF0E}com",
+            "https://paypal.com/"
+        ));
+        // Named as the text writes it.
+        assert_eq!(
+            misleading("Visit paypal\u{FF0E}com.", "https://evil.com/").as_deref(),
+            Some("paypal\u{FF0E}com")
+        );
+        assert!(reads_as_site(&plain_word("paypal\u{FF0E}com")));
+        assert_eq!(
+            address_in(&plain_word("www\u{FF0E}paypal\u{FF61}com")),
+            ("www.paypal.com", true)
+        );
     }
 
     #[test]

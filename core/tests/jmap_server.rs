@@ -78,6 +78,9 @@ enum Fault {
     Cut,
     /// The folder changes state before every page.
     Restless,
+    /// As [`Fault::Restless`], and every page after the first starts with
+    /// the last id of the one before it: mail moved down meanwhile.
+    Overlap,
     /// The folder changes state once, before the second page.
     MovedOnce,
 }
@@ -339,9 +342,10 @@ impl Server {
                 let position = args["position"].as_u64().unwrap_or(0) as usize;
                 let limit = args["limit"].as_u64().unwrap() as usize;
                 let limit = if search { limit } else { limit.min(QUERY_CAP) };
+                let overlap = matches!(self.listing, Fault::Overlap) && !search && position > 0;
                 let mut page: Vec<String> = ids
                     .iter()
-                    .skip(position)
+                    .skip(position - usize::from(overlap))
                     .take(limit)
                     .map(|(id, _)| (*id).clone())
                     .collect();
@@ -356,7 +360,7 @@ impl Server {
                 self.pages += 1;
                 match self.listing {
                     Fault::Cut if position > 0 => page.clear(),
-                    Fault::Restless => state = format!("{state}.{}", self.pages),
+                    Fault::Restless | Fault::Overlap => state = format!("{state}.{}", self.pages),
                     Fault::MovedOnce if self.pages > 1 => state.push('!'),
                     _ => {}
                 }
@@ -1546,6 +1550,35 @@ async fn a_partial_listing_never_removes_mail() {
     // Never still: two tries given up at their second page, then one read
     // to the end, whose gaps mean nothing.
     assert_eq!(synced_with(Fault::Restless).await, (0, 1, 7));
+}
+
+#[tokio::test]
+async fn mail_listed_on_two_pages_arrives_once() {
+    let (server, cfg) = start().await;
+    let (store, account) = store_with_account(&cfg);
+    let mut client = Client::open(&cfg).await.unwrap();
+    client
+        .sync_mailbox(&store, account, "INBOX", |_, _| {})
+        .await
+        .unwrap();
+    {
+        // The second one ends the first page of two ids and opens the next.
+        let mut s = server.lock().unwrap();
+        s.add("mb-in", "Leo <leo@example.org>", "Tickets", 7, false);
+        s.add("mb-in", "Ana <ana@example.org>", "Dinner", 6, false);
+        s.listing = Fault::Overlap;
+    }
+    let report = client
+        .sync_mailbox(&store, account, "INBOX", |_, _| {})
+        .await
+        .unwrap();
+    let arrived: Vec<&str> = report
+        .arrived
+        .iter()
+        .map(|a| a.summary.subject.as_str())
+        .collect();
+    assert_eq!(arrived, ["Tickets", "Dinner"]);
+    assert_eq!((report.added, report.removed), (2, 0));
 }
 
 #[tokio::test]

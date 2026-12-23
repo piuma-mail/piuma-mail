@@ -148,6 +148,10 @@ where
     F: Fn(String, usize) -> R,
     R: Future<Output = Option<Vec<u8>>>,
 {
+    // Nothing more fits: nothing is asked for.
+    if loaded.left() == 0 {
+        return loaded;
+    }
     let until = tokio::time::Instant::now() + time;
     let mut asked = HashSet::new();
     let urls: Vec<String> = urls
@@ -315,6 +319,16 @@ impl<'a> Writer<'a> {
             self.image(el);
             return;
         }
+        // The head carries the document's own rules (`head`), so it is
+        // written whatever the size of the rest, and without the email's
+        // attributes, which do nothing there.
+        if name == "head" {
+            self.buf.push_str("<head>");
+            self.head();
+            self.children(el, depth);
+            self.buf.push_str("</head>");
+            return;
+        }
         let mut attrs = String::new();
         for (key, value) in el.value().attrs() {
             let key = key.to_ascii_lowercase();
@@ -333,9 +347,6 @@ impl<'a> Writer<'a> {
         // it; a smaller one after it may still fit.
         if !self.write(&format!("<{name}{attrs}>")) {
             return;
-        }
-        if name == "head" {
-            self.head();
         }
         if VOID.contains(&name.as_str()) {
             return;
@@ -1146,6 +1157,32 @@ mod tests {
     }
 
     #[test]
+    fn the_head_is_written_whatever_the_email_puts_on_it() {
+        // Each quote is written as six characters: past the longest
+        // document on its own.
+        let long = "\"".repeat(OUTPUT_MAX / 4);
+        let o = plain(&format!(
+            "<html><head title='{long}' lang=\"it\"><style>p{{color:red}}</style></head>\
+             <body><p>Hello</p></body></html>"
+        ));
+        assert!(o.html.len() < 10_000, "{}", o.html.len());
+        assert!(o.html.contains("<head><meta charset"));
+        assert!(o.html.contains("Content-Security-Policy"));
+        assert!(o.html.contains("-webkit-touch-callout:none"));
+        assert!(o.html.contains("color:red"));
+        assert!(o.html.contains("Hello"));
+        // Also when what comes before it leaves no room.
+        let long = "x".repeat(OUTPUT_MAX - "<!DOCTYPE html><html title=\"\" dir=\"auto\">".len());
+        let o = plain(&format!(
+            "<html title=\"{long}\"><body><p>Hello</p></body></html>"
+        ));
+        assert!(o.html.contains(&long[..100]), "the html element is written");
+        assert!(o.html.contains("Content-Security-Policy"));
+        assert!(o.html.contains("-webkit-touch-callout:none"));
+        assert!(!o.html.contains("Hello"));
+    }
+
+    #[test]
     fn pictures_share_one_budget() {
         let mut loaded = Loaded::new();
         loaded.add_inline("in".into(), &heavy(PICTURES_MAX - 100));
@@ -1243,6 +1280,22 @@ mod tests {
         assert_eq!(loaded.left(), 0);
         assert_eq!(loaded.remote.len(), 4);
         assert!(asked.into_inner() < 30);
+    }
+
+    #[tokio::test]
+    async fn no_remote_image_is_asked_for_when_none_fits() {
+        let mut full = Loaded::new();
+        full.add_inline("in".into(), &heavy(PICTURES_MAX));
+        assert_eq!(full.left(), 0);
+        let asked = AtomicUsize::new(0);
+        let loaded = load_with(urls(6), full, REMOTE_TIME, |_, _| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            async { Some(png()) }
+        })
+        .await;
+        assert_eq!(asked.into_inner(), 0);
+        assert!(loaded.remote.is_empty());
+        assert_eq!(loaded.inline.len(), 1);
     }
 
     #[tokio::test]
