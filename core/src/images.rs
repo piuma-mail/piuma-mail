@@ -5,6 +5,8 @@
 
 use std::time::Duration;
 
+use crate::http_body::{read_capped, BodyError};
+
 /// Bigger images are refused.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 
@@ -49,6 +51,20 @@ pub fn fits(bytes: &[u8]) -> bool {
     }
 }
 
+/// How an SVG from outside is read: it draws only what it carries. Files
+/// on the device and addresses it names are never opened, and a relative
+/// name has no folder to start from.
+pub(crate) fn svg_options() -> resvg::usvg::Options<'static> {
+    resvg::usvg::Options {
+        resources_dir: None,
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
     #[error("not an http(s) address")]
@@ -80,17 +96,40 @@ fn drawable(content_type: &str) -> bool {
     .contains(&t.as_str())
 }
 
+impl From<BodyError> for ImageError {
+    fn from(e: BodyError) -> Self {
+        match e {
+            BodyError::TooLarge(_) => ImageError::TooLarge,
+            BodyError::Network(e) => ImageError::Network(e),
+        }
+    }
+}
+
+/// The client images are fetched with.
+pub(crate) fn client() -> Result<reqwest::Client, ImageError> {
+    Ok(crate::tls::http_client()
+        .timeout(Duration::from_secs(15))
+        .user_agent("Mozilla/5.0")
+        .referer(false)
+        .build()?)
+}
+
 pub async fn fetch(url: &str) -> Result<Vec<u8>, ImageError> {
+    fetch_with(&client()?, url, MAX_BYTES).await
+}
+
+/// [`fetch`] with a client already made, refusing an image larger than
+/// `max` bytes ([`MAX_BYTES`] at most).
+pub(crate) async fn fetch_with(
+    client: &reqwest::Client,
+    url: &str,
+    max: usize,
+) -> Result<Vec<u8>, ImageError> {
     let parsed = reqwest::Url::parse(url).map_err(|_| ImageError::BadAddress)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(ImageError::BadAddress);
     }
-    let client = crate::tls::http_client()
-        .timeout(Duration::from_secs(15))
-        .user_agent("Mozilla/5.0")
-        .referer(false)
-        .build()?;
-    let mut response = client
+    let response = client
         .get(parsed)
         .header("Accept", "image/webp,image/png,image/jpeg,image/gif;q=0.9")
         .send()
@@ -105,19 +144,7 @@ pub async fn fetch(url: &str) -> Result<Vec<u8>, ImageError> {
     if !drawable(&content_type) {
         return Err(ImageError::NotAnImage(content_type));
     }
-    if response
-        .content_length()
-        .is_some_and(|n| n as usize > MAX_BYTES)
-    {
-        return Err(ImageError::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > MAX_BYTES {
-            return Err(ImageError::TooLarge);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = read_capped(response, max.min(MAX_BYTES)).await?;
     if !fits(&bytes) {
         return Err(ImageError::TooLarge);
     }
@@ -168,6 +195,41 @@ pub(crate) mod tests {
         assert!(fits(&png_header(4_000, 3_000)));
         assert!(fits(b"not a picture"));
         assert!(decode(&png_header(20_000, 20_000)).is_none());
+    }
+
+    #[test]
+    fn an_svg_never_opens_a_file_it_names() {
+        use resvg::usvg::{Node, Tree};
+        let path = std::env::temp_dir().join(format!("piuma-svg-{}.png", std::process::id()));
+        image::RgbImage::new(4, 4).save(&path).unwrap();
+        let images = |href: &str, options: &resvg::usvg::Options| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image width="9" height="9" href="{href}"/></svg>"#
+            );
+            let tree = Tree::from_str(&svg, options).unwrap();
+            fn count(nodes: &[Node]) -> usize {
+                nodes
+                    .iter()
+                    .map(|n| match n {
+                        Node::Image(_) => 1,
+                        Node::Group(g) => count(g.children()),
+                        _ => 0,
+                    })
+                    .sum()
+            }
+            count(tree.root().children())
+        };
+        let file = path.to_string_lossy();
+        // The library's own way opens it; ours never does.
+        assert_eq!(images(&file, &Default::default()), 1);
+        assert_eq!(images(&file, &svg_options()), 0);
+        assert_eq!(images("https://x.example/a.png", &svg_options()), 0);
+        // What the picture carries is still drawn.
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path).unwrap());
+        let carried = format!("data:image/png;base64,{data}");
+        assert_eq!(images(&carried, &svg_options()), 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

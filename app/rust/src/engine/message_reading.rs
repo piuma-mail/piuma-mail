@@ -1,7 +1,7 @@
 //! Reading one message: its text, the original, its files and its warnings.
 
 use piuma_core::remote::{Remote, RemoteError};
-use piuma_core::{files, images, invite, original, reading, AccountId, Body, PrivacyCounts};
+use piuma_core::{files, invite, original, reading, AccountId, Body, PrivacyCounts};
 
 use super::connections::{bulk_reader, engine, reader, store};
 use super::invitations::invite_info;
@@ -70,9 +70,6 @@ pub(crate) fn file_risk(name: &str) -> Option<FileRisk> {
     files::file_risk(name).map(Into::into)
 }
 
-/// How many remote images an original fetches at most.
-const ORIGINAL_IMAGES: usize = 60;
-
 pub(crate) async fn message_original(
     account_id: i64,
     mailbox: String,
@@ -90,30 +87,32 @@ pub(crate) async fn message_original(
         clean_links: settings.clean_links,
         warn_links: settings.warn_links,
     };
-    let mut loaded = original::Loaded::new();
-    if load_images {
-        let mut urls = original::remote_images(&html, options);
-        urls.dedup();
-        urls.truncate(ORIGINAL_IMAGES);
-        // All at once, each on its own; one that fails stays a placeholder.
-        let runtime = &engine()?.runtime;
-        let tasks: Vec<_> = urls
-            .into_iter()
-            .map(|u| runtime.spawn(async move { (images::fetch(&u).await.ok(), u) }))
-            .collect();
-        for task in tasks {
-            if let Ok((Some(bytes), url)) = task.await {
-                loaded.insert(url, bytes);
+    let mut made = original::original(&html, options, &original::Loaded::new());
+    let remote = if load_images {
+        std::mem::take(&mut made.remote)
+    } else {
+        Vec::new()
+    };
+    if !made.inline.is_empty() || !remote.is_empty() {
+        let mut loaded = original::Loaded::new();
+        // The pictures inside the message first. The store is held for one
+        // read at a time, never while images are fetched or the document
+        // is written.
+        for cid in std::mem::take(&mut made.inline) {
+            let bytes = store()?.inline_image(id, &mailbox, uid, &cid);
+            if let Ok(Some(bytes)) = bytes {
+                loaded.add_inline(cid, &bytes);
             }
         }
+        if !remote.is_empty() {
+            loaded = engine()?
+                .runtime
+                .spawn(original::load_remote(remote, loaded))
+                .await
+                .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
+        }
+        made = original::original(&html, options, &loaded);
     }
-    let store = store()?;
-    let made = original::original(
-        &html,
-        options,
-        &|cid| store.inline_image(id, &mailbox, uid, cid).ok().flatten(),
-        &loaded,
-    );
     Ok(OriginalMessage {
         html: made.html,
         suspicious: made

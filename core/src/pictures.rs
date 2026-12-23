@@ -229,7 +229,7 @@ pub fn icon_links(html: &str, base: &url::Url) -> Vec<url::Url> {
 /// An SVG drawn into a square PNG of [`SIZE`], centered on white so a
 /// logo never floats. None when it isn't one.
 pub fn svg_to_png(svg: &[u8]) -> Option<Vec<u8>> {
-    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_data(svg, &crate::images::svg_options()).ok()?;
     let size = tree.size();
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return None;
