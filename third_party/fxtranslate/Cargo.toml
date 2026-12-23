@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "fxtranslate"
-version = "0.5.0"
+version = "0.5.1"
 build = "build.rs"
 autolib = false
 autobins = false
