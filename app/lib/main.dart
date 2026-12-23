@@ -174,6 +174,7 @@ Future<AppLock> _loadLock(String dir) async {
             ];
           },
           onFront: lock.windowInFront,
+          onActivity: lock.activity,
         )
       : null;
   lock.onLocked = () => windows?.locked().ignore();

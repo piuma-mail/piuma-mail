@@ -199,6 +199,18 @@ impl Store {
         calendar: i64,
         events: &[crate::invite::Invite],
     ) -> Result<()> {
+        let occ: Vec<crate::invite::Occurrence> =
+            events.iter().map(crate::invite::Occurrence::from).collect();
+        self.set_calendar_occurrences(calendar, &occ)
+    }
+
+    /// Replaces what a calendar holds from lightweight expanded occurrences;
+    /// events marked free (transparent) are not kept.
+    pub fn set_calendar_occurrences(
+        &mut self,
+        calendar: i64,
+        events: &[crate::invite::Occurrence],
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
             "DELETE FROM calendar_event WHERE calendar = ?1",

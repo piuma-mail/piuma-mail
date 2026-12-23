@@ -140,13 +140,92 @@ fn utc_start(day: i64, zone: i32) -> String {
     )
 }
 
-/// The local day a JMAP UTC time falls on.
-fn local_day(utc: &str, zone: i32) -> Option<i64> {
+/// Exact Unix seconds of a JMAP RFC 3339 UTC time (`2026-10-26T23:00:00Z`
+/// or with fractional seconds `2026-10-26T23:00:00.123Z`).
+pub(crate) fn parse_utc_secs(utc: &str) -> Option<i64> {
     let day = parse_iso(utc)?;
-    let time = utc.get(11..19)?;
+    let rest = utc.get(10..)?;
+    if !rest.starts_with('T') && !rest.starts_with('t') {
+        return None;
+    }
+    let time = rest.get(1..9)?;
     let mut hms = time.split(':').map(|p| p.parse::<i64>().ok());
     let (h, m, s) = (hms.next()??, hms.next()??, hms.next()??);
-    Some(today(day * 86_400 + h * 3600 + m * 60 + s, zone))
+    if !(0..24).contains(&h) || !(0..60).contains(&m) || !(0..60).contains(&s) {
+        return None;
+    }
+    let tail = rest.get(9..)?;
+    let tz = match tail.strip_prefix('.') {
+        Some(frac) => frac.trim_start_matches(|c: char| c.is_ascii_digit()),
+        None => tail,
+    };
+    if tz.eq_ignore_ascii_case("Z") {
+        Some(day * 86_400 + h * 3600 + m * 60 + s)
+    } else {
+        None
+    }
+}
+
+/// The local day a JMAP UTC time falls on.
+fn local_day(utc: &str, zone: i32) -> Option<i64> {
+    Some(today(parse_utc_secs(utc)?, zone))
+}
+
+/// The inclusive last local day of a JMAP `toDate` (which is exclusive):
+/// an exact local midnight ends at the previous day; a mid-day `toDate`
+/// (e.g. set by another client for 15:00) still covers that local day.
+fn jmap_end_day(utc: &str, zone: i32) -> Option<i64> {
+    let secs = parse_utc_secs(utc)?;
+    let local = secs + i64::from(zone) * 60;
+    let day = local.div_euclid(86_400);
+    if local.rem_euclid(86_400) == 0 {
+        Some(day - 1)
+    } else {
+        Some(day)
+    }
+}
+
+/// Exact Unix seconds of local midnight starting `day` in `zone`.
+fn utc_start_secs(day: i64, zone: i32) -> i64 {
+    day * 86_400 - i64::from(zone) * 60
+}
+
+/// Converts a JMAP [`Vacation`] to an [`AwayMessage`] in `zone`.
+pub fn jmap_vacation_message(v: &Vacation, zone: i32) -> AwayMessage {
+    AwayMessage {
+        on: v.enabled,
+        start: v.from.as_deref().and_then(|f| local_day(f, zone)),
+        end: v.to.as_deref().and_then(|t| jmap_end_day(t, zone)),
+        subject: v.subject.clone(),
+        body: v.text.clone(),
+    }
+}
+
+/// Whether a live JMAP vacation still matches `expected` AND has actually
+/// passed its exact `to` instant at `now_secs`. Refuses to remove any
+/// vacation whose exact `to` instant is still in the future (including
+/// mid-day end times set by another client) or differs from `expected`.
+pub fn jmap_should_remove(
+    expected: &AwayMessage,
+    live_vacation: &Vacation,
+    zone: i32,
+    now_secs: i64,
+) -> bool {
+    let live_to_secs = live_vacation.to.as_deref().and_then(parse_utc_secs);
+    // Still active right now by exact instant: never remove early.
+    if live_to_secs.is_some_and(|t| t > now_secs) {
+        return false;
+    }
+    // If another client set a non-standard / unparseable `to`, don't touch it.
+    if live_vacation.to.is_some() && live_to_secs.is_none() {
+        return false;
+    }
+    let expected_to_secs = expected.end.map(|d| utc_start_secs(d + 1, zone));
+    if live_to_secs != expected_to_secs {
+        return false;
+    }
+    let live = jmap_vacation_message(live_vacation, zone);
+    same_message(expected, &live)
 }
 
 /// A Sieve string: quoted, with `\` and `"` escaped, lines ending in CRLF.
@@ -403,18 +482,7 @@ pub async fn status(server: &AwayServer, zone: i32) -> Result<Option<Status>> {
                 return Ok(None);
             }
             let v = client.vacation().await?;
-            let message = AwayMessage {
-                on: v.enabled,
-                start: v.from.as_deref().and_then(|f| local_day(f, zone)),
-                // `toDate` is the moment after the last day.
-                end: v
-                    .to
-                    .as_deref()
-                    .and_then(|t| local_day(t, zone))
-                    .map(|d| d - 1),
-                subject: v.subject,
-                body: v.text,
-            };
+            let message = jmap_vacation_message(&v, zone);
             Ok(Some(Status {
                 dates: true,
                 placed: message.on,
@@ -501,23 +569,24 @@ pub enum EndOutcome {
 }
 
 /// Re-reads the server's live away message and removes it ONLY if it still
-/// matches `expected`. Prevents a device with a stale expiry date from
-/// silently turning off an away message that another device extended or edited.
+/// matches `expected` (and, for JMAP, its exact `to` instant is `<= now_secs`).
+/// Prevents a device with a stale expiry date from silently turning off an
+/// away message that another device extended or edited.
+///
+/// Unlike [`status`], a `ConnectionRefused` on ManageSieve here is returned as
+/// a transient `Err` rather than `EndOutcome::Unsupported`, so a briefly
+/// restarting ManageSieve daemon does not wipe local away state.
 pub async fn remove_if_matches(
     server: &AwayServer,
     expected: &AwayMessage,
     zone: i32,
+    now_secs: i64,
 ) -> Result<(EndOutcome, bool)> {
     match server {
         AwayServer::Sieve(cfg) => {
             let mut c = match sieve::Client::open(cfg).await {
                 Ok(c) => c,
                 Err(SieveError::Unsupported(_)) => return Ok((EndOutcome::Unsupported, false)),
-                Err(SieveError::Connect { ref source, .. })
-                    if source.kind() == std::io::ErrorKind::ConnectionRefused =>
-                {
-                    return Ok((EndOutcome::Unsupported, false));
-                }
                 Err(e) => return Err(e.into()),
             };
             if !c.capabilities().has("vacation") {
@@ -565,18 +634,7 @@ pub async fn remove_if_matches(
             if !v.enabled {
                 return Ok((EndOutcome::Removed, true));
             }
-            let live = AwayMessage {
-                on: v.enabled,
-                start: v.from.as_deref().and_then(|f| local_day(f, zone)),
-                end: v
-                    .to
-                    .as_deref()
-                    .and_then(|t| local_day(t, zone))
-                    .map(|d| d - 1),
-                subject: v.subject,
-                body: v.text,
-            };
-            if same_message(expected, &live) {
+            if jmap_should_remove(expected, &v, zone, now_secs) {
                 let off = Vacation {
                     enabled: false,
                     from: expected.start.map(|d| utc_start(d, zone)),
@@ -587,6 +645,7 @@ pub async fn remove_if_matches(
                 client.set_vacation(&off).await?;
                 Ok((EndOutcome::Removed, true))
             } else {
+                let live = jmap_vacation_message(&v, zone);
                 Ok((
                     EndOutcome::Changed(Status {
                         dates: true,
@@ -824,5 +883,70 @@ mod tests {
         let updated = merge_status(Some(&older), &status, 60);
         assert_eq!(updated.message.end, Some(day("2026-11-02")));
         assert!(updated.placed);
+    }
+
+    #[test]
+    fn jmap_end_time_respects_timezone_and_midday_exact_instant() {
+        // UTC+1 (+60): away through Nov 2 -> toDate is 2026-11-02T23:00:00Z.
+        let m = away();
+        let to_plus1 = utc_start(day("2026-11-03"), 60);
+        assert_eq!(to_plus1, "2026-11-02T23:00:00Z");
+        let v_plus1 = Vacation {
+            enabled: true,
+            from: Some(utc_start(day("2026-10-27"), 60)),
+            to: Some(to_plus1),
+            subject: m.subject.clone(),
+            text: m.body.clone(),
+        };
+        assert_eq!(
+            jmap_vacation_message(&v_plus1, 60).end,
+            Some(day("2026-11-02"))
+        );
+        // At 22:30 UTC on Nov 2 (23:30 UTC+1), it is STILL active -> must NOT remove!
+        let nov2_2230 = day("2026-11-02") * 86_400 + 22 * 3600 + 30 * 60;
+        assert!(!jmap_should_remove(&m, &v_plus1, 60, nov2_2230));
+        // At 23:01 UTC on Nov 2 (00:01 Nov 3 UTC+1), it has ended -> safe to remove!
+        let nov2_2301 = day("2026-11-02") * 86_400 + 23 * 3600 + 60;
+        assert!(jmap_should_remove(&m, &v_plus1, 60, nov2_2301));
+
+        // UTC-5 (-300): away through Nov 2 -> toDate is 2026-11-03T05:00:00Z.
+        let to_minus5 = utc_start(day("2026-11-03"), -300);
+        assert_eq!(to_minus5, "2026-11-03T05:00:00Z");
+        let v_minus5 = Vacation {
+            enabled: true,
+            from: Some(utc_start(day("2026-10-27"), -300)),
+            to: Some(to_minus5),
+            subject: m.subject.clone(),
+            text: m.body.clone(),
+        };
+        assert_eq!(
+            jmap_vacation_message(&v_minus5, -300).end,
+            Some(day("2026-11-02"))
+        );
+        // At 04:00 UTC on Nov 3 (23:00 Nov 2 UTC-5), STILL active -> must NOT remove!
+        let nov3_0400 = day("2026-11-03") * 86_400 + 4 * 3600;
+        assert!(!jmap_should_remove(&m, &v_minus5, -300, nov3_0400));
+        // At 05:01 UTC on Nov 3 (00:01 Nov 3 UTC-5), ended -> safe to remove!
+        let nov3_0501 = day("2026-11-03") * 86_400 + 5 * 3600 + 60;
+        assert!(jmap_should_remove(&m, &v_minus5, -300, nov3_0501));
+
+        // Mid-day end time set by another client: 2026-11-02T15:00:00Z in UTC+0.
+        let v_midday = Vacation {
+            enabled: true,
+            from: Some("2026-10-27T00:00:00Z".into()),
+            to: Some("2026-11-02T15:00:00Z".into()),
+            subject: m.subject.clone(),
+            text: m.body.clone(),
+        };
+        // Must preserve Nov 2 as covered day (not truncate to Nov 1!).
+        assert_eq!(
+            jmap_vacation_message(&v_midday, 0).end,
+            Some(day("2026-11-02"))
+        );
+        // Must NEVER auto-remove before 15:00Z on Nov 2 (and not even after, since exact `to` differs from Piuma's midnight).
+        let nov2_0900 = day("2026-11-02") * 86_400 + 9 * 3600;
+        assert!(!jmap_should_remove(&m, &v_midday, 0, nov2_0900));
+        let nov2_1600 = day("2026-11-02") * 86_400 + 16 * 3600;
+        assert!(!jmap_should_remove(&m, &v_midday, 0, nov2_1600));
     }
 }

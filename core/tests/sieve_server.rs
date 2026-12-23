@@ -427,7 +427,8 @@ async fn auto_remove_preserves_away_message_extended_on_another_device() {
     assert_eq!(outcome, Outcome::Placed);
 
     // Device B still thinks it ended Nov 2 and tries to auto-remove on Nov 3.
-    let (end_outcome, _) = away::remove_if_matches(&server, &original, 60)
+    let nov3 = day("2026-11-03") * 86_400 + 3600;
+    let (end_outcome, _) = away::remove_if_matches(&server, &original, 60, nov3)
         .await
         .unwrap();
     match end_outcome {
@@ -441,7 +442,8 @@ async fn auto_remove_preserves_away_message_extended_on_another_device() {
     assert_eq!(state.lock().unwrap().active.as_deref(), Some(SCRIPT));
 
     // When the extended message actually expires, a matching device DOES remove it.
-    let (end_outcome, _) = away::remove_if_matches(&server, &extended, 60)
+    let nov11 = day("2026-11-11") * 86_400 + 3600;
+    let (end_outcome, _) = away::remove_if_matches(&server, &extended, 60, nov11)
         .await
         .unwrap();
     assert_eq!(end_outcome, EndOutcome::Removed);

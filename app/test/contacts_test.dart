@@ -278,6 +278,23 @@ void main() {
           find.descendant(of: _card, matching: find.byType(PiumaSwitch)),
           findsNothing,
         );
+        // Secondary link still allows connecting a separate non-Google CardDAV server.
+        expect(_inCard('Enter its address'), findsOneWidget);
+        await tester.tap(_inCard('Enter its address'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is TextField &&
+                w.decoration?.hintText == 'https://dav.example.com/',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Connect'), findsOneWidget);
+        if (phone) {
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+        }
         await _done(tester);
       },
     );

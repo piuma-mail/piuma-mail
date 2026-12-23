@@ -1920,6 +1920,9 @@ class InviteInfo {
 
   /// It happens more than once; the card shows the first time.
   final bool repeats;
+
+  /// Raw RRULE string when present, for "Add to Google Calendar" links.
+  final String? rrule;
   final InvitePerson? organizer;
   final List<InvitePerson> attendees;
 
@@ -1939,6 +1942,7 @@ class InviteInfo {
     required this.allDay,
     required this.floating,
     required this.repeats,
+    this.rrule,
     this.organizer,
     required this.attendees,
     this.answer,
@@ -1956,6 +1960,7 @@ class InviteInfo {
       allDay.hashCode ^
       floating.hashCode ^
       repeats.hashCode ^
+      rrule.hashCode ^
       organizer.hashCode ^
       attendees.hashCode ^
       answer.hashCode ^
@@ -1975,6 +1980,7 @@ class InviteInfo {
           allDay == other.allDay &&
           floating == other.floating &&
           repeats == other.repeats &&
+          rrule == other.rrule &&
           organizer == other.organizer &&
           attendees == other.attendees &&
           answer == other.answer &&

@@ -203,6 +203,10 @@ class SettingsApplied {
   const SettingsApplied({
     this.signaturesAdded = 0,
     this.signaturesWaiting = 0,
+    this.groupsAdded = 0,
+    this.groupsWaiting = 0,
+    this.templatesAdded = 0,
+    this.labelsAdded = 0,
     this.appearance,
   });
 
@@ -210,6 +214,12 @@ class SettingsApplied {
 
   /// Of accounts not added yet: applying again once they are brings them.
   final int signaturesWaiting;
+  final int groupsAdded;
+
+  /// Groups still waiting for accounts not added yet.
+  final int groupsWaiting;
+  final int templatesAdded;
+  final int labelsAdded;
 
   /// The appearance now kept, read back after the file's was applied;
   /// null when the file had none or it was not applied.

@@ -221,6 +221,18 @@ void main() {
       final allDayUrl = googleCalendarTemplateUrl(allDay);
       expect(allDayUrl.queryParameters['dates'], '20261105/20261107');
       expect(allDayUrl.queryParameters.containsKey('location'), isFalse);
+      expect(allDayUrl.queryParameters.containsKey('recur'), isFalse);
+
+      final recurring = MailInvite(
+        method: InviteMethod.request,
+        summary: 'Weekly Sync',
+        start: DateTime.utc(2026, 10, 26, 9, 0),
+        end: DateTime.utc(2026, 10, 26, 9, 30),
+        repeats: true,
+        rrule: 'FREQ=WEEKLY;BYDAY=MO',
+      );
+      final recurUrl = googleCalendarTemplateUrl(recurring);
+      expect(recurUrl.queryParameters['recur'], 'RRULE:FREQ=WEEKLY;BYDAY=MO');
     },
   );
 

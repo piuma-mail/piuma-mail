@@ -71,6 +71,10 @@ class _AccountPageState extends State<AccountPage> {
   /// unreachable (distinct from unsupported): retried when the account
   /// reconnects.
   bool _awayUnreachable = false;
+
+  /// In-flight guard so rapid sync progress ticks never stack concurrent
+  /// ManageSieve/JMAP away probes.
+  bool _awayLoading = false;
   Timer? _saveTimer;
   Timer? _clock;
 
@@ -106,7 +110,9 @@ class _AccountPageState extends State<AccountPage> {
   void _statusChanged() {
     if (!mounted) return;
     setState(() {});
-    if (_awayUnreachable && !widget.source.status.value.offline) {
+    if (_awayUnreachable &&
+        !_awayLoading &&
+        !widget.source.status.value.offline) {
       unawaited(_loadAway());
     }
   }
@@ -132,7 +138,8 @@ class _AccountPageState extends State<AccountPage> {
 
   /// Asked on its own: the server may take a moment to answer.
   Future<void> _loadAway() async {
-    if (widget.onAway == null) return;
+    if (widget.onAway == null || _awayLoading) return;
+    _awayLoading = true;
     try {
       final away = await widget.source.awayMessage(_account.id);
       if (mounted) {
@@ -146,6 +153,8 @@ class _AccountPageState extends State<AccountPage> {
       if (mounted) setState(() => _awayUnreachable = true);
     } catch (_) {
       // Preserve any already-loaded away row rather than wiping it.
+    } finally {
+      _awayLoading = false;
     }
   }
 

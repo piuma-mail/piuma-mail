@@ -2094,6 +2094,8 @@ pub struct InviteInfo {
     pub floating: bool,
     /// It happens more than once; the card shows the first time.
     pub repeats: bool,
+    /// Raw RRULE string when present, for "Add to Google Calendar" links.
+    pub rrule: Option<String>,
     pub organizer: Option<InvitePerson>,
     pub attendees: Vec<InvitePerson>,
     /// How you answered: here, or as the invite says.

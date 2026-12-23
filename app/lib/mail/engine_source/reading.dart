@@ -157,6 +157,7 @@ mixin _EngineReading on MailSource {
       end: at(i.end),
       allDay: i.allDay,
       repeats: i.repeats,
+      rrule: i.rrule,
       organizer: switch (i.organizer) {
         final o? => _person(o),
         null => null,

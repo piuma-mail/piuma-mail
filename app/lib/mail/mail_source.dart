@@ -2837,6 +2837,13 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   /// for availability.
   Future<List<BusyTime>> busyBetween(DateTime start, DateTime end);
 
+  /// Like [busyBetween], also reporting [uncertain] when any enabled source
+  /// failed to load/refresh or contained unexpandable recurrences.
+  Future<({List<BusyTime> events, bool uncertain})> busyWindow(
+    DateTime start,
+    DateTime end,
+  ) async => (events: await busyBetween(start, end), uncertain: false);
+
   /// Whether a sender's new mail makes no notification.
   Future<bool> isMuted(String email);
 

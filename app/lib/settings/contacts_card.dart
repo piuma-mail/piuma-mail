@@ -51,6 +51,11 @@ class _ContactsCardState extends State<ContactsCard> {
   /// ("Change address", desktop).
   bool _changing = false;
 
+  /// The address form is open on a Gmail app-password card ("Enter its
+  /// address", desktop) for users connecting a separate non-Google CardDAV
+  /// server.
+  bool _enteringManual = false;
+
   /// Google's page is open in the browser, waiting for the person's OK.
   bool _allowing = false;
 
@@ -203,6 +208,7 @@ class _ContactsCardState extends State<ContactsCard> {
   Future<void> _connected(ContactsStatus s) async {
     if (!mounted) return;
     _changing = false;
+    _enteringManual = false;
     _show(s);
   }
 
@@ -446,6 +452,22 @@ class _ContactsCardState extends State<ContactsCard> {
                 : l.contactsGoogleAppPasswordDesktop,
             style: PiumaType.small.copyWith(color: c.muted),
           ),
+          if (!_enteringManual)
+            _Links([
+              _Link(
+                l.contactsEnterAddress,
+                phone
+                    ? _openSheet
+                    : () => setState(() => _enteringManual = true),
+              ),
+            ]),
+          if (_enteringManual && !phone)
+            _AddressForm(
+              source: widget.source,
+              account: widget.account,
+              onConnected: _connected,
+              onCancel: () => setState(() => _enteringManual = false),
+            ),
         ]);
       case ContactsState.off || ContactsState.unavailable:
         break;

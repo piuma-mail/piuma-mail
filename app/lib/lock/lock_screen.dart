@@ -182,6 +182,8 @@ class _AppLockGateState extends State<AppLockGate> {
               behavior: HitTestBehavior.translucent,
               onPointerDown: _onPointerImmediate,
               onPointerSignal: _onPointerImmediate,
+              onPointerPanZoomStart: _onPointerImmediate,
+              onPointerPanZoomUpdate: _onPointerThrottled,
               onPointerMove: _onPointerThrottled,
               onPointerHover: _onPointerThrottled,
               child: content,

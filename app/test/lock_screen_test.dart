@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -296,6 +297,93 @@ void main() {
 
       expect(lock.pinUnreadable, isFalse);
       expect(find.byKey(const ValueKey('lock-pin')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'locked Linux keyring auto-retries at most once per lock cycle on repeated resumes',
+    (tester) async {
+      final l = _Lock(device: false);
+      l.store.settings = const LockSettings();
+      l.store.secret = const LockSecret(pin: 'hash:2468').encode();
+      l.store.keychainDown = true;
+      final lock = l.make();
+      await lock.load();
+      addTearDown(lock.dispose);
+      await _pumpApp(tester, lock);
+      final loadsAfterStart = l.store.secretLoads;
+      expect(loadsAfterStart, 1);
+
+      // 10 consecutive focus-resume cycles while user cancels the keyring dialog
+      // must trigger at most ONE automatic keychain read (no infinite loop!).
+      for (var i = 0; i < 10; i++) {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+      }
+      expect(l.store.secretLoads - loadsAfterStart, 1);
+
+      // Explicit Unlock tap still retries and recovers once unlocked.
+      l.store.keychainDown = false;
+      await tester.tap(find.text('Unlock'));
+      await tester.pumpAndSettle();
+      expect(l.store.secretLoads - loadsAfterStart, 2);
+      expect(lock.pinUnreadable, isFalse);
+      expect(find.byKey(const ValueKey('lock-pin')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'desktop idle timer resets on trackpad pan-zoom and secondary reader window activity',
+    variant: TargetPlatformVariant.desktop(),
+    (tester) async {
+      final l = _Lock(device: false);
+      l.store.settings = const LockSettings(after: LockAfter.oneMinute);
+      l.store.secret = const LockSecret(pin: 'hash:2468').encode();
+      final lock = l.make();
+      await lock.load();
+      addTearDown(lock.dispose);
+      await _pumpApp(tester, lock);
+
+      await _type(tester, find.byKey(const ValueKey('lock-pin')), '2468');
+      await tester.tap(find.text('Unlock'));
+      await tester.pumpAndSettle();
+      expect(lock.locked, isFalse);
+
+      // 45 s idle, then trackpad pan-zoom gesture resets the timer.
+      await tester.pump(const Duration(seconds: 45));
+      final center = tester.getCenter(find.text('Secret mail'));
+      tester.binding.handlePointerEvent(
+        PointerPanZoomStartEvent(position: center),
+      );
+      tester.binding.handlePointerEvent(
+        PointerPanZoomUpdateEvent(position: center, pan: const Offset(0, -20)),
+      );
+      tester.binding.handlePointerEvent(
+        PointerPanZoomEndEvent(position: center),
+      );
+      await tester.pump();
+
+      // Another 45 s (90 s total) -> still unlocked!
+      await tester.pump(const Duration(seconds: 45));
+      expect(lock.locked, isFalse);
+
+      // Secondary reader window comes in front and reports user activity -> resets timer.
+      lock.windowInFront('reader-1', true);
+      await tester.pump(const Duration(seconds: 45));
+      expect(lock.locked, isFalse);
+      lock.activity();
+      await tester.pump(const Duration(seconds: 45));
+      expect(lock.locked, isFalse);
+
+      // Once activity stops for the full 1 min timeout, it locks on screen.
+      await tester.pump(const Duration(seconds: 20));
+      await tester.pumpAndSettle();
+      expect(lock.locked, isTrue);
     },
   );
 

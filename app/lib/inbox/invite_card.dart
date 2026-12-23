@@ -41,12 +41,14 @@ Uri googleCalendarTemplateUrl(MailInvite invite, {String? details}) {
       (invite.organizer != null && invite.organizer!.label.isNotEmpty
           ? invite.organizer!.label
           : '');
+  final rrule = invite.rrule?.trim();
   final params = <String, String>{
     'action': 'TEMPLATE',
     'text': invite.summary,
     'dates': dates,
     if (invite.location.isNotEmpty) 'location': invite.location,
     if (note.isNotEmpty) 'details': note,
+    if (rrule != null && rrule.isNotEmpty) 'recur': 'RRULE:$rrule',
   };
   return Uri.https('calendar.google.com', '/calendar/render', params);
 }
@@ -130,18 +132,21 @@ class _InviteCardState extends State<InviteCard> {
       if (!sources.any((s) => s.calendars.any((c) => c.availability))) return;
       final (from, to) = _Timeline.window(i);
       try {
-        final busy = await widget.source.busyBetween(from, to);
-        // Re-read sources after busyBetween so any refresh/fetch error
-        // recorded during the check is reflected truthfully.
+        final window = await widget.source.busyWindow(from, to);
+        // Re-read sources after busyWindow so any refresh error recorded
+        // during the check is also reflected truthfully.
         final after = await widget.source.calendarSources();
-        final uncertain = after.any(
-          (s) => s.problem != null && s.calendars.any((c) => c.availability),
-        );
+        final uncertain =
+            window.uncertain ||
+            after.any(
+              (s) =>
+                  s.problem != null && s.calendars.any((c) => c.availability),
+            );
         if (mounted) {
           setState(() {
             _calendarUncertain = uncertain;
             _busy = [
-              for (final b in busy)
+              for (final b in window.events)
                 if (b.uid.isEmpty || b.uid != i.uid)
                   if (!b.allDay) b,
             ];

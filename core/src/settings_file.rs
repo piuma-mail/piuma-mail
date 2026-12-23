@@ -215,12 +215,12 @@ fn text(s: &str) -> String {
         .to_owned()
 }
 
-/// Like [`text`], preserving newlines for multi-line template bodies.
+/// Like [`text`], preserving newlines and tabs for multi-line template bodies.
 fn multiline_text(s: &str) -> String {
     s.replace("\r\n", "\n")
         .replace('\r', "\n")
         .chars()
-        .filter(|&c| (c == '\n' || !c.is_control()) && !is_bidi_control(c))
+        .filter(|&c| (c == '\n' || c == '\t' || !c.is_control()) && !is_bidi_control(c))
         .take(BODY_MAX)
         .collect::<String>()
         .trim()
@@ -665,23 +665,20 @@ pub fn apply_signatures(store: &mut Store, file: &SettingsFile) -> Result<(u32, 
     Ok((added, waiting))
 }
 
-/// Adds the file's account groups whose accounts exist on this device,
-/// skipping any group whose name already exists (idempotent). Returns
-/// `(added, waiting)` where `waiting` counts groups whose accounts are not
-/// added on this device yet.
+/// Adds or updates the file's account groups for accounts present on this
+/// device. When a group already exists by name (case-insensitive), merges any
+/// newly available account addresses (and missing signature) into it so
+/// re-importing after adding more accounts completes partial groups. Returns
+/// `(added_or_updated, waiting)` where `waiting` counts groups that still have
+/// addresses belonging to accounts not added on this device yet.
 pub fn apply_groups(store: &mut Store, file: &SettingsFile) -> Result<(u32, u32), StoreError> {
     let accounts = store.accounts()?;
     let signatures = store.signatures()?;
     let mut existing = store.address_groups()?;
     let (mut added, mut waiting) = (0, 0);
     for g in &file.groups {
-        if existing
-            .iter()
-            .any(|e| e.name.eq_ignore_ascii_case(&g.name))
-        {
-            continue;
-        }
-        let mut addresses = Vec::new();
+        let mut resolved = Vec::new();
+        let mut missing_accounts = 0usize;
         for a in &g.addresses {
             if let Some(acc) = accounts
                 .iter()
@@ -691,23 +688,73 @@ pub fn apply_groups(store: &mut Store, file: &SettingsFile) -> Result<(u32, u32)
                 if !email.eq_ignore_ascii_case(&acc.email) {
                     store.add_alias(acc.id, &email)?;
                 }
-                addresses.push(GroupAddress {
-                    account: acc.id,
-                    email,
-                });
+                if !resolved
+                    .iter()
+                    .any(|r: &GroupAddress| r.account == acc.id && r.email == email)
+                {
+                    resolved.push(GroupAddress {
+                        account: acc.id,
+                        email,
+                    });
+                }
+            } else {
+                missing_accounts += 1;
             }
         }
-        if !g.addresses.is_empty() && addresses.is_empty() {
+        if let Some(pos) = existing
+            .iter()
+            .position(|e| e.name.eq_ignore_ascii_case(&g.name))
+        {
+            if missing_accounts > 0 {
+                waiting += 1;
+            }
+            let mut merged = existing[pos].clone();
+            let mut changed = false;
+            for addr in resolved {
+                if !merged
+                    .addresses
+                    .iter()
+                    .any(|e| e.account == addr.account && e.email.eq_ignore_ascii_case(&addr.email))
+                {
+                    merged.addresses.push(addr);
+                    changed = true;
+                }
+            }
+            if merged.signature.is_none() {
+                if let Some(sig_id) = g.signature.as_deref().and_then(|label| {
+                    signatures
+                        .iter()
+                        .find(|s| {
+                            s.label == label
+                                && (merged.addresses.is_empty()
+                                    || merged.addresses.iter().any(|a| a.account == s.account))
+                        })
+                        .map(|s| s.id)
+                }) {
+                    merged.signature = Some(sig_id);
+                    changed = true;
+                }
+            }
+            if changed {
+                store.save_address_group(&merged)?;
+                existing[pos] = merged;
+                added += 1;
+            }
+            continue;
+        }
+        if !g.addresses.is_empty() && resolved.is_empty() {
             waiting += 1;
             continue;
+        }
+        if missing_accounts > 0 {
+            waiting += 1;
         }
         let signature = g.signature.as_deref().and_then(|label| {
             signatures
                 .iter()
                 .find(|s| {
                     s.label == label
-                        && (addresses.is_empty()
-                            || addresses.iter().any(|a| a.account == s.account))
+                        && (resolved.is_empty() || resolved.iter().any(|a| a.account == s.account))
                 })
                 .map(|s| s.id)
         });
@@ -719,7 +766,7 @@ pub fn apply_groups(store: &mut Store, file: &SettingsFile) -> Result<(u32, u32)
             send_from: g.send_from.clone(),
             separate_inbox: g.separate_inbox,
             notify: g.notify,
-            addresses,
+            addresses: resolved,
         };
         let id = store.save_address_group(&group)?;
         existing.push(AddressGroup { id, ..group });
@@ -1107,5 +1154,24 @@ mod tests {
         assert_eq!(clean.labels.len(), 1);
         assert_eq!(clean.labels[0].name, "News");
         assert_eq!(clean.labels[0].color, "");
+
+        // Partial group import merges newly added accounts on re-import, and tabs stay in templates.
+        let mut partial = Store::open_in_memory().unwrap();
+        let all_accounts = store.accounts().unwrap();
+        partial.add_account(&all_accounts[0]).unwrap();
+        assert_eq!(apply_groups(&mut partial, &back).unwrap(), (1, 1));
+        assert_eq!(partial.address_groups().unwrap()[0].addresses.len(), 2);
+        // Add second account and re-import -> merges the remaining address!
+        partial.add_account(&all_accounts[1]).unwrap();
+        assert_eq!(apply_groups(&mut partial, &back).unwrap(), (1, 0));
+        assert_eq!(partial.address_groups().unwrap()[0].addresses.len(), 3);
+        // Third import -> idempotent.
+        assert_eq!(apply_groups(&mut partial, &back).unwrap(), (0, 0));
+
+        // Tabs are preserved in template bodies.
+        let tabbed = br#"{"format":"piuma-settings","version":1,
+            "templates":[{"name":"Table","body":"Col1\tCol2\nVal1\tVal2"}]}"#;
+        let parsed_tab = read(tabbed).unwrap();
+        assert_eq!(parsed_tab.templates[0].body, "Col1\tCol2\nVal1\tVal2");
     }
 }

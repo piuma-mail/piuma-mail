@@ -300,6 +300,12 @@ class AppLock extends ChangeNotifier {
   bool _idleTracking = false;
   Timer? _idle;
 
+  /// Guards Linux locked-keyring retries: never overlap reads, and auto-retry
+  /// on window focus/resume at most once per lock cycle so cancelling the
+  /// system keyring prompt never loops forever.
+  bool _retryingSecret = false;
+  bool _autoRetriedThisLock = false;
+
   /// Set while the system's own unlock sheet is up: Android pauses the
   /// app for the screen lock, which must not lock it again.
   bool _prompting = false;
@@ -396,10 +402,12 @@ class AppLock extends ChangeNotifier {
     _locked = value;
     _lockedCount += value ? 1 : -1;
     if (value) {
+      _autoRetriedThisLock = false;
       _cancelAway();
       _cancelIdle();
       onLocked?.call();
     } else {
+      _autoRetriedThisLock = false;
       _resetIdle();
       onUnlocked?.call();
     }
@@ -408,22 +416,34 @@ class AppLock extends ChangeNotifier {
 
   /// Re-reads the PIN secret from the keychain (e.g. after a locked Linux
   /// keyring is unlocked). Returns true once the PIN is readable.
-  Future<bool> retrySecret() async {
-    if (!_locked || !_unreadable) return !_unreadable;
+  ///
+  /// When [auto] is true (called on `AppLifecycleState.resumed`), runs at most
+  /// once per lock cycle so dismissing a system keyring unlock dialog cannot
+  /// trigger an infinite focus-resume prompt loop. Explicit button taps pass
+  /// `auto: false`.
+  Future<bool> retrySecret({bool auto = false}) async {
+    if (!_locked || !_unreadable || _retryingSecret) return !_unreadable;
+    if (auto && _autoRetriedThisLock) return false;
+    if (auto) _autoRetriedThisLock = true;
+    _retryingSecret = true;
     try {
-      final raw = await store.loadSecret();
-      _secret = LockSecret.parse(raw);
-      _missing = _secret == null;
-    } on Object {
-      _secret = null;
-      _missing = false;
+      try {
+        final raw = await store.loadSecret();
+        _secret = LockSecret.parse(raw);
+        _missing = _secret == null;
+      } on Object {
+        _secret = null;
+        _missing = false;
+      }
+      _unreadable = _secret == null;
+      if (_secret case final s?) {
+        _startWait(s.waitAt(await _boot()));
+      }
+      notifyListeners();
+      return !_unreadable;
+    } finally {
+      _retryingSecret = false;
     }
-    _unreadable = _secret == null;
-    if (_secret case final s?) {
-      _startWait(s.waitAt(await _boot()));
-    }
-    notifyListeners();
-    return !_unreadable;
   }
 
   @override
@@ -446,7 +466,7 @@ class AppLock extends ChangeNotifier {
   void back() {
     _mainAway = false;
     _followAway();
-    if (_locked && _unreadable) retrySecret().ignore();
+    if (_locked && _unreadable) retrySecret(auto: true).ignore();
     if (_locked && _waitEnds != null) refreshWait().ignore();
     if (!_locked) _resetIdle();
   }
@@ -516,6 +536,7 @@ class AppLock extends ChangeNotifier {
       _inFront.remove(id);
     }
     _followAway();
+    if (front && !_locked) activity();
   }
 
   bool get _isAway => _mainAway && _inFront.isEmpty;

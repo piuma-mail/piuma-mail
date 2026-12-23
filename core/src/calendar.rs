@@ -367,6 +367,46 @@ impl CalDav {
             .collect())
     }
 
+    /// Like [`Self::events`], returning lightweight occurrences plus an
+    /// uncertainty flag when any unexpanded recurrence rule was unsupported
+    /// or hit expansion safety budgets.
+    pub async fn events_expanded(
+        &self,
+        calendar: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<invite::ExpandedCalendar> {
+        self.dav.trust_origin(calendar);
+        let (from_s, to_s) = (utc(from), utc(to));
+        let query = format!(
+            r#"<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><c:calendar-data><c:expand start="{from_s}" end="{to_s}"/></c:calendar-data></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="{from_s}" end="{to_s}"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#
+        );
+        let (_, body) = self.dav("REPORT", calendar, "1", &query).await?;
+        let doc = parse(&body)?;
+        let mut occurrences = Vec::new();
+        let mut uncertain = false;
+        for text in doc
+            .descendants()
+            .filter(|n| {
+                n.tag_name().namespace() == Some(CALDAV) && n.tag_name().name() == "calendar-data"
+            })
+            .filter_map(|n| n.text())
+        {
+            let raw = invite::events(text);
+            if raw.iter().any(|e| e.repeats) {
+                let expanded = invite::expand_in(text, from, to);
+                uncertain |= expanded.uncertain;
+                occurrences.extend(expanded.occurrences);
+            } else {
+                occurrences.extend(raw.iter().map(invite::Occurrence::from));
+            }
+        }
+        Ok(invite::ExpandedCalendar {
+            occurrences,
+            uncertain,
+        })
+    }
+
     /// Puts an event in a calendar, unless one with its UID is there.
     pub async fn add(&self, calendar: &str, uid: &str, ics: &str) -> Result<()> {
         self.dav.trust_origin(calendar);
@@ -427,6 +467,15 @@ pub struct Feed {
     pub refresh: Option<i64>,
 }
 
+/// What an .ics feed holds after lightweight recurrence expansion over a span.
+#[derive(Debug, Clone)]
+pub struct ExpandedFeed {
+    pub name: Option<String>,
+    pub occurrences: Vec<invite::Occurrence>,
+    pub uncertain: bool,
+    pub refresh: Option<i64>,
+}
+
 /// The most an .ics feed may weigh: many years of a busy calendar.
 const FEED_MAX: usize = 10 * 1024 * 1024;
 
@@ -442,12 +491,15 @@ pub async fn feed(url: &str) -> Result<Feed> {
 }
 
 /// Reads an .ics feed and expands recurring events (`RRULE`, `RDATE`, `EXDATE`,
-/// `RECURRENCE-ID`) overlapping `[from, to)` (Unix seconds).
-pub async fn feed_in(url: &str, from: i64, to: i64) -> Result<Feed> {
+/// `RECURRENCE-ID`) overlapping `[from, to)` (Unix seconds) into lightweight
+/// occurrences with an uncertainty flag.
+pub async fn feed_in(url: &str, from: i64, to: i64) -> Result<ExpandedFeed> {
     let text = fetch_feed_text(url).await?;
-    Ok(Feed {
+    let expanded = invite::expand_in(&text, from, to);
+    Ok(ExpandedFeed {
         name: invite::calendar_name(&text),
-        events: invite::events_in(&text, from, to),
+        occurrences: expanded.occurrences,
+        uncertain: expanded.uncertain,
         refresh: invite::refresh_interval(&text),
     })
 }

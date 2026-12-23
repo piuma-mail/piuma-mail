@@ -273,6 +273,7 @@ class MailInvite {
     required this.end,
     this.allDay = false,
     this.repeats = false,
+    this.rrule,
     this.organizer,
     this.attendees = const [],
     this.answer,
@@ -291,6 +292,7 @@ class MailInvite {
   final DateTime end;
   final bool allDay;
   final bool repeats;
+  final String? rrule;
   final InvitePerson? organizer;
   final List<InvitePerson> attendees;
 
@@ -313,6 +315,7 @@ class MailInvite {
     end: end,
     allDay: allDay,
     repeats: repeats,
+    rrule: rrule,
     organizer: organizer,
     attendees: attendees,
     answer: answer,

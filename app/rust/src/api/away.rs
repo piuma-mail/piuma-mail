@@ -11,6 +11,7 @@ use flutter_rust_bridge::frb;
 use piuma_core::away::{
     self, AwayError, AwayMessage, AwayServer, Due, EndOutcome, Outcome, Stored,
 };
+use piuma_core::sieve::SieveError;
 use piuma_core::{Account, AccountId};
 
 use super::engine::{engine, reader, store, EngineError, ErrorKind, SyncEvent, SyncEventKind};
@@ -20,13 +21,87 @@ const REFRESH_EVERY: i64 = 15 * 60;
 /// How long to wait before re-probing a server known not to support away messages.
 const UNSUPPORTED_EVERY: i64 = 24 * 3600;
 
-/// Last local UTC offset reported by the app, for background refreshes when no
-/// stored away message exists yet.
-static LAST_ZONE: AtomicI32 = AtomicI32::new(0);
+/// Sentinel indicating the app has not yet reported the device's local UTC offset.
+const ZONE_UNSET: i32 = i32::MIN;
+
+/// Last local UTC offset reported by the app (minutes east of UTC), set at
+/// startup via [`set_away_timezone`]. Never defaults to UTC 0: background
+/// adoption refuses to store a zone until initialized.
+static LAST_ZONE: AtomicI32 = AtomicI32::new(ZONE_UNSET);
 
 /// Last passive status check per account: `(unix_secs, supported)`.
 /// Cleared when the account goes offline so reconnect refreshes immediately.
 static LAST_CHECK: Mutex<Option<HashMap<i64, (i64, bool)>>> = Mutex::new(None);
+
+/// Accounts whose mail server is currently known to be reachable/synced.
+/// Used to distinguish a firewall-dropped ManageSieve port 4190 timeout
+/// (Gmail/Outlook/Yahoo/Fastmail IMAP) from the device being offline.
+static ONLINE: Mutex<Option<HashSet<i64>>> = Mutex::new(None);
+
+/// Monotonic per-account write generation bumped whenever the user saves or
+/// turns off an away message, so an in-flight background [`sync_away`] can
+/// never overwrite a freshly saved change.
+static GENERATION: Mutex<Option<HashMap<i64, u64>>> = Mutex::new(None);
+
+/// Tells the engine the device's current local UTC offset in minutes east of
+/// UTC (called at app startup so background away sync never assumes UTC).
+#[frb(sync)]
+pub fn set_away_timezone(utc_offset_minutes: i32) {
+    LAST_ZONE.store(utc_offset_minutes, Ordering::Relaxed);
+}
+
+fn known_zone() -> Option<i32> {
+    let z = LAST_ZONE.load(Ordering::Relaxed);
+    (z != ZONE_UNSET).then_some(z)
+}
+
+fn generation_of(account_id: i64) -> u64 {
+    GENERATION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&account_id).copied())
+        .unwrap_or(0)
+}
+
+fn bump_generation(account_id: i64) -> u64 {
+    let mut map = GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map
+        .get_or_insert_with(HashMap::new)
+        .entry(account_id)
+        .or_insert(0);
+    *entry += 1;
+    *entry
+}
+
+fn is_online(account_id: i64) -> bool {
+    ONLINE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|set| set.contains(&account_id))
+}
+
+fn mark_online(account_id: i64) {
+    ONLINE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert(account_id);
+}
+
+fn is_cached_unsupported(account_id: i64, at: i64) -> bool {
+    LAST_CHECK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&account_id).copied())
+        .is_some_and(|(last, supported)| !supported && at - last < UNSUPPORTED_EVERY)
+}
+
+fn is_sieve_timeout(e: &AwayError) -> bool {
+    matches!(e, AwayError::Sieve(SieveError::Timeout))
+}
 
 /// An account's away message, with its days as "2026-10-27".
 #[derive(Debug, Clone)]
@@ -122,6 +197,18 @@ async fn on_runtime<T: Send + 'static>(
         .map_err(EngineError::from)
 }
 
+/// Runs a request to the server on the engine's runtime, preserving the raw
+/// [`AwayError`] so callers can inspect `SieveError::Timeout` etc.
+async fn on_runtime_raw<T: Send + 'static>(
+    work: impl std::future::Future<Output = Result<T, AwayError>> + Send + 'static,
+) -> Result<Result<T, AwayError>, EngineError> {
+    engine()?
+        .runtime
+        .spawn(work)
+        .await
+        .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))
+}
+
 /// The account's away message, as its server has it; None when the
 /// server takes none (no ManageSieve with vacation, or JMAP without
 /// `vacationresponse`), and the Settings row is not shown.
@@ -132,26 +219,49 @@ pub async fn away_message(
     account_id: i64,
     utc_offset_minutes: i32,
 ) -> Result<Option<AwayMessageInfo>, EngineError> {
-    LAST_ZONE.store(utc_offset_minutes, Ordering::Relaxed);
+    set_away_timezone(utc_offset_minutes);
     let a = account(account_id)?;
+    let cached = store()?.away_message(a.id)?;
+    // If we recently confirmed this host has no ManageSieve/vacation (e.g.
+    // Gmail/Outlook/Yahoo/Fastmail IMAP timing out on port 4190 while mail
+    // is reachable), avoid repeating a 15-second probe.
+    if cached.is_none() && is_cached_unsupported(a.id.0, now()) {
+        return Ok(None);
+    }
+    let gen = generation_of(a.id.0);
     let server = AwayServer::for_account(&a, &crate::login::load(a.id)?);
     let zone = utc_offset_minutes;
-    let status = match on_runtime(async move { away::status(&server, zone).await }).await {
+    let status = match on_runtime_raw(async move { away::status(&server, zone).await }).await? {
         Ok(Some(status)) => status,
         Ok(None) => {
             record_check(a.id.0, false);
             return Ok(None);
         }
-        Err(e) if e.kind == ErrorKind::Unreachable => {
-            if let Some(cached) = store()?.away_message(a.id)? {
-                return Ok(Some(AwayMessageInfo::from(&cached.message)));
+        Err(ref raw) if cached.is_none() && is_online(a.id.0) && is_sieve_timeout(raw) => {
+            // Mail itself is connected, yet port 4190 silently dropped packets:
+            // treat ManageSieve as unsupported on this server for 24 h.
+            record_check(a.id.0, false);
+            return Ok(None);
+        }
+        Err(raw) => {
+            let e = EngineError::from(raw);
+            if e.kind == ErrorKind::Unreachable {
+                if let Some(c) = cached {
+                    return Ok(Some(AwayMessageInfo::from(&c.message)));
+                }
             }
             return Err(e);
         }
-        Err(e) => return Err(e),
     };
     record_check(a.id.0, true);
     let store = store()?;
+    // If the user saved a new away message while this read was in flight,
+    // return their freshly saved copy rather than overwriting it.
+    if generation_of(a.id.0) != gen {
+        if let Some(latest) = store.away_message(a.id)? {
+            return Ok(Some(AwayMessageInfo::from(&latest.message)));
+        }
+    }
     let stored = store.away_message(a.id)?;
     let s = away::merge_status(stored.as_ref(), &status, zone);
     store.set_away_message(a.id, &s)?;
@@ -164,15 +274,18 @@ pub async fn set_away_message(
     message: AwayMessageInfo,
     utc_offset_minutes: i32,
 ) -> Result<AwaySaved, EngineError> {
-    LAST_ZONE.store(utc_offset_minutes, Ordering::Relaxed);
+    set_away_timezone(utc_offset_minutes);
+    bump_generation(account_id);
     let a = account(account_id)?;
     let m = AwayMessage::from(message);
     let saved = place(&a, &crate::login::load(a.id)?, m, utc_offset_minutes).await?;
+    bump_generation(account_id);
     Ok(saved)
 }
 
 /// "Turn off", from the line in the inbox.
 pub async fn turn_off_away_message(account_id: i64) -> Result<(), EngineError> {
+    bump_generation(account_id);
     let a = account(account_id)?;
     let Some(s) = store()?.away_message(a.id)? else {
         return Ok(());
@@ -182,6 +295,7 @@ pub async fn turn_off_away_message(account_id: i64) -> Result<(), EngineError> {
         ..s.message
     };
     place(&a, &crate::login::load(a.id)?, m, s.zone).await?;
+    bump_generation(account_id);
     Ok(())
 }
 
@@ -248,12 +362,22 @@ fn record_check(account_id: i64, supported: bool) {
 /// Called when an account goes offline so the next sync refreshes away status
 /// immediately once back online.
 pub(crate) fn mark_offline(account_id: i64) {
+    if let Some(online) = ONLINE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        online.remove(&account_id);
+    }
     if let Some(checks) = LAST_CHECK
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_mut()
     {
-        checks.remove(&account_id);
+        // Keep known-unsupported entries across brief offline blips so hosts
+        // that drop port 4190 (Gmail/Outlook/Yahoo) aren't re-probed every time.
+        if checks
+            .get(&account_id)
+            .is_some_and(|&(_, supported)| supported)
+        {
+            checks.remove(&account_id);
+        }
     }
 }
 
@@ -266,11 +390,24 @@ fn should_refresh(account_id: i64, at: i64) -> bool {
     }
 }
 
+/// Writes `next` to the store ONLY if no foreground save (`set_away_message` /
+/// `turn_off_away_message`) bumped the account's generation since `expected_gen`.
+fn commit_if_current(account_id: AccountId, expected_gen: u64, next: &Stored) -> bool {
+    let Ok(db) = store() else {
+        return false;
+    };
+    if generation_of(account_id.0) != expected_gen {
+        return false;
+    }
+    db.set_away_message(account_id, next).is_ok()
+}
+
 /// Keeps an away message to its days, and refreshes its status on sync /
 /// reconnect so an away message set or extended on another device shows up
 /// here too. Before auto-removing an expired away message, re-reads the
 /// server's live copy so extending on another device is never clobbered.
 pub(crate) fn keep_on_time(account: Account, password: piuma_core::Login) {
+    mark_online(account.id.0);
     let stored = store()
         .ok()
         .and_then(|s| s.away_message(account.id).ok())
@@ -282,12 +419,18 @@ pub(crate) fn keep_on_time(account: Account, password: piuma_core::Login) {
     if due == Due::Nothing && !should_refresh(account.id.0, at) {
         return;
     }
+    // Never adopt a brand-new remote away message before the app has reported
+    // the device's local timezone offset (avoids assuming UTC 0).
+    if stored.is_none() && known_zone().is_none() {
+        return;
+    }
     {
         let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
         if !busy.get_or_insert_with(HashSet::new).insert(account.id.0) {
             return;
         }
     }
+    let gen = generation_of(account.id.0);
     let Ok(engine) = engine() else {
         if let Some(busy) = BUSY.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             busy.remove(&account.id.0);
@@ -295,7 +438,7 @@ pub(crate) fn keep_on_time(account: Account, password: piuma_core::Login) {
         return;
     };
     engine.runtime.spawn(async move {
-        let changed = sync_away(&account, &password, stored, due).await;
+        let changed = sync_away(&account, &password, stored, due, gen).await;
         if changed {
             crate::engine::watchers::emit(SyncEvent::new(SyncEventKind::Synced, account.id.0));
         }
@@ -310,11 +453,15 @@ async fn sync_away(
     password: &piuma_core::Login,
     stored: Option<Stored>,
     due: Due,
+    gen: u64,
 ) -> bool {
+    if generation_of(account.id.0) != gen {
+        return false;
+    }
     let server = AwayServer::for_account(account, password);
     match (due, stored) {
         (Due::End | Due::Remove, Some(s)) => {
-            match away::remove_if_matches(&server, &s.message, s.zone).await {
+            match away::remove_if_matches(&server, &s.message, s.zone, now()).await {
                 Ok((EndOutcome::Removed, dates)) => {
                     record_check(account.id.0, true);
                     let next = Stored {
@@ -326,18 +473,12 @@ async fn sync_away(
                         placed: false,
                         device_dates: !dates,
                     };
-                    if let Ok(db) = store() {
-                        let _ = db.set_away_message(account.id, &next);
-                    }
-                    next != s
+                    commit_if_current(account.id, gen, &next) && next != s
                 }
                 Ok((EndOutcome::Changed(live), _)) => {
                     record_check(account.id.0, true);
                     let next = away::merge_status(Some(&s), &live, s.zone);
-                    if let Ok(db) = store() {
-                        let _ = db.set_away_message(account.id, &next);
-                    }
-                    next != s
+                    commit_if_current(account.id, gen, &next) && next != s
                 }
                 Ok((EndOutcome::Unsupported, _)) => {
                     record_check(account.id.0, false);
@@ -350,10 +491,7 @@ async fn sync_away(
                         placed: false,
                         device_dates: s.device_dates,
                     };
-                    if let Ok(db) = store() {
-                        let _ = db.set_away_message(account.id, &next);
-                    }
-                    next != s
+                    commit_if_current(account.id, gen, &next) && next != s
                 }
                 Err(_) => false,
             }
@@ -365,13 +503,13 @@ async fn sync_away(
                 Ok(Some(live)) if live.placed && live.message.is_some() => {
                     record_check(account.id.0, true);
                     let next = away::merge_status(Some(&s), &live, s.zone);
-                    if let Ok(db) = store() {
-                        let _ = db.set_away_message(account.id, &next);
-                    }
-                    next != s
+                    commit_if_current(account.id, gen, &next) && next != s
                 }
                 Ok(Some(_)) => {
                     record_check(account.id.0, true);
+                    if generation_of(account.id.0) != gen {
+                        return false;
+                    }
                     place(account, password, s.message.clone(), s.zone)
                         .await
                         .is_ok()
@@ -384,18 +522,19 @@ async fn sync_away(
             }
         }
         (_, stored) => {
-            let zone = stored
-                .as_ref()
-                .map_or_else(|| LAST_ZONE.load(Ordering::Relaxed), |s| s.zone);
+            let zone = match stored.as_ref() {
+                Some(s) => s.zone,
+                None => match known_zone() {
+                    Some(z) => z,
+                    None => return false,
+                },
+            };
             match away::status(&server, zone).await {
                 Ok(Some(live)) => {
                     record_check(account.id.0, true);
                     let next = away::merge_status(stored.as_ref(), &live, zone);
                     if stored.as_ref() != Some(&next) {
-                        if let Ok(db) = store() {
-                            let _ = db.set_away_message(account.id, &next);
-                        }
-                        return true;
+                        return commit_if_current(account.id, gen, &next);
                     }
                     false
                 }
@@ -403,9 +542,79 @@ async fn sync_away(
                     record_check(account.id.0, false);
                     false
                 }
+                // Mail just synced (server is online), yet ManageSieve port
+                // 4190 timed out and we've never seen ManageSieve here: back
+                // off for 24 h (Gmail, Outlook, Yahoo, Fastmail IMAP).
+                Err(ref e) if stored.is_none() && is_sieve_timeout(e) => {
+                    record_check(account.id.0, false);
+                    false
+                }
                 // Transient / offline: keep what we have locally, retry next sync.
                 Err(_) => false,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timezone_starts_unset_and_generation_prevents_stale_overwrite() {
+        LAST_ZONE.store(ZONE_UNSET, Ordering::Relaxed);
+        assert_eq!(known_zone(), None);
+        set_away_timezone(60);
+        assert_eq!(known_zone(), Some(60));
+        set_away_timezone(-300);
+        assert_eq!(known_zone(), Some(-300));
+
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+        let db = store().unwrap();
+        let id = db
+            .add_account(&Account {
+                id: AccountId(0),
+                name: "AwayRace".into(),
+                email: "away-race@example.org".into(),
+                sender_name: String::new(),
+                color: String::new(),
+                kind: piuma_core::AccountKind::Jmap {
+                    session_url: "https://api.example.org/jmap/session".into(),
+                    username: "away-race@example.org".into(),
+                },
+            })
+            .unwrap();
+        let fresh = Stored {
+            message: AwayMessage {
+                on: true,
+                start: None,
+                end: Some(20_750),
+                subject: "Fresh".into(),
+                body: "New text".into(),
+            },
+            zone: 60,
+            placed: true,
+            device_dates: false,
+        };
+        let stale = Stored {
+            message: AwayMessage {
+                on: false,
+                start: None,
+                end: Some(20_740),
+                subject: "Old".into(),
+                body: "Old text".into(),
+            },
+            zone: 60,
+            placed: false,
+            device_dates: false,
+        };
+        let bg_gen = generation_of(id.0);
+        db.set_away_message(id, &fresh).unwrap();
+        drop(db);
+        bump_generation(id.0);
+
+        assert!(!commit_if_current(id, bg_gen, &stale));
+        assert_eq!(store().unwrap().away_message(id).unwrap(), Some(fresh));
     }
 }

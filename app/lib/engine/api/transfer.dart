@@ -173,14 +173,30 @@ class AppliedSettings {
   /// Signatures of accounts not added yet: applying the file again after
   /// adding them brings them in.
   final int signaturesWaiting;
+  final int groupsAdded;
+
+  /// Account groups still missing one or more accounts not added yet.
+  final int groupsWaiting;
+  final int templatesAdded;
+  final int labelsAdded;
 
   const AppliedSettings({
     required this.signaturesAdded,
     required this.signaturesWaiting,
+    required this.groupsAdded,
+    required this.groupsWaiting,
+    required this.templatesAdded,
+    required this.labelsAdded,
   });
 
   @override
-  int get hashCode => signaturesAdded.hashCode ^ signaturesWaiting.hashCode;
+  int get hashCode =>
+      signaturesAdded.hashCode ^
+      signaturesWaiting.hashCode ^
+      groupsAdded.hashCode ^
+      groupsWaiting.hashCode ^
+      templatesAdded.hashCode ^
+      labelsAdded.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -188,7 +204,11 @@ class AppliedSettings {
       other is AppliedSettings &&
           runtimeType == other.runtimeType &&
           signaturesAdded == other.signaturesAdded &&
-          signaturesWaiting == other.signaturesWaiting;
+          signaturesWaiting == other.signaturesWaiting &&
+          groupsAdded == other.groupsAdded &&
+          groupsWaiting == other.groupsWaiting &&
+          templatesAdded == other.templatesAdded &&
+          labelsAdded == other.labelsAdded;
 }
 
 /// What an export did.
