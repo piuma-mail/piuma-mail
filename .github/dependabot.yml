@@ -16,11 +16,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 14
-    ignore:
-      # app/rust keeps libc below 0.2.190 for iOS (see its Cargo.toml):
-      # backtrace still calls functions libc 0.2.190 limits to macOS.
-      - dependency-name: libc
-        versions: [">= 0.2.190"]
     groups:
       cargo:
         patterns: ["*"]

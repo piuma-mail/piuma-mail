@@ -1881,7 +1881,7 @@
 "crates": [
 "r-efi"
 ],
-"text": "r-efi 6.0.0 is distributed under MIT OR Apache-2.0 OR LGPL-2.1-or-later. Its package carries no license file; the license text is at:\nhttps://spdx.org/licenses/MIT.html\nhttps://spdx.org/licenses/Apache-2.0.html\nhttps://spdx.org/licenses/LGPL-2.1-or-later.html"
+"text": "r-efi 7.2.0 is distributed under MIT OR Apache-2.0 OR LGPL-2.1-or-later. Its package carries no license file; the license text is at:\nhttps://spdx.org/licenses/MIT.html\nhttps://spdx.org/licenses/Apache-2.0.html\nhttps://spdx.org/licenses/LGPL-2.1-or-later.html"
 },
 {
 "crates": [
