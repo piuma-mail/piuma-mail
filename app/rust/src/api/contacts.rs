@@ -2079,7 +2079,7 @@ mod tests {
             ))
             .unwrap()
         };
-        let key = super::super::engine::SENDER_PICTURES;
+        let key = crate::engine::preferences::SENDER_PICTURES;
         store().unwrap().set_setting(key, "false").unwrap();
         assert_eq!(picture(), None);
         store().unwrap().set_setting(key, "true").unwrap();

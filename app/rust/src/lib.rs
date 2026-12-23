@@ -11,5 +11,6 @@ pub mod api;
 pub mod background;
 mod clipboard;
 mod credentials;
+mod engine;
 mod frb_generated;
 mod login;
