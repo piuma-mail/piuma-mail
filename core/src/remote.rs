@@ -370,6 +370,17 @@ impl Remote {
         })
     }
 
+    /// Server wall-clock time (Unix seconds) observed from the most recent
+    /// protocol response when available (HTTP `Date` on JMAP; IMAP does not
+    /// return a server clock on standard FETCH/LIST without an extra round
+    /// trip).
+    pub fn server_now(&self) -> Option<i64> {
+        match self {
+            Remote::Imap(_) => None,
+            Remote::Jmap(c) => c.server_now(),
+        }
+    }
+
     /// Adds a note to the sync space's hidden folder, made when missing.
     pub async fn space_put(&mut self, raw: &[u8]) -> Result<()> {
         match self {

@@ -2721,6 +2721,31 @@ async fn s14_address_book_passwords_sync_safely_and_count_as_exposed() {
     b.add(HOME);
     let w_b = b.add(WORK);
     assert_ne!(w_a, w_b);
+    let (dav_home, dav_user) = ("https://dav.work.it/matteo/", "matteo-dav");
+    a.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_a),
+            "carddav",
+            dav_home,
+            "https://dav.work.it/matteo/default/",
+            "Work",
+            dav_user,
+        )
+        .unwrap();
+    b.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_b),
+            "carddav",
+            dav_home,
+            "https://dav.work.it/matteo/default/",
+            "Work",
+            dav_user,
+        )
+        .unwrap();
     let (mut t, _) = space(&[&a, &b]).await;
 
     // A sets a separate CardDAV password for WORK's address book.
@@ -2739,6 +2764,11 @@ async fn s14_address_book_passwords_sync_safely_and_count_as_exposed() {
         b.contacts_password(w_b).as_deref(),
         Some("carddav-secret-1")
     );
+
+    // A second full round on B does NOT re-offer the already-confirmed secret.
+    let r2 = b.round(&mut t).await;
+    assert!(!r2.applied.took);
+    assert!(r2.applied.secrets.is_empty());
 
     // Password rotation interrupted before keychain confirmation does not
     // restore "carddav-secret-1".
@@ -2775,4 +2805,200 @@ async fn s14_address_book_passwords_sync_safely_and_count_as_exposed() {
         .await
         .unwrap();
     assert!(unlinked.exposed.contains(&WORK.to_owned()));
+}
+
+/// Finding 7: a separate address-book password is never written as an orphan
+/// on a device without that book, never overwrites a different CardDAV
+/// sign-in, and never loops `took = true` on subsequent full rounds.
+#[tokio::test]
+async fn s14_address_book_password_skips_unmatched_devices_without_looping() {
+    let (a, b, c) = (dev("Mac"), dev("NoBook"), dev("OtherBook"));
+    let w_a = a.add(WORK);
+    a.add(HOME);
+    b.add(HOME);
+    let w_b = b.add(WORK);
+    c.add(HOME);
+    let w_c = c.add(WORK);
+
+    a.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_a),
+            "carddav",
+            "https://dav.work.it/matteo/",
+            "https://dav.work.it/matteo/default/",
+            "Work",
+            "matteo-dav",
+        )
+        .unwrap();
+    c.store
+        .lock()
+        .unwrap()
+        .add_address_book(
+            Some(w_c),
+            "carddav",
+            "https://dav.other.it/matteo/",
+            "https://dav.other.it/matteo/default/",
+            "Other",
+            "other-user",
+        )
+        .unwrap();
+    c.set_contacts_password(w_c, "other-book-pw");
+
+    let (mut t, _) = space(&[&a, &b, &c]).await;
+
+    // A sets a separate CardDAV password and pushes it.
+    tick().await;
+    a.set_contacts_password(w_a, "work-dav-pw");
+    a.note();
+    assert!(a.round(&mut t).await.pushed);
+
+    // B has no separate address book: does not store an orphan secret and
+    // does not report `took = true` on round 1 or round 2.
+    let rb1 = b.round(&mut t).await;
+    assert!(!rb1.applied.took);
+    assert!(rb1.applied.secrets.is_empty());
+    assert_eq!(b.contacts_password(w_b), None);
+
+    let rb2 = b.round(&mut t).await;
+    assert!(!rb2.applied.took);
+    assert!(rb2.applied.secrets.is_empty());
+
+    // C has a different CardDAV home/username: its password stays untouched.
+    let rc1 = c.round(&mut t).await;
+    assert!(!rc1
+        .applied
+        .secrets
+        .iter()
+        .any(|s| matches!(s, SecretIn::Contacts { .. })));
+    assert_eq!(c.contacts_password(w_c).as_deref(), Some("other-book-pw"));
+}
+
+/// Finding 1: an idle space written >10 minutes ago with normal clocks must
+/// NOT trigger `clock_skew`, whereas a write >10 minutes in the future DOES
+/// trigger `clock_skew` and clears once clocks are consistent again.
+#[tokio::test]
+async fn idle_space_does_not_flag_clock_skew_and_future_write_clears() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    a.add(HOME);
+    b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    // Rewrite the space note with `updated_at` 11 minutes in the past (normal idle space).
+    let mut sp = open(&mut t, &a).await;
+    sp.content.updated_at = space::now() - 11 * 60;
+    replace(&mut t, &sp, &a).await;
+
+    let r_idle = b.round(&mut t).await;
+    assert!(
+        !r_idle.clock_skew,
+        "an 11-minute-old space with normal clocks must not flag clock_skew"
+    );
+    assert!(!b.store.lock().unwrap().space_local().unwrap().clock_skew);
+
+    // Rewrite the space note with `updated_at` 15 minutes in the future: flags clock_skew.
+    let mut sp = open(&mut t, &a).await;
+    sp.content.updated_at = space::now() + 15 * 60;
+    replace(&mut t, &sp, &a).await;
+
+    let r_future = b.round(&mut t).await;
+    assert!(r_future.clock_skew);
+    assert!(b.store.lock().unwrap().space_local().unwrap().clock_skew);
+
+    // Once the space has a normal timestamp again, the next round clears clock_skew.
+    let mut sp = open(&mut t, &a).await;
+    sp.content.updated_at = space::now();
+    replace(&mut t, &sp, &a).await;
+
+    let r_fixed = b.round(&mut t).await;
+    assert!(!r_fixed.clock_skew);
+    assert!(!b.store.lock().unwrap().space_local().unwrap().clock_skew);
+}
+
+/// Finding 2: upgrading a device whose `local.here` still lists settings
+/// that became device-local (`notify.*`, `desktop.*`, `vault.notify_*`,
+/// `feedback.shake`, `contacts.*`) drops them from `local.here` WITHOUT
+/// emitting tombstones, so un-upgraded devices keep their settings intact.
+#[tokio::test]
+async fn upgrading_to_local_settings_does_not_tombstone_them_for_older_devices() {
+    let (a, b) = (dev("UpgradedMac"), dev("OlderPixel"));
+    let h_a = a.add(HOME);
+    b.add(HOME);
+    let (mut t, _) = space(&[&a, &b]).await;
+
+    let acct_gid = space_merge::account_id(HOME);
+    let legacy_keys = [
+        ("notify.mode".to_owned(), "all"),
+        (format!("notify.loud.@{acct_gid}"), "1"),
+        ("desktop.start_at_login".to_owned(), "true"),
+        ("desktop.keep_running".to_owned(), "true"),
+        ("vault.notify_bills".to_owned(), "true"),
+        ("feedback.shake".to_owned(), "true"),
+        (format!("contacts.{}", h_a.0), "carddav"),
+    ];
+
+    // Seed both the remote space and `a`'s `local.doc` + `local.here` as if
+    // an older version had synced these settings before `a` upgraded.
+    let setting_spec = space_merge::spec("setting").unwrap();
+    let mut sp = open(&mut t, &a).await;
+    let mut legacy_gids = Vec::new();
+    let mut local = a.store.lock().unwrap().space_local().unwrap();
+    for (k, v) in &legacy_keys {
+        let mut vals = serde_json::Map::new();
+        vals.insert("key".into(), serde_json::Value::String(k.clone()));
+        vals.insert("value".into(), serde_json::Value::String((*v).to_owned()));
+        let gid = space_merge::natural_id(setting_spec, &vals).unwrap();
+        let row = space_merge::Row {
+            s: local.tick(&a.me.device.id, space_merge::now_ms()),
+            del: false,
+            v: vals,
+        };
+        sp.content
+            .tables
+            .entry("setting".into())
+            .or_default()
+            .insert(gid.clone(), row.clone());
+        local
+            .doc
+            .entry("setting".into())
+            .or_default()
+            .insert(gid.clone(), row);
+        local.here.insert(space_merge::Local::key("setting", &gid));
+        legacy_gids.push((k.clone(), gid));
+    }
+    a.store.lock().unwrap().set_space_local(&local).unwrap();
+    replace(&mut t, &sp, &a).await;
+
+    // Also make an unrelated synced change on `a` so `a` actually pushes a round.
+    tick().await;
+    a.store
+        .lock()
+        .unwrap()
+        .set_setting("appearance.theme", "dark")
+        .unwrap();
+    assert!(a.round(&mut t).await.pushed);
+
+    // Every legacy setting row in the space must remain live (NOT tombstoned),
+    // and `a`'s `local.here` must have dropped them cleanly.
+    let after = open(&mut t, &a).await;
+    let after_local = a.store.lock().unwrap().space_local().unwrap();
+    for (k, gid) in &legacy_gids {
+        let row = after
+            .content
+            .tables
+            .get("setting")
+            .and_then(|tbl| tbl.get(gid))
+            .unwrap_or_else(|| panic!("legacy setting {k} missing from space"));
+        assert!(
+            !row.del,
+            "upgraded device must NOT tombstone newly-local setting {k}"
+        );
+        assert!(
+            !after_local
+                .here
+                .contains(&space_merge::Local::key("setting", gid)),
+            "upgraded device should drop {k} from local.here"
+        );
+    }
 }

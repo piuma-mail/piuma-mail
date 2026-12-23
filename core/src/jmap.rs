@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -349,6 +350,9 @@ pub struct Client {
     capabilities: HashSet<String>,
     /// Jobs the person gave folders of their choice, by local name.
     roles: Vec<(FolderRole, String)>,
+    /// Most recent server wall-clock time (Unix seconds) observed from an
+    /// HTTP `Date` response header, or 0 if the server sent none.
+    last_server_date: AtomicI64,
 }
 
 impl Client {
@@ -376,6 +380,7 @@ impl Client {
                     source,
                 },
             })?;
+        let server_date = response_date(&response).unwrap_or(0);
         let session: Session = read_json(response).await?;
         let account_id = session
             .primary_accounts
@@ -429,6 +434,7 @@ impl Client {
             mailboxes: Vec::new(),
             capabilities,
             roles: Vec::new(),
+            last_server_date: AtomicI64::new(server_date),
         };
         client.refresh_mailboxes().await?;
         Ok(client)
@@ -2333,14 +2339,37 @@ impl Client {
                 url: self.api_url.clone(),
                 source,
             })?;
+        if let Some(date) = response_date(&response) {
+            self.last_server_date.store(date, Ordering::Relaxed);
+        }
         let answer: Value = read_json(response).await?;
         method_responses(&answer, calls.map(|(name, _)| name))
+    }
+
+    /// Most recent server wall-clock time (Unix seconds) observed from an
+    /// HTTP `Date` header, if the server sent one.
+    pub fn server_now(&self) -> Option<i64> {
+        let ts = self.last_server_date.load(Ordering::Relaxed);
+        (ts > 0).then_some(ts)
     }
 
     /// The settings it was opened with.
     pub fn config(&self) -> &JmapConfig {
         &self.config
     }
+}
+
+/// Parses an HTTP `Date` response header (IMF-fixdate / RFC 2822) into
+/// Unix seconds.
+fn response_date(response: &reqwest::Response) -> Option<i64> {
+    let raw = response
+        .headers()
+        .get(reqwest::header::DATE)?
+        .to_str()
+        .ok()?;
+    let dt = mail_parser::DateTime::parse_rfc822(raw)?;
+    let ts = dt.to_timestamp();
+    (ts > 0).then_some(ts)
 }
 
 /// The message ids of a folder, newest first.

@@ -3995,7 +3995,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String pairCodeBody(String name) {
-    return 'Ouvrez Piuma sur $name et saisissez le code.';
+    return 'Ouvrez Réglages › Appareils et synchronisation sur $name et saisissez le code.';
   }
 
   @override
@@ -6293,9 +6293,9 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String pairCodeBodyDevice(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
-      'phone': 'Ouvrez Piuma sur votre téléphone et saisissez le code.',
-      'tablet': 'Ouvrez Piuma sur votre tablette et saisissez le code.',
-      'other': 'Ouvrez Piuma sur votre ordinateur et saisissez le code.',
+      'phone': 'Ouvrez Réglages › Appareils et synchronisation sur votre téléphone et saisissez le code.',
+      'tablet': 'Ouvrez Réglages › Appareils et synchronisation sur votre tablette et saisissez le code.',
+      'other': 'Ouvrez Réglages › Appareils et synchronisation sur votre ordinateur et saisissez le code.',
     });
     return '$_temp0';
   }

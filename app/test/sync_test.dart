@@ -1183,5 +1183,46 @@ void _warningGoldenTests() {
         matchesGoldenFile('goldens/sync_warn_exposed_$theme.png'),
       );
     });
+
+    testWidgets('phone sync warning golden home missing $theme', (
+      tester,
+    ) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'moved@studio.it',
+          syncedAt: _now.subtract(const Duration(hours: 3)),
+          devices: devices,
+          homeMissing: true,
+        ),
+      );
+      await _settings(tester, phone: true, dark: dark, demo: source);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/phone_sync_warn_home_missing_$theme.png'),
+      );
+    });
+
+    testWidgets('phone sync warning golden offline error $theme', (
+      tester,
+    ) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'matteo@posta.it',
+          syncedAt: _now.subtract(const Duration(hours: 2)),
+          devices: devices,
+          lastError: SyncProblem.offline,
+          lastErrorAt: _now,
+        ),
+      );
+      await _settings(tester, phone: true, dark: dark, demo: source);
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/phone_sync_warn_offline_$theme.png'),
+      );
+    });
   }
 }

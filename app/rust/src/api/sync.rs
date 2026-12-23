@@ -3,8 +3,8 @@
 //! to it, and pairing a new one with a code or the recovery phrase.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use flutter_rust_bridge::frb;
@@ -16,7 +16,7 @@ use piuma_core::space_sync::{self, Folder, Me, Round, SyncError};
 use piuma_core::store::{Held, SecretIn};
 use piuma_core::StoreError;
 use piuma_core::{Account, AccountId, AccountKind};
-use tokio::sync::Notify;
+use tokio::sync::watch;
 
 use super::accounts::remove_account;
 use super::contacts::contacts_key;
@@ -35,6 +35,9 @@ const HOME: &str = "space.home";
 const SEEN: &str = "space.seen";
 const DEVICES: &str = "space.devices";
 const SYNCED_AT: &str = "space.synced_at";
+/// Unix seconds of the last full sync round (excluding fingerprint-only
+/// fast-path skips) so the hourly `last_seen` heartbeat is never starved.
+const FULL_SYNCED_AT: &str = "space.full_synced_at";
 const LAST_ERROR: &str = "space.last_error";
 const LAST_ERROR_AT: &str = "space.last_error_at";
 const LAST_ATTEMPT: &str = "space.last_attempt";
@@ -269,9 +272,46 @@ impl From<SyncError> for EngineError {
 /// One sync step at a time on this device.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Cancels only the waiting phase of an in-progress pairing; cleared once
-/// applying the space begins so accounts are never left half-populated.
-static JOIN_CANCEL: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
+/// Monotonic identifier for each join attempt so an exiting join never
+/// clears a newer join's cancellation handle.
+static JOIN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Cancels only the connect/waiting phase of an in-progress pairing; cleared
+/// once applying the space begins so accounts are never left half-populated.
+/// Uses a sticky `watch::Sender<bool>` so cancellation is never missed between
+/// `select!` steps.
+static JOIN_CANCEL: Mutex<Option<(u64, watch::Sender<bool>)>> = Mutex::new(None);
+
+fn install_join_cancel() -> (u64, watch::Receiver<bool>) {
+    let id = JOIN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = watch::channel(false);
+    let prev = JOIN_CANCEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace((id, tx));
+    if let Some((_, old_tx)) = prev {
+        let _ = old_tx.send(true);
+    }
+    (id, rx)
+}
+
+fn clear_join_cancel(id: u64) {
+    let mut guard = JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|(k, _)| *k == id) {
+        *guard = None;
+    }
+}
+
+/// Disarms cancellation for join `id` atomically before apply begins.
+/// Returns `false` if cancellation was already requested.
+fn disarm_join_cancel(id: u64, rx: &watch::Receiver<bool>) -> bool {
+    let mut guard = JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner());
+    let cancelled = *rx.borrow();
+    if guard.as_ref().is_some_and(|(k, _)| *k == id) {
+        *guard = None;
+    }
+    !cancelled
+}
 
 /// Set when the system keychain could not be reached at startup; cleared
 /// once [`sync_identity`] succeeds.
@@ -738,7 +778,9 @@ fn remember(space: &space::Space) -> Result<(), EngineError> {
         })
         .collect();
     set(DEVICES, &devices.join("\n"))?;
-    set(SYNCED_AT, &space::now().to_string())
+    let now = space::now().to_string();
+    set(SYNCED_AT, &now)?;
+    set(FULL_SYNCED_AT, &now)
 }
 
 /// Keeps passwords that came in from the space and follows their accounts.
@@ -944,6 +986,7 @@ fn off() -> Result<(), EngineError> {
         SEEN,
         DEVICES,
         SYNCED_AT,
+        FULL_SYNCED_AT,
         LAST_ERROR,
         LAST_ERROR_AT,
         LAST_ATTEMPT,
@@ -997,43 +1040,52 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
             }
         };
         let store = &engine()?.store;
+        let pw = passwords()?;
+        // Scan local state before checking whether the fast path can skip,
+        // so unscanned local edits are never missed even if `sync_dirty`
+        // hasn't fired yet.
+        let is_dirty = space_sync::dirty(store, &pw, &me)?;
 
         // Fast-path: if this device has no unpushed changes, no pending
-        // secrets, no pending pairing asks, and recently marked itself
-        // seen, check the lightweight folder fingerprint before downloading
-        // the full encrypted space.
-        let can_skip = {
+        // secrets, no pending removals, no clock skew, no pending pairing
+        // asks, and recently completed a full round (preserving the hourly
+        // `last_seen` heartbeat), check the lightweight folder fingerprint
+        // BEFORE reading notes.
+        let can_skip = !is_dirty && {
             let db = reader()?;
-            let synced_at = db
-                .setting(SYNCED_AT)?
+            let full_synced_at = db
+                .setting(FULL_SYNCED_AT)?
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0);
-            let recent = space::now() - synced_at < FINGERPRINT_TOUCH_WINDOW;
+            let recent = space::now() - full_synced_at < FINGERPRINT_TOUCH_WINDOW;
             let local_clean = db.space_local().ok().is_some_and(|l| {
                 l.started
                     && !l.unpushed
                     && l.pending_secrets.is_empty()
+                    && l.removing.is_empty()
                     && l.trust.verified()
                     && l.conflict.is_empty()
                     && l.unlinked.is_empty()
                     && !l.identity_lost
+                    && !l.clock_skew
             });
             recent && local_clean
         };
+        // Capture the folder fingerprint BEFORE reading notes so a concurrent
+        // remote write that lands mid-round is never cached as already seen.
+        let mut pre_fp = imap.space_fingerprint().await.ok().flatten();
         let prev_fp = LAST_FINGERPRINT
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if can_skip {
-            if let Some((saved_home, saved_fp, had_requests)) = prev_fp {
-                if !had_requests && saved_home.eq_ignore_ascii_case(&mailbox) {
-                    if let Ok(Some(fp)) = imap.space_fingerprint().await {
-                        if fp == saved_fp {
-                            let _ = set(SYNCED_AT, &space::now().to_string());
-                            clear_error();
-                            return Ok(round);
-                        }
-                    }
+            if let (Some((saved_home, saved_fp, had_requests)), Some(fp)) =
+                (prev_fp, pre_fp.as_deref())
+            {
+                if !had_requests && saved_home.eq_ignore_ascii_case(&mailbox) && fp == saved_fp {
+                    let _ = set(SYNCED_AT, &space::now().to_string());
+                    clear_error();
+                    return Ok(round);
                 }
             }
         }
@@ -1041,7 +1093,7 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
         let mut done = space_sync::round(
             &mut Folder::new(&mut imap, &mailbox),
             store,
-            passwords()?,
+            pw,
             &me,
             Some(&mailbox),
         )
@@ -1054,6 +1106,7 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
                 Ok((next_imap, next_mailbox)) => {
                     imap = next_imap;
                     mailbox = next_mailbox;
+                    pre_fp = imap.space_fingerprint().await.ok().flatten();
                     done = space_sync::round(
                         &mut Folder::new(&mut imap, &mailbox),
                         store,
@@ -1150,10 +1203,17 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
                 round.requests = asks(report.requests);
                 remember(&report.space)?;
                 clear_error();
-                // Cache the new folder fingerprint for subsequent quiet rounds.
-                if let Ok(Some(fp)) = imap.space_fingerprint().await {
-                    *LAST_FINGERPRINT.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some((mailbox.clone(), fp, !round.requests.is_empty()));
+                // Cache the pre-read folder fingerprint ONLY when this round
+                // did not push: after a push, another device's concurrent
+                // write could be sitting alongside ours, so leave the cache
+                // clear for the next round to inspect cleanly.
+                if !report.pushed {
+                    if let Some(fp) = pre_fp {
+                        *LAST_FINGERPRINT.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((mailbox.clone(), fp, !round.requests.is_empty()));
+                    } else {
+                        clear_fingerprint();
+                    }
                 } else {
                     clear_fingerprint();
                 }
@@ -1408,13 +1468,22 @@ pub async fn sync_join_invite(account_id: i64, link: String) -> Result<Joined, E
 
 async fn join(account_id: i64, code: String, qr: bool) -> Result<Joined, EngineError> {
     let account = account(AccountId(account_id))?;
-    let cancel = Arc::new(Notify::new());
-    *JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+    let (join_id, mut cancel_rx) = install_join_cancel();
     let task = engine()?.runtime.spawn(async move {
         let me = me()?;
-        let mut imap = connect(&account).await?;
+        let mut imap = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|&c| c) => {
+                return Err(EngineError::new(ErrorKind::Expired, "cancelled"));
+            }
+            res = connect(&account) => res?,
+        };
         let mut folder = Folder::new(&mut imap, &account.email);
         let pairing: Pairing = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|&c| c) => {
+                return Err(EngineError::new(ErrorKind::Expired, "cancelled"));
+            }
             res = async {
                 if qr {
                     space_sync::request_qr(&mut folder, &code, &me).await
@@ -1422,19 +1491,19 @@ async fn join(account_id: i64, code: String, qr: bool) -> Result<Joined, EngineE
                     space_sync::request(&mut folder, &code, &me).await
                 }
             } => res?,
-            () = cancel.notified() => {
-                return Err(EngineError::new(ErrorKind::Expired, "cancelled"));
-            }
         };
         let answer = tokio::select! {
-            res = space_sync::wait_answer(&mut folder, &pairing, Duration::from_secs(2)) => res?,
-            () = cancel.notified() => {
+            biased;
+            _ = cancel_rx.wait_for(|&c| c) => {
                 return Err(EngineError::new(ErrorKind::Expired, "cancelled"));
             }
+            res = space_sync::wait_answer(&mut folder, &pairing, Duration::from_secs(2)) => res?,
         };
-        // Disarm cancellation once applying starts so the store, keychain,
-        // and `HOME` setting always finish atomically.
-        JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Disarm cancellation atomically once applying starts so the store,
+        // keychain, and `HOME` setting always finish together.
+        if !disarm_join_cancel(join_id, &cancel_rx) {
+            return Err(EngineError::new(ErrorKind::Expired, "cancelled"));
+        }
         let store = &engine()?.store;
         let report = space_sync::finish_join(
             &mut folder,
@@ -1449,19 +1518,19 @@ async fn join(account_id: i64, code: String, qr: bool) -> Result<Joined, EngineE
         joined(&account.email, report)
     });
     let result = task.await;
-    JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner()).take();
+    clear_join_cancel(join_id);
     match result {
         Ok(r) => r,
         Err(e) => Err(EngineError::new(ErrorKind::Other, e.to_string())),
     }
 }
 
-/// Stops waiting for a pairing. Ignored once the answer arrived and the
-/// apply step has started.
+/// Stops waiting for a pairing. Sticky during connect/request/wait, and
+/// ignored once the answer arrived and the apply step has started.
 #[frb(sync)]
 pub fn sync_join_cancel() {
-    if let Some(notify) = JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        notify.notify_waiters();
+    if let Some((_, tx)) = JOIN_CANCEL.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = tx.send(true);
     }
 }
 
@@ -1785,5 +1854,31 @@ mod tests {
 
         // Now that sync is off, the account can be removed cleanly.
         remove_account(id.0).unwrap();
+    }
+
+    #[test]
+    fn join_cancel_is_sticky_and_does_not_clear_newer_join() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        // 1) Cancellation is sticky even when triggered before awaiting or disarming.
+        let (id1, rx1) = install_join_cancel();
+        sync_join_cancel();
+        assert!(*rx1.borrow());
+        assert!(!disarm_join_cancel(id1, &rx1));
+
+        // 2) An exiting join calling clear_join_cancel(id1) must not clear a newer join's handle.
+        let (id2, rx2) = install_join_cancel();
+        clear_join_cancel(id1);
+        assert!(!*rx2.borrow());
+        sync_join_cancel();
+        assert!(*rx2.borrow());
+        clear_join_cancel(id2);
+
+        // 3) Once disarmed before apply, a subsequent cancel is ignored.
+        let (id3, rx3) = install_join_cancel();
+        assert!(disarm_join_cancel(id3, &rx3));
+        sync_join_cancel();
+        assert!(!*rx3.borrow());
+        clear_join_cancel(id3);
     }
 }

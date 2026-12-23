@@ -279,6 +279,8 @@ impl Store {
             .filter_map(|(g, r)| Some((r.v.get("email")?.as_str()?.to_lowercase(), g.clone())))
             .collect();
         for (name, value) in secrets {
+            let mut extra_home: Option<String> = None;
+            let mut extra_user: Option<String> = None;
             let (gid, kind) = if let Some(id) = name.strip_prefix("secret:calendar-") {
                 let Some(g) = id
                     .parse::<i64>()
@@ -289,13 +291,31 @@ impl Store {
                 };
                 (g, "calendar")
             } else if let Some(id) = name.strip_prefix("secret:contacts-") {
-                let Some(g) = id
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|id| gids.get("account")?.get(&id).cloned())
-                else {
+                let Some(acct_id) = id.parse::<i64>().ok() else {
                     continue;
                 };
+                let Some(g) = gids.get("account").and_then(|m| m.get(&acct_id)).cloned() else {
+                    continue;
+                };
+                // Only sync an address-book password when this account
+                // actually has a separate-sign-in address book, and carry
+                // its home/username so receiving devices only apply it to
+                // a matching sign-in.
+                let book: Option<(String, String)> = self
+                    .conn
+                    .query_row(
+                        "SELECT home, username FROM address_book
+                         WHERE account = ?1 AND username != ''
+                         ORDER BY id LIMIT 1",
+                        [acct_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((book_home, book_user)) = book else {
+                    continue;
+                };
+                extra_home = Some(book_home);
+                extra_user = Some(book_user);
                 (
                     format!("{}{g}", space_merge::CONTACTS_SECRET_PREFIX),
                     "contacts",
@@ -309,6 +329,12 @@ impl Store {
             let mut v = serde_json::Map::new();
             v.insert("for".into(), kind.into());
             v.insert("value".into(), value.clone().into());
+            if let Some(h) = extra_home {
+                v.insert("home".into(), h.into());
+            }
+            if let Some(u) = extra_user {
+                v.insert("username".into(), u.into());
+            }
             out.entry(SECRETS.to_owned()).or_default().insert(
                 gid,
                 Row {
@@ -587,6 +613,24 @@ impl Store {
             // are, for the devices that still use them.
             if table == SECRETS || space_merge::spec(table).is_none() {
                 continue;
+            }
+            // Settings that became device-local in a newer version (e.g.
+            // `notify.*`, `desktop.*`, `contacts.*`, `vault.notify_*`,
+            // `feedback.shake`) are dropped from `local.here` without
+            // emitting a tombstone so un-upgraded devices keep their copies.
+            if table == "setting" {
+                let is_local = local
+                    .doc
+                    .get("setting")
+                    .and_then(|t| t.get(gid))
+                    .and_then(|r| r.v.get("key"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| {
+                        space_merge::classify_setting(k) == space_merge::SettingScope::Local
+                    });
+                if is_local {
+                    continue;
+                }
             }
             if table == "account" {
                 local.removing.remove(gid);
@@ -962,11 +1006,40 @@ impl Store {
                     Some("contacts") => gid
                         .strip_prefix(space_merge::CONTACTS_SECRET_PREFIX)
                         .and_then(|agid| index.get(&Local::key("account", agid)))
-                        .map(|&id| SecretIn::Contacts {
-                            gid: gid.clone(),
-                            digest: d.clone(),
-                            account: AccountId(id),
-                            value: value.to_owned(),
+                        .and_then(|&id| {
+                            // Only apply a separate address-book password when
+                            // this device actually has a separate-sign-in book
+                            // for the account matching the secret's home and
+                            // username (when carried), avoiding orphan
+                            // keychain entries and repeated re-offers.
+                            let book: Option<(String, String)> = tx
+                                .query_row(
+                                    "SELECT home, username FROM address_book
+                                     WHERE account = ?1 AND username != ''
+                                     ORDER BY id LIMIT 1",
+                                    [id],
+                                    |r| Ok((r.get(0)?, r.get(1)?)),
+                                )
+                                .optional()
+                                .ok()
+                                .flatten();
+                            let (book_home, book_user) = book?;
+                            if let Some(h) = row.v.get("home").and_then(Value::as_str) {
+                                if !h.eq_ignore_ascii_case(&book_home) {
+                                    return None;
+                                }
+                            }
+                            if let Some(u) = row.v.get("username").and_then(Value::as_str) {
+                                if !u.eq_ignore_ascii_case(&book_user) {
+                                    return None;
+                                }
+                            }
+                            Some(SecretIn::Contacts {
+                                gid: gid.clone(),
+                                digest: d.clone(),
+                                account: AccountId(id),
+                                value: value.to_owned(),
+                            })
                         }),
                     _ => index
                         .get(&Local::key("account", gid))

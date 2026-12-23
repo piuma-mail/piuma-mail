@@ -145,6 +145,10 @@ impl Transport for Folder<'_> {
     async fn remove(&mut self, ids: &[String]) -> Result<()> {
         Ok(self.remote.space_remove(ids).await?)
     }
+
+    fn server_now(&self) -> Option<i64> {
+        self.remote.server_now()
+    }
 }
 
 /// Notes kept in memory, shared by clones: devices in a test, or a
@@ -831,10 +835,12 @@ async fn settle(
     );
     let now = t.server_now().unwrap_or_else(space::now);
     let skew_secs = space_merge::MAX_SKEW / 1000;
+    // `updated_at` is the last write time, not the current clock: an old
+    // space that hasn't been written recently is normal, whereas a write
+    // significantly in the future indicates clock skew between devices.
     let clock_skew = clamped
         || server_now_ms.is_some_and(|s| (now_ms - s).abs() > space_merge::MAX_SKEW)
-        || (remote.content.updated_at > 0
-            && (remote.content.updated_at - space::now()).abs() > skew_secs);
+        || (remote.content.updated_at > 0 && remote.content.updated_at > space::now() + skew_secs);
     local.observe(&remote.content.tables);
     // Away since before the horizon: older rows the space no longer has
     // were removed, their tombstones gone.
@@ -949,12 +955,12 @@ async fn settle(
 /// One sync round: merges this device's changes and the other devices',
 /// row by row, and writes the result when the space lacks something.
 /// `secrets` are this device's passwords, by account address (or
-/// `secret:calendar-<id>`); `home` the address whose mailbox holds the
-/// space, which is never removed by a round.
+/// `secret:calendar-<id>` / `secret:contacts-<id>`); `home` the address
+/// whose mailbox holds the space, which is never removed by a round.
 ///
 /// When the folder holds only copies this device refuses (older ones put
-/// back, or copies from an unlinked device), it puts back the newest copy
-/// it took, so the folder heals, and says [SyncError::Rollback].
+/// back, or copies from an unlinked device), it records the refusal and
+/// returns [SyncError::Rollback] without overwriting the folder.
 pub async fn round(
     t: &mut impl Transport,
     store: &Mutex<Store>,

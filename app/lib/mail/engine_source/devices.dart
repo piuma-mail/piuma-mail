@@ -122,7 +122,8 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
   Future<void> resetSyncIdentity() async {
     final secret = await _syncing(sync.syncResetIdentity);
     if (secret != null) {
-      await AndroidPasswords.saveKey(AndroidPasswords.spaceKey, secret);
+      _pendingIdentitySecret = secret;
+      await _flushPendingIdentitySecret();
     }
   }
 

@@ -45,20 +45,38 @@ mixin _EngineSync on _EngineState {
   bool _roundAgain = false;
   bool _asking = false;
 
+  /// Newly generated Android device identity secret awaiting durable
+  /// Android Keystore confirmation. Retained across retries if `saveKey`
+  /// fails so sync never starts or runs without a persisted device key.
+  String? _pendingIdentitySecret;
+
+  Future<void> _flushPendingIdentitySecret() async {
+    final pending = _pendingIdentitySecret;
+    if (pending == null) return;
+    await AndroidPasswords.saveKey(AndroidPasswords.spaceKey, pending);
+    _pendingIdentitySecret = null;
+  }
+
   Future<void> _startSpace() async {
     if (_disposed || _spaceStarting || _spaceStarted) return;
     _spaceStarting = true;
     try {
-      final deviceName = await AndroidPasswords.deviceName();
-      if (_disposed) return;
-      final secret = await sync.syncIdentity(
-        name: deviceName,
-        kind: Platform.isAndroid || Platform.isIOS ? 'phone' : 'laptop',
-      );
-      if (_disposed) return;
-      if (secret != null) {
-        await AndroidPasswords.saveKey(AndroidPasswords.spaceKey, secret);
+      if (_pendingIdentitySecret != null) {
+        await _flushPendingIdentitySecret();
         if (_disposed) return;
+      } else {
+        final deviceName = await AndroidPasswords.deviceName();
+        if (_disposed) return;
+        final secret = await sync.syncIdentity(
+          name: deviceName,
+          kind: Platform.isAndroid || Platform.isIOS ? 'phone' : 'laptop',
+        );
+        if (_disposed) return;
+        if (secret != null) {
+          _pendingIdentitySecret = secret;
+          await _flushPendingIdentitySecret();
+          if (_disposed) return;
+        }
       }
       _retryIdentityTimer?.cancel();
       _retryIdentityTimer = null;
@@ -145,6 +163,8 @@ mixin _EngineSync on _EngineState {
     }
     _rounding = true;
     try {
+      await _flushPendingIdentitySecret();
+      if (_disposed) return;
       final r = await sync.syncNow();
       if (_disposed) return;
       await _confirmKept(r.keep);

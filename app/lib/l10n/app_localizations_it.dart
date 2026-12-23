@@ -3988,7 +3988,7 @@ class AppLocalizationsIt extends AppLocalizations {
 
   @override
   String pairCodeBody(String name) {
-    return 'Apri Piuma su $name e scrivi il codice.';
+    return 'Apri Impostazioni › Dispositivi e sync su $name e scrivi il codice.';
   }
 
   @override
@@ -6294,9 +6294,9 @@ class AppLocalizationsIt extends AppLocalizations {
   @override
   String pairCodeBodyDevice(String kind) {
     String _temp0 = intl.Intl.selectLogic(kind, {
-      'phone': 'Apri Piuma sul tuo telefono e scrivi il codice.',
-      'tablet': 'Apri Piuma sul tuo tablet e scrivi il codice.',
-      'other': 'Apri Piuma sul tuo computer e scrivi il codice.',
+      'phone': 'Apri Impostazioni › Dispositivi e sync sul tuo telefono e scrivi il codice.',
+      'tablet': 'Apri Impostazioni › Dispositivi e sync sul tuo tablet e scrivi il codice.',
+      'other': 'Apri Impostazioni › Dispositivi e sync sul tuo computer e scrivi il codice.',
     });
     return '$_temp0';
   }

@@ -6103,7 +6103,7 @@ abstract class AppLocalizations {
   /// No description provided for @pairCodeBody.
   ///
   /// In en, this message translates to:
-  /// **'Open Piuma on {name} and enter the code.'**
+  /// **'Open Settings › Devices & sync on {name} and enter the code.'**
   String pairCodeBody(String name);
 
   /// No description provided for @pairCodeLabel.
@@ -9235,7 +9235,7 @@ abstract class AppLocalizations {
   /// No description provided for @pairCodeBodyDevice.
   ///
   /// In en, this message translates to:
-  /// **'{kind, select, phone{Open Piuma on your phone and enter the code.} tablet{Open Piuma on your tablet and enter the code.} other{Open Piuma on your computer and enter the code.}}'**
+  /// **'{kind, select, phone{Open Settings › Devices & sync on your phone and enter the code.} tablet{Open Settings › Devices & sync on your tablet and enter the code.} other{Open Settings › Devices & sync on your computer and enter the code.}}'**
   String pairCodeBodyDevice(String kind);
 
   /// No description provided for @pairWaitingDevice.

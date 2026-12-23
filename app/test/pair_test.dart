@@ -376,7 +376,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-      find.text('Open Piuma on your computer and enter the code.'),
+      find.text(
+        'Open Settings › Devices & sync on your computer and enter the code.',
+      ),
       findsOneWidget,
     );
     expect(find.text('Waiting for your computer to confirm…'), findsOneWidget);
@@ -398,7 +400,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(
-      find.text('Open Piuma on your computer and enter the code.'),
+      find.text(
+        'Open Settings › Devices & sync on your computer and enter the code.',
+      ),
       findsOneWidget,
     );
     await tester.pumpWidget(const SizedBox());
@@ -621,6 +625,10 @@ void _scanTests() {
       expect(
         find.text('Couldn’t check for an existing sync space'),
         findsOneWidget,
+      );
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/onboarding_lookup_error_light.png'),
       );
       // Once reachable, Try again finds the space.
       failing.failLookup = false;
