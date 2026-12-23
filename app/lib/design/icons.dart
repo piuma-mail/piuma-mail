@@ -394,8 +394,6 @@ enum PiumaIcon {
     'M9 21V9',
   ]),
 
-  /// Rules & folders: mail sorted into narrower piles.
-  rules(['M3 6h18', 'M7 12h10', 'M10 18h4']),
   template([
     'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z',
     'M14.5 7.5l-5 9',

@@ -2224,7 +2224,7 @@ abstract class AppLocalizations {
   /// **'How the list looks, and what helps you read.'**
   String get readingSubtitle;
 
-  /// Settings › Organizing: zone switches, rules, folders and labels
+  /// Settings › Organizing: zone switches, newsletters, folders and labels
   ///
   /// In en, this message translates to:
   /// **'Organizing'**
@@ -2233,7 +2233,7 @@ abstract class AppLocalizations {
   /// No description provided for @organizingSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Zones, rules, folders and labels.'**
+  /// **'Zones, newsletters, folders and labels.'**
   String get organizingSubtitle;
 
   /// No description provided for @signaturesCount.
@@ -3484,197 +3484,11 @@ abstract class AppLocalizations {
   /// **'No more notifications from {name}'**
   String senderMutedToast(String name);
 
-  /// No description provided for @rulesTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Rules & folders'**
-  String get rulesTitle;
-
-  /// No description provided for @rulesSubtitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Sorts your mail the way you would. Every rule reads like a sentence.'**
-  String get rulesSubtitle;
-
-  /// No description provided for @rulesWhere.
-  ///
-  /// In en, this message translates to:
-  /// **'Rules run on this device, on new mail in the inbox'**
-  String get rulesWhere;
-
-  /// No description provided for @rulesHeading.
-  ///
-  /// In en, this message translates to:
-  /// **'Rules'**
-  String get rulesHeading;
-
-  /// No description provided for @rulesNew.
-  ///
-  /// In en, this message translates to:
-  /// **'New rule'**
-  String get rulesNew;
-
-  /// No description provided for @rulesEdit.
-  ///
-  /// In en, this message translates to:
-  /// **'Edit rule'**
-  String get rulesEdit;
-
-  /// No description provided for @rulesNone.
-  ///
-  /// In en, this message translates to:
-  /// **'No rules of your own yet. A rule sorts new mail as it lands, the way you would.'**
-  String get rulesNone;
-
-  /// No description provided for @ruleWhen.
-  ///
-  /// In en, this message translates to:
-  /// **'When'**
-  String get ruleWhen;
-
-  /// No description provided for @ruleThen.
-  ///
-  /// In en, this message translates to:
-  /// **'then'**
-  String get ruleThen;
-
-  /// No description provided for @ruleFieldSender.
-  ///
-  /// In en, this message translates to:
-  /// **'the sender'**
-  String get ruleFieldSender;
-
-  /// No description provided for @ruleFieldSubject.
-  ///
-  /// In en, this message translates to:
-  /// **'the subject'**
-  String get ruleFieldSubject;
-
-  /// No description provided for @ruleFieldRecipient.
-  ///
-  /// In en, this message translates to:
-  /// **'the recipient'**
-  String get ruleFieldRecipient;
-
-  /// No description provided for @ruleOpContains.
-  ///
-  /// In en, this message translates to:
-  /// **'contains'**
-  String get ruleOpContains;
-
-  /// No description provided for @ruleOpIs.
-  ///
-  /// In en, this message translates to:
-  /// **'is'**
-  String get ruleOpIs;
-
-  /// No description provided for @ruleOpStarts.
-  ///
-  /// In en, this message translates to:
-  /// **'starts with'**
-  String get ruleOpStarts;
-
-  /// No description provided for @ruleOpNotContains.
-  ///
-  /// In en, this message translates to:
-  /// **'doesn’t contain'**
-  String get ruleOpNotContains;
-
-  /// No description provided for @ruleDoMove.
-  ///
-  /// In en, this message translates to:
-  /// **'move to'**
-  String get ruleDoMove;
-
-  /// No description provided for @ruleDoArchive.
+  /// No description provided for @newslettersDoArchive.
   ///
   /// In en, this message translates to:
   /// **'archive'**
-  String get ruleDoArchive;
-
-  /// No description provided for @ruleDoRead.
-  ///
-  /// In en, this message translates to:
-  /// **'mark as read'**
-  String get ruleDoRead;
-
-  /// No description provided for @ruleText.
-  ///
-  /// In en, this message translates to:
-  /// **'Text to match'**
-  String get ruleText;
-
-  /// No description provided for @ruleTextHint.
-  ///
-  /// In en, this message translates to:
-  /// **'text'**
-  String get ruleTextHint;
-
-  /// No description provided for @ruleTrayField.
-  ///
-  /// In en, this message translates to:
-  /// **'Field'**
-  String get ruleTrayField;
-
-  /// No description provided for @ruleTrayOp.
-  ///
-  /// In en, this message translates to:
-  /// **'Condition'**
-  String get ruleTrayOp;
-
-  /// No description provided for @ruleTrayAction.
-  ///
-  /// In en, this message translates to:
-  /// **'Action'**
-  String get ruleTrayAction;
-
-  /// No description provided for @ruleTrayFolder.
-  ///
-  /// In en, this message translates to:
-  /// **'Folder'**
-  String get ruleTrayFolder;
-
-  /// No description provided for @rulePickFolder.
-  ///
-  /// In en, this message translates to:
-  /// **'a folder'**
-  String get rulePickFolder;
-
-  /// No description provided for @ruleNoFolders.
-  ///
-  /// In en, this message translates to:
-  /// **'Your accounts have no folders of their own yet.'**
-  String get ruleNoFolders;
-
-  /// No description provided for @ruleApplyToo.
-  ///
-  /// In en, this message translates to:
-  /// **'Apply to those too'**
-  String get ruleApplyToo;
-
-  /// No description provided for @ruleSave.
-  ///
-  /// In en, this message translates to:
-  /// **'Save rule'**
-  String get ruleSave;
-
-  /// No description provided for @ruleDelete.
-  ///
-  /// In en, this message translates to:
-  /// **'Delete rule'**
-  String get ruleDelete;
-
-  /// No description provided for @rulePaused.
-  ///
-  /// In en, this message translates to:
-  /// **'Paused'**
-  String get rulePaused;
-
-  /// No description provided for @ruleFresh.
-  ///
-  /// In en, this message translates to:
-  /// **'Active from now'**
-  String get ruleFresh;
+  String get newslettersDoArchive;
 
   /// No description provided for @foldersHeading.
   ///
@@ -3687,42 +3501,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No folders of its own'**
   String get foldersNone;
-
-  /// No description provided for @ruleApplies.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =0{No existing emails match} =1{Applies to {count} existing email} other{Applies to {count} existing emails}}'**
-  String ruleApplies(int count);
-
-  /// No description provided for @ruleSorted.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{1 email sorted} other{{count} emails sorted}}'**
-  String ruleSorted(int count);
-
-  /// No description provided for @ruleLastToday.
-  ///
-  /// In en, this message translates to:
-  /// **'last today {time}'**
-  String ruleLastToday(String time);
-
-  /// No description provided for @ruleLastOn.
-  ///
-  /// In en, this message translates to:
-  /// **'last {date}'**
-  String ruleLastOn(String date);
-
-  /// No description provided for @ruleSwitch.
-  ///
-  /// In en, this message translates to:
-  /// **'Rule on: {rule}'**
-  String ruleSwitch(String rule);
-
-  /// No description provided for @rulesCount.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =0{None} other{{count}}}'**
-  String rulesCount(int count);
 
   /// No description provided for @inviteLabel.
   ///
@@ -5626,12 +5404,6 @@ abstract class AppLocalizations {
   /// **'Verified sender'**
   String get verifiedSenderLabel;
 
-  /// No description provided for @ruleFieldBody.
-  ///
-  /// In en, this message translates to:
-  /// **'the body'**
-  String get ruleFieldBody;
-
   /// No description provided for @newFolder.
   ///
   /// In en, this message translates to:
@@ -6646,17 +6418,17 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{Synced on 1 device} other{Synced on {count} devices}}'**
   String syncedOnDevices(int count);
 
-  /// No description provided for @ruleNewsletters.
+  /// No description provided for @newslettersReadWeek.
   ///
   /// In en, this message translates to:
   /// **'When a newsletter was read more than 7 days ago'**
-  String get ruleNewsletters;
+  String get newslettersReadWeek;
 
-  /// No description provided for @ruleBuiltIn.
+  /// No description provided for @newslettersBuiltIn.
   ///
   /// In en, this message translates to:
   /// **'Built in · every account'**
-  String get ruleBuiltIn;
+  String get newslettersBuiltIn;
 
   /// No description provided for @syncTurnOff.
   ///
@@ -6759,18 +6531,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Command palette'**
   String get shortcutPalette;
-
-  /// No description provided for @ruleSuggest.
-  ///
-  /// In en, this message translates to:
-  /// **'You often move emails from {name} to {folder}. Create a rule?'**
-  String ruleSuggest(String name, String folder);
-
-  /// No description provided for @ruleSuggestMeta.
-  ///
-  /// In en, this message translates to:
-  /// **'{count, plural, =1{Suggested on-device · 1 move in the last month} other{Suggested on-device · {count} moves in the last month}}'**
-  String ruleSuggestMeta(int count);
 
   /// No description provided for @actionForward.
   ///
@@ -6988,12 +6748,6 @@ abstract class AppLocalizations {
   /// **'Copy address'**
   String get senderCopyAddress;
 
-  /// No description provided for @senderRules.
-  ///
-  /// In en, this message translates to:
-  /// **'Rules & folders'**
-  String get senderRules;
-
   /// No description provided for @senderContent.
   ///
   /// In en, this message translates to:
@@ -7018,41 +6772,29 @@ abstract class AppLocalizations {
   /// **'Move down'**
   String get folderMoveDown;
 
-  /// No description provided for @ruleUnopenedNewsletters.
+  /// No description provided for @newslettersUnopened.
   ///
   /// In en, this message translates to:
   /// **'Newsletters'**
-  String get ruleUnopenedNewsletters;
+  String get newslettersUnopened;
 
-  /// No description provided for @ruleUnopenedFor.
+  /// No description provided for @newslettersUnopenedFor.
   ///
   /// In en, this message translates to:
   /// **' unopened for '**
-  String get ruleUnopenedFor;
+  String get newslettersUnopenedFor;
 
-  /// No description provided for @ruleUnopenedDays.
+  /// No description provided for @newslettersUnopenedDays.
   ///
   /// In en, this message translates to:
   /// **'30 days'**
-  String get ruleUnopenedDays;
+  String get newslettersUnopenedDays;
 
-  /// No description provided for @ruleNightly.
+  /// No description provided for @newslettersNightly.
   ///
   /// In en, this message translates to:
   /// **'Nightly · {count, plural, =0{every account} =1{1 email archived} other{{count} emails archived}}'**
-  String ruleNightly(int count);
-
-  /// No description provided for @rulesWhereSynced.
-  ///
-  /// In en, this message translates to:
-  /// **'Rules run on this device and sync across all your devices'**
-  String get rulesWhereSynced;
-
-  /// No description provided for @rulesWhereSyncedAt.
-  ///
-  /// In en, this message translates to:
-  /// **'Rules run on this device and sync across all your devices · updated {ago}'**
-  String rulesWhereSyncedAt(String ago);
+  String newslettersNightly(int count);
 
   /// No description provided for @calSynced.
   ///
@@ -7276,30 +7018,6 @@ abstract class AppLocalizations {
   /// **'Label…'**
   String get labelMenu;
 
-  /// No description provided for @ruleDoLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'label'**
-  String get ruleDoLabel;
-
-  /// No description provided for @ruleTrayLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Label'**
-  String get ruleTrayLabel;
-
-  /// No description provided for @rulePickLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'a label'**
-  String get rulePickLabel;
-
-  /// No description provided for @ruleNoLabels.
-  ///
-  /// In en, this message translates to:
-  /// **'No labels yet: make one with + Label under Folders & labels.'**
-  String get ruleNoLabels;
-
   /// No description provided for @foldersAndLabelsHeading.
   ///
   /// In en, this message translates to:
@@ -7324,17 +7042,17 @@ abstract class AppLocalizations {
   /// **'No labels yet.'**
   String get labelsNone;
 
-  /// No description provided for @rulesFoldersCount.
+  /// No description provided for @foldersCount.
   ///
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 folder} other{{count} folders}}'**
-  String rulesFoldersCount(int count);
+  String foldersCount(int count);
 
-  /// No description provided for @rulesLabelsCount.
+  /// No description provided for @labelsCount.
   ///
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 label} other{{count} labels}}'**
-  String rulesLabelsCount(int count);
+  String labelsCount(int count);
 
   /// No description provided for @senderPicturesSetting.
   ///

@@ -600,146 +600,6 @@ class MailQuota {
   bool get nearlyFull => share >= 0.9;
 }
 
-/// What a rule looks at. The body is its first words as it arrives, all
-/// of it once it is here.
-enum RuleField { sender, subject, recipient, body }
-
-/// How a rule compares, ignoring case.
-enum RuleOp { contains, exactly, startsWith, notContains }
-
-/// What a rule does with a match.
-/// [vault] is "move to Vault": into Archive, with a card in the Vault.
-enum RuleAction { moveTo, archive, markRead, label, vault }
-
-/// "You often move emails from Ferrovia Rapida to Travel. Create a
-/// rule?": a sender whose mail was moved by hand to one folder at least
-/// five times in the last month, with no rule on them yet.
-class RuleSuggestion {
-  const RuleSuggestion({
-    required this.accountId,
-    required this.sender,
-    required this.name,
-    required this.target,
-    required this.moves,
-  });
-
-  final int accountId;
-
-  /// The address, lowercase.
-  final String sender;
-  final String name;
-
-  /// The folder's server name.
-  final String target;
-  final int moves;
-
-  /// The rule it suggests: mail from this address goes to the folder.
-  MailRule get rule => MailRule(
-    accountId: accountId,
-    value: sender,
-    action: RuleAction.moveTo,
-    target: target,
-  );
-}
-
-/// A rule, read as a sentence: "When the sender contains @studio.it, move
-/// to Worksite". Rules sort new inbox mail on this device; the first that
-/// matches wins.
-class MailRule {
-  const MailRule({
-    this.id = 0,
-    this.accountId,
-    this.field = RuleField.sender,
-    this.op = RuleOp.contains,
-    this.value = '',
-    this.action = RuleAction.moveTo,
-    this.target = '',
-    this.enabled = true,
-    this.lastRun,
-    this.matched = 0,
-  });
-
-  /// 0 until it is saved.
-  final int id;
-
-  /// The account whose mail it sorts; null for every account. A move is
-  /// always to one account's folder, so it has one.
-  final int? accountId;
-  final RuleField field;
-  final RuleOp op;
-  final String value;
-  final RuleAction action;
-
-  /// The folder's server name, for a move; the label's keyword, for a
-  /// label.
-  final String target;
-  final bool enabled;
-  final DateTime? lastRun;
-
-  /// How many emails it has sorted.
-  final int matched;
-
-  /// Whether it can be saved.
-  bool get complete =>
-      value.trim().isNotEmpty &&
-      switch (action) {
-        RuleAction.moveTo => accountId != null && target.isNotEmpty,
-        RuleAction.label => target.isNotEmpty,
-        _ => true,
-      };
-
-  MailRule copyWith({
-    int? id,
-    int? Function()? accountId,
-    RuleField? field,
-    RuleOp? op,
-    String? value,
-    RuleAction? action,
-    String? target,
-    bool? enabled,
-  }) => MailRule(
-    id: id ?? this.id,
-    accountId: accountId != null ? accountId() : this.accountId,
-    field: field ?? this.field,
-    op: op ?? this.op,
-    value: value ?? this.value,
-    action: action ?? this.action,
-    target: target ?? this.target,
-    enabled: enabled ?? this.enabled,
-    lastRun: lastRun,
-    matched: matched,
-  );
-
-  /// Whether [row] is mail this rule sorts, as the engine decides it.
-  bool matches(MailRow row) {
-    if (accountId != null && accountId != row.accountId) return false;
-    final needle = value.trim().toLowerCase();
-    if (needle.isEmpty) return false;
-    final hay = switch (field) {
-      RuleField.sender => [row.fromEmail, row.fromName],
-      RuleField.subject => [row.subject],
-      RuleField.recipient => row.to.split(',').map((t) => t.trim()),
-      RuleField.body => [row.preview],
-    }.map((h) => h.toLowerCase());
-    final any = hay.any(
-      (h) => switch (op) {
-        RuleOp.contains || RuleOp.notContains => h.contains(needle),
-        RuleOp.exactly => h == needle,
-        RuleOp.startsWith => h.startsWith(needle),
-      },
-    );
-    return op == RuleOp.notContains ? !any : any;
-  }
-
-  /// Whether doing it to [row] would change anything.
-  bool changes(MailRow row) => switch (action) {
-    RuleAction.moveTo => row.mailbox != target,
-    RuleAction.archive || RuleAction.vault => true,
-    RuleAction.markRead => !row.seen,
-    RuleAction.label => !row.labels.contains(target),
-  };
-}
-
 /// One row of a message list.
 /// How many days sent mail waits before Waiting counts it.
 const waitingLongDays = 3;
@@ -3001,55 +2861,6 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   /// Block a sender (new mail to Trash, no notice), or let them in again.
   Future<void> setBlocked(String email, bool blocked);
 
-  /// Every rule, in the order they are tried.
-  Future<List<MailRule>> rules();
-
-  /// Adds a rule (id 0) or changes one; returns its id. It sorts new
-  /// inbox mail from now on.
-  Future<int> saveRule(MailRule rule);
-
-  Future<void> deleteRule(int id);
-
-  Future<void> setRuleEnabled(int id, bool enabled);
-
-  /// The rule worth suggesting in Rules & folders, or null.
-  Future<RuleSuggestion?> ruleSuggestion() async => null;
-
-  /// Not now: the same suggestion doesn't come back.
-  Future<void> dismissRuleSuggestion(RuleSuggestion suggestion) async {}
-
-  /// The inbox mail already here that [rule] would sort, newest first.
-  Future<List<MailRow>> rulePreview(MailRule rule, {int limit = 500});
-
-  /// Does what [rule] says to [rows], mail already here: "Apply to those
-  /// too". On failure they show again and this throws.
-  Future<void> applyRule(MailRule rule, List<MailRow> rows) async {
-    if (rows.isEmpty) return;
-    switch (rule.action) {
-      case RuleAction.markRead:
-        await setSeen(rows, true);
-      case RuleAction.archive:
-        for (final r in rows) {
-          setHidden(r, true);
-        }
-        await apply(rows, MessageAction.archive);
-      case RuleAction.moveTo:
-        await moveTo(rows, rule.target);
-      case RuleAction.label:
-        await setLabel(rows, rule.target, true);
-      case RuleAction.vault:
-        final kept = await pinToVault(rows);
-        for (final r in kept) {
-          setHidden(r, true);
-        }
-        await apply(kept, MessageAction.archive);
-    }
-  }
-
-  /// "Move to Vault": [rows] keep a card in the Vault wherever they go.
-  /// Returns the ones it can follow into Archive.
-  Future<List<MailRow>> pinToVault(List<MailRow> rows) async => rows;
-
   /// Trusted senders, most recent first.
   Future<List<TrustedSender>> trustedSenders();
 
@@ -3084,13 +2895,13 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   );
 
   /// Read newsletters more than a week old archive themselves (on unless
-  /// turned off in Settings › Rules & folders).
+  /// turned off in Settings › Organizing).
   Future<bool> archiveReadNewsletters();
 
   Future<void> setArchiveReadNewsletters(bool on);
 
   /// Newsletters left unopened for 30 days archive themselves, nightly
-  /// (off unless turned on in Settings › Rules & folders), and how many
+  /// (off unless turned on in Settings › Organizing), and how many
   /// did on this device.
   Future<({bool on, int archived})> unopenedNewsletters();
 

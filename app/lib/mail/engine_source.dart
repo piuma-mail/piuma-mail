@@ -2523,104 +2523,6 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
   Future<void> setBlocked(String email, bool blocked) =>
       engine.setSenderBlocked(email: email, blocked: blocked);
 
-  static MailRule _rule(engine.RuleInfo r) => MailRule(
-    id: r.id,
-    accountId: r.accountId,
-    field: switch (r.field) {
-      engine.RuleField.sender => RuleField.sender,
-      engine.RuleField.subject => RuleField.subject,
-      engine.RuleField.recipient => RuleField.recipient,
-      engine.RuleField.body => RuleField.body,
-    },
-    op: switch (r.op) {
-      engine.RuleOp.contains => RuleOp.contains,
-      engine.RuleOp.is_ => RuleOp.exactly,
-      engine.RuleOp.startsWith => RuleOp.startsWith,
-      engine.RuleOp.notContains => RuleOp.notContains,
-    },
-    value: r.value,
-    action: switch (r.action) {
-      engine.RuleDo.moveTo => RuleAction.moveTo,
-      engine.RuleDo.archive => RuleAction.archive,
-      engine.RuleDo.markRead => RuleAction.markRead,
-      engine.RuleDo.label => RuleAction.label,
-      engine.RuleDo.vault => RuleAction.vault,
-    },
-    target: r.target,
-    enabled: r.enabled,
-    lastRun: r.lastRun == null
-        ? null
-        : DateTime.fromMillisecondsSinceEpoch(r.lastRun! * 1000),
-    matched: r.matched,
-  );
-
-  static engine.RuleInfo _ruleInfo(MailRule r) => engine.RuleInfo(
-    id: r.id,
-    accountId: r.accountId,
-    field: switch (r.field) {
-      RuleField.sender => engine.RuleField.sender,
-      RuleField.subject => engine.RuleField.subject,
-      RuleField.recipient => engine.RuleField.recipient,
-      RuleField.body => engine.RuleField.body,
-    },
-    op: switch (r.op) {
-      RuleOp.contains => engine.RuleOp.contains,
-      RuleOp.exactly => engine.RuleOp.is_,
-      RuleOp.startsWith => engine.RuleOp.startsWith,
-      RuleOp.notContains => engine.RuleOp.notContains,
-    },
-    value: r.value,
-    action: switch (r.action) {
-      RuleAction.moveTo => engine.RuleDo.moveTo,
-      RuleAction.archive => engine.RuleDo.archive,
-      RuleAction.markRead => engine.RuleDo.markRead,
-      RuleAction.label => engine.RuleDo.label,
-      RuleAction.vault => engine.RuleDo.vault,
-    },
-    target: r.target,
-    enabled: r.enabled,
-    lastRun: r.lastRun == null
-        ? null
-        : r.lastRun!.millisecondsSinceEpoch ~/ 1000,
-    matched: r.matched,
-  );
-
-  @override
-  Future<List<MailRule>> rules() async => [
-    for (final r in await engine.rules()) _rule(r),
-  ];
-
-  @override
-  Future<int> saveRule(MailRule rule) async {
-    final id = await engine.saveRule(rule: _ruleInfo(rule));
-    _changes.add(null);
-    return id;
-  }
-
-  @override
-  Future<void> deleteRule(int id) async {
-    await engine.deleteRule(id: id);
-    _changes.add(null);
-  }
-
-  @override
-  Future<void> setRuleEnabled(int id, bool enabled) async {
-    await engine.setRuleEnabled(id: id, enabled: enabled);
-    _changes.add(null);
-  }
-
-  @override
-  Future<List<MailRow>> rulePreview(MailRule rule, {int limit = 500}) async {
-    if (!rule.complete) return const [];
-    return [
-      for (final r in await engine.rulePreview(
-        rule: _ruleInfo(rule),
-        limit: limit,
-      ))
-        _row(r),
-    ];
-  }
-
   @override
   Future<List<TrustedSender>> trustedSenders() async => [
     for (final t in await engine.trustedSenders())
@@ -2689,21 +2591,6 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
     }
   }
 
-  @override
-  Future<List<MailRow>> pinToVault(List<MailRow> rows) async {
-    final kept = await engine.pinToVault(messages: _refs(rows));
-    return [
-      for (final r in rows)
-        if (kept.any(
-          (k) =>
-              k.accountId == r.accountId &&
-              k.mailbox == r.mailbox &&
-              k.uid == r.uid,
-        ))
-          r,
-    ];
-  }
-
   final _contactPhotos = ContactPhotos();
   bool? _picturesOn;
 
@@ -2750,31 +2637,6 @@ class EngineMailSource extends MailSource with EngineCompose, EngineTransfer {
     _contactPhotos.forget();
     pictures.clear();
   }
-
-  @override
-  Future<RuleSuggestion?> ruleSuggestion() async {
-    final s = await engine.ruleSuggestion();
-    if (s == null) return null;
-    return RuleSuggestion(
-      accountId: s.accountId,
-      sender: s.sender,
-      name: s.name,
-      target: s.target,
-      moves: s.moves,
-    );
-  }
-
-  @override
-  Future<void> dismissRuleSuggestion(RuleSuggestion suggestion) =>
-      engine.dismissRuleSuggestion(
-        suggestion: engine.RuleSuggestion(
-          accountId: suggestion.accountId,
-          sender: suggestion.sender,
-          name: suggestion.name,
-          target: suggestion.target,
-          moves: suggestion.moves,
-        ),
-      );
 
   @override
   Future<bool> archiveReadNewsletters() => engine.archiveReadNewsletters();

@@ -29,10 +29,10 @@ import 'account_page.dart';
 import 'appearance_page.dart';
 import 'away_page.dart';
 import 'calendars_page.dart';
-import 'rules_page.dart';
 import 'shortcuts_page.dart';
 import 'signatures_page.dart';
 import 'groups_page.dart';
+import 'organizing_page.dart';
 import 'sync_page.dart';
 import 'templates_page.dart';
 import '../lock/lock_screen.dart' show AppLockScope;
@@ -57,7 +57,7 @@ enum SettingsSection {
   /// Density, preview lines and the on-device helpers.
   reading,
 
-  /// The zone switches, rules, folders and labels.
+  /// The zone switches, newsletters, folders and labels.
   organizing,
   calendars,
   appearance,
@@ -150,7 +150,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int? _signatureCount;
   int? _groupCount;
   NotifyMode? _notifyMode;
-  int? _ruleCount;
   int? _calendarCount;
 
   @override
@@ -167,14 +166,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final signatures = await widget.source.signatures();
       final groups = await widget.source.groups();
       final notify = await widget.source.notifySettings();
-      final rules = await widget.source.rules();
       final calendars = await widget.source.calendarSources();
       if (!mounted) return;
       setState(() {
         _signatureCount = signatures.length;
         _groupCount = groups.length;
         _notifyMode = notify.mode;
-        _ruleCount = rules.length;
         _calendarCount = calendars.fold<int>(
           0,
           (n, s) => n + s.calendars.length,
@@ -300,10 +297,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           NotifyMode.off => l.notifyOff,
           null => null,
         },
-        rules: switch (_ruleCount) {
-          final n? => l.rulesCount(n),
-          null => null,
-        },
         calendars: _calendarCount?.toString(),
         appearance: switch (PiumaLook.of(context).theme) {
           ThemeChoice.light => l.themeLight,
@@ -378,10 +371,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   source: widget.source,
                   phone: true,
                 ),
-                SettingsSection.organizing => RulesPage(
+                SettingsSection.organizing => OrganizingPage(
                   source: widget.source,
                   phone: true,
-                  now: widget.now,
                   zones: ZoneSwitches(source: widget.source),
                 ),
                 _ => const SizedBox.shrink(),
@@ -652,9 +644,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             SettingsSection.calendars => CalendarsPage(
                               source: widget.source,
                             ),
-                            SettingsSection.organizing => RulesPage(
+                            SettingsSection.organizing => OrganizingPage(
                               source: widget.source,
-                              now: widget.now,
                               zones: ZoneSwitches(source: widget.source),
                             ),
                             SettingsSection.privacy => PrivacyPage(
@@ -751,7 +742,6 @@ class _PhoneList extends StatelessWidget {
     this.groups,
     this.sync,
     this.notify,
-    this.rules,
     this.calendars,
     this.appearance,
   });
@@ -768,7 +758,6 @@ class _PhoneList extends StatelessWidget {
   final int? groups;
   final String? sync;
   final String? notify;
-  final String? rules;
   final String? calendars;
   final String? appearance;
 
@@ -978,7 +967,7 @@ class _PhoneList extends StatelessWidget {
           row(l.readingTitle, density, () => onOpen(SettingsSection.reading)),
           row(
             l.organizingTitle,
-            rules,
+            null,
             () => onOpen(SettingsSection.organizing),
           ),
           row(

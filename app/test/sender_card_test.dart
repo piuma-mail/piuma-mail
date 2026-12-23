@@ -411,16 +411,13 @@ void main() {
     expect(find.text('Sunset at the pier'), findsWidgets);
   });
 
-  testWidgets('the phone card ⋯ opens Rules & folders', (tester) async {
+  testWidgets('the phone card ⋯ copies the address', (tester) async {
     await _pump(tester, phone: true);
     await _openCard(tester);
     await tester.tap(_inCard(find.bySemanticsLabel('More actions')));
     await tester.pumpAndSettle();
     expect(find.text('Copy address'), findsOneWidget);
-    await tester.tap(find.text('Rules & folders'));
-    await _settle(tester);
-    expect(find.byType(SenderCard), findsNothing);
-    expect(find.text('Organizing'), findsWidgets);
+    expect(find.byType(MenuItemButton), findsOneWidget);
   });
 
   testWidgets('phone sender card attachments golden', (tester) async {

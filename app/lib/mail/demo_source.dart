@@ -2269,9 +2269,6 @@ class DemoMailSource extends MailSource {
     for (final k in _rowLabels.values) {
       k.remove(gone.keyword);
     }
-    savedRules.removeWhere(
-      (r) => r.action == RuleAction.label && r.target == gone.keyword,
-    );
     _changes.add(null);
   }
 
@@ -3510,77 +3507,6 @@ class DemoMailSource extends MailSource {
     return bytes;
   }
 
-  /// The rules, as the person left them.
-  late final List<MailRule> savedRules = [
-    MailRule(
-      id: 1,
-      accountId: _work.id,
-      value: '@studio.it',
-      target: 'Projects',
-      lastRun: now.subtract(const Duration(minutes: 75)),
-      matched: 14,
-    ),
-    MailRule(
-      id: 2,
-      field: RuleField.subject,
-      value: 'receipt',
-      action: RuleAction.markRead,
-      lastRun: now.subtract(const Duration(days: 1)),
-      matched: 32,
-    ),
-    const MailRule(
-      id: 3,
-      value: 'noreply@',
-      action: RuleAction.archive,
-      enabled: false,
-    ),
-  ];
-
-  /// What Rules & folders suggests; none unless a test sets one.
-  RuleSuggestion? suggestedRule;
-
-  @override
-  Future<RuleSuggestion?> ruleSuggestion() async => suggestedRule;
-
-  @override
-  Future<void> dismissRuleSuggestion(RuleSuggestion suggestion) async =>
-      suggestedRule = null;
-
-  @override
-  Future<List<MailRule>> rules() async => List.of(savedRules);
-
-  @override
-  Future<int> saveRule(MailRule rule) async {
-    final i = savedRules.indexWhere((r) => r.id == rule.id);
-    if (rule.id != 0 && i >= 0) {
-      savedRules[i] = rule;
-      return rule.id;
-    }
-    final id = savedRules.fold(0, (m, r) => r.id > m ? r.id : m) + 1;
-    savedRules.add(rule.copyWith(id: id));
-    return id;
-  }
-
-  @override
-  Future<void> deleteRule(int id) async =>
-      savedRules.removeWhere((r) => r.id == id);
-
-  @override
-  Future<void> setRuleEnabled(int id, bool enabled) async {
-    final i = savedRules.indexWhere((r) => r.id == id);
-    if (i >= 0) savedRules[i] = savedRules[i].copyWith(enabled: enabled);
-  }
-
-  @override
-  Future<List<MailRow>> rulePreview(MailRule rule, {int limit = 500}) async =>
-      _visible
-          .map(_withLabels)
-          .where(
-            (r) => r.mailbox == 'INBOX' && rule.matches(r) && rule.changes(r),
-          )
-          .take(limit)
-          .toList();
-
   /// The invite in Giulia's "Dinner on Friday?", as last answered.
   MailInvite get _dinner {
     final today = DateTime(now.year, now.month, now.day);
@@ -4319,7 +4245,7 @@ class DemoMailSource extends MailSource {
   Future<void> setArchiveReadNewsletters(bool on) async =>
       archivesReadNewsletters = on;
 
-  /// The nightly rule, on in the demo as on the `Rules` board.
+  /// Nightly, on in the demo.
   bool archivesUnopenedNewsletters = true;
 
   @override

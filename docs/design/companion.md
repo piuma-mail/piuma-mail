@@ -60,7 +60,7 @@ It is the person's server, not ours. CONTRIBUTING.md's "no servers of ours in th
 - Replacing the mail server. The companion is an IMAP/JMAP/SMTP client like the app; it receives no
   mail by itself and runs no MTA.
 - Full parity of the webmail with the native app in the first release (on-device AI, translation,
-  tray, default mail handler, app lock: see [Webmail](#webmail); Vault, rules, calendars and contacts
+  tray, default mail handler, app lock: see [Webmail](#webmail); Vault, calendars and contacts
   come later, [D9](#d9-first-webmail-release-read-search-organise-compose-and-reply)).
 - Syncing mail *between devices* through the companion. Each device keeps talking to the mail servers
   directly, as today; the companion never becomes a proxy the devices depend on to read mail.
@@ -70,7 +70,7 @@ It is the person's server, not ours. CONTRIBUTING.md's "no servers of ours in th
 | Feature | Without a companion (today) | With a companion |
 |---|---|---|
 | Read, search, write, organise mail on a device | Yes, offline-first | Same, unchanged |
-| Device-sync space (accounts, signatures, rules, labels, settings) | Hidden IMAP folder "Piuma Sync" (`core/src/space.rs`, `FOLDER`) | Same folder, plus optionally the companion as a faster transport with a wake-up signal |
+| Device-sync space (accounts, signatures, labels, settings) | Hidden IMAP folder "Piuma Sync" (`core/src/space.rs`, `FOLDER`) | Same folder, plus optionally the companion as a faster transport with a wake-up signal |
 | Pairing a new device | 6-digit code (SPAKE2) or QR invite through the folder | Same; the companion is paired the same way |
 | Undo send, Send later with the device on | Outbox on the device (`core/src/outbox.rs`) | Same |
 | Send later with every device off | No: goes out when a device comes back | Yes: handed to the companion |
@@ -859,7 +859,7 @@ To be merged into `docs/threat-model.md` when the first companion PR lands:
   servers (as devices).
 - **A compromised companion** (code running on the host, or its device key and KEK stolen together) can:
   - read and send mail of every account it holds, and read the passwords synced through the space;
-  - change synced settings (rules, signatures, accounts) for every device;
+  - change synced settings (signatures, accounts) for every device;
   - because it is a full member: **approve a device of the attacker's** (an `Add`), which keeps access
     to the space after the companion itself is unlinked; **replace the recovery phrase** (a `Phrase`);
     and **remove the person's other devices** (a `Remove`), each of which rotates the content key.
@@ -1113,7 +1113,7 @@ See [What to change now](#what-to-change-now): PRs 0.1–0.7.
 16. `Companion` transport on the device API; multiple transports per space; wake-up signal.
 
 **Later, separate designs**: notifications while devices are off (UnifiedPush/ntfy), calendars and
-contacts on the web, Vault and rules on the web. Several people keep being served by several
+contacts on the web, Vault on the web. Several people keep being served by several
 companions ([D1](#d1-one-person-per-companion)).
 
 ## What to change now
@@ -1217,4 +1217,4 @@ chain. *Not taken*: a separate repository depending on `piuma-core` by tag (vers
 ### D9. First webmail release: read, search, organise, compose and reply
 
 The first webmail release reads, searches, organises (flags, move, archive, delete, labels), composes
-and replies (and forwards). Vault, rules editing, calendars and contacts on the web come later. *Not taken*: read and search only; full parity with the native app.
+and replies (and forwards). Vault, calendars and contacts on the web come later. *Not taken*: read and search only; full parity with the native app.

@@ -21,7 +21,6 @@ use piuma_core::pending::{
 };
 use piuma_core::remote::{self, Remote, RemoteError};
 use piuma_core::rich;
-use piuma_core::rules;
 use piuma_core::signature::{self, Accent, Signature, Template};
 use piuma_core::smtp::{self, Draft, SendError};
 use piuma_core::store::WaitingDraft;
@@ -3008,7 +3007,7 @@ pub fn set_feature_settings(settings: FeatureSettings) -> Result<(), EngineError
     Ok(())
 }
 
-/// Settings › Rules & folders: read newsletters more than a week old leave
+/// Settings › Organizing: read newsletters more than a week old leave
 /// for Archive with the next sync. On unless turned off.
 pub fn archive_read_newsletters() -> Result<bool, EngineError> {
     Ok(store()?.setting(ARCHIVE_READ_NEWSLETTERS)?.as_deref() != Some("off"))
@@ -3019,7 +3018,7 @@ pub fn set_archive_read_newsletters(on: bool) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// The nightly built-in rule of Settings › Rules & folders: newsletters
+/// Settings › Organizing, every night: newsletters
 /// left unopened for 30 days leave for Archive. Off unless turned on.
 pub struct UnopenedNewsletters {
     pub on: bool,
@@ -5334,7 +5333,6 @@ pub async fn move_messages_to(
             on_server.push(m);
         }
     }
-    log_moves(&on_server, &target)?;
     let mut by_account: std::collections::BTreeMap<i64, Vec<(String, u32)>> = Default::default();
     for m in on_server {
         by_account
@@ -6448,233 +6446,6 @@ pub async fn attachment_thumb(
         thumb.as_deref().unwrap_or_default(),
     )?;
     Ok(thumb)
-}
-
-/// What a rule looks at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleField {
-    Sender,
-    Subject,
-    Recipient,
-    Body,
-}
-
-/// How a rule compares, ignoring case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleOp {
-    Contains,
-    Is,
-    StartsWith,
-    NotContains,
-}
-
-/// What a rule does with a match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuleDo {
-    /// Into `target`, one of the account's own folders.
-    MoveTo,
-    Archive,
-    MarkRead,
-    /// Puts the label whose keyword is `target` on.
-    Label,
-    /// "Move to Vault": into Archive, with its card always in the Vault.
-    Vault,
-}
-
-/// A rule, as the person wrote it: "When the sender contains @studio.it,
-/// move to Worksite".
-#[derive(Debug, Clone)]
-pub struct RuleInfo {
-    /// 0 for a new rule.
-    pub id: i64,
-    /// The account whose mail it sorts; None for every account.
-    pub account_id: Option<i64>,
-    pub field: RuleField,
-    pub op: RuleOp,
-    pub value: String,
-    pub action: RuleDo,
-    /// The folder's server name, for a move; the label's keyword, for a
-    /// label; empty otherwise.
-    pub target: String,
-    pub enabled: bool,
-    /// When it last sorted something, in Unix seconds.
-    pub last_run: Option<i64>,
-    /// How many emails it has sorted.
-    pub matched: u32,
-}
-
-fn rule_from(r: RuleInfo) -> Result<rules::Rule, EngineError> {
-    let action = match r.action {
-        RuleDo::MoveTo if r.target.is_empty() => {
-            return Err(EngineError::new(ErrorKind::Other, "a move needs a folder"))
-        }
-        RuleDo::MoveTo => rules::Action::MoveTo(r.target),
-        RuleDo::Archive => rules::Action::Archive,
-        RuleDo::MarkRead => rules::Action::MarkRead,
-        RuleDo::Label if r.target.is_empty() => {
-            return Err(EngineError::new(
-                ErrorKind::Other,
-                "a label rule needs a label",
-            ))
-        }
-        RuleDo::Label => rules::Action::Label(r.target),
-        RuleDo::Vault => rules::Action::Vault,
-    };
-    Ok(rules::Rule {
-        id: r.id,
-        account: r.account_id.map(AccountId),
-        field: match r.field {
-            RuleField::Sender => rules::Field::Sender,
-            RuleField::Subject => rules::Field::Subject,
-            RuleField::Recipient => rules::Field::Recipient,
-            RuleField::Body => rules::Field::Body,
-        },
-        op: match r.op {
-            RuleOp::Contains => rules::Op::Contains,
-            RuleOp::Is => rules::Op::Is,
-            RuleOp::StartsWith => rules::Op::StartsWith,
-            RuleOp::NotContains => rules::Op::NotContains,
-        },
-        value: r.value,
-        action,
-        enabled: r.enabled,
-        last_run: r.last_run,
-        matched: r.matched,
-    })
-}
-
-fn rule_info(r: rules::Rule) -> RuleInfo {
-    RuleInfo {
-        id: r.id,
-        account_id: r.account.map(|a| a.0),
-        field: match r.field {
-            rules::Field::Sender => RuleField::Sender,
-            rules::Field::Subject => RuleField::Subject,
-            rules::Field::Recipient => RuleField::Recipient,
-            rules::Field::Body => RuleField::Body,
-        },
-        op: match r.op {
-            rules::Op::Contains => RuleOp::Contains,
-            rules::Op::Is => RuleOp::Is,
-            rules::Op::StartsWith => RuleOp::StartsWith,
-            rules::Op::NotContains => RuleOp::NotContains,
-        },
-        value: r.value,
-        target: r.action.target().to_string(),
-        action: match r.action {
-            rules::Action::MoveTo(_) => RuleDo::MoveTo,
-            rules::Action::Archive => RuleDo::Archive,
-            rules::Action::MarkRead => RuleDo::MarkRead,
-            rules::Action::Label(_) => RuleDo::Label,
-            rules::Action::Vault => RuleDo::Vault,
-        },
-        enabled: r.enabled,
-        last_run: r.last_run,
-        matched: r.matched,
-    }
-}
-
-/// Every rule, in the order they are tried: the first that matches wins.
-pub fn rules() -> Result<Vec<RuleInfo>, EngineError> {
-    Ok(store()?.rules()?.into_iter().map(rule_info).collect())
-}
-
-/// Adds a rule (id 0) or changes one. It sorts new inbox mail from now
-/// on; returns its id.
-pub fn save_rule(rule: RuleInfo) -> Result<i64, EngineError> {
-    let rule = rule_from(rule)?;
-    Ok(store()?.save_rule(&rule)?)
-}
-
-pub fn delete_rule(id: i64) -> Result<(), EngineError> {
-    Ok(store()?.delete_rule(id)?)
-}
-
-pub fn set_rule_enabled(id: i64, enabled: bool) -> Result<(), EngineError> {
-    Ok(store()?.set_rule_enabled(id, enabled)?)
-}
-
-/// The inbox mail already here that `rule` would sort, newest first, at
-/// most `limit`: for "Applies to N existing emails".
-pub fn rule_preview(rule: RuleInfo, limit: u32) -> Result<Vec<InboxRow>, EngineError> {
-    let rule = rule_from(rule)?;
-    let store = store()?;
-    Ok(rules::existing(&store, &rule, limit as usize)?
-        .into_iter()
-        .map(|m| inbox_row(&store, m))
-        .collect())
-}
-
-/// "Move to Vault" on mail already here: each keeps a card in the Vault
-/// once archived. Returns the ones that can be followed there (those
-/// with a Message-ID); archive only those.
-pub fn pin_to_vault(messages: Vec<MessageRef>) -> Result<Vec<MessageRef>, EngineError> {
-    let store = store()?;
-    let now = now_secs();
-    let mut pinned = Vec::new();
-    for m in messages {
-        if store.pin_to_vault(AccountId(m.account_id), &m.mailbox, m.uid, now)? {
-            pinned.push(m);
-        }
-    }
-    Ok(pinned)
-}
-
-/// Notes who was moved to `target` by hand, for the rule Rules & folders
-/// suggests.
-fn log_moves(messages: &[MessageRef], target: &str) -> Result<(), EngineError> {
-    let store = store()?;
-    let mut by_account: std::collections::BTreeMap<i64, Vec<(String, String)>> = Default::default();
-    for m in messages {
-        if let Some(found) = store.message(AccountId(m.account_id), &m.mailbox, m.uid)? {
-            by_account
-                .entry(m.account_id)
-                .or_default()
-                .push((found.from_email, found.from_name));
-        }
-    }
-    let now = now_secs();
-    for (account, senders) in by_account {
-        store.log_moves(AccountId(account), &senders, target, now)?;
-    }
-    Ok(())
-}
-
-/// "You often move emails from Ferrovia Rapida to Travel. Create a rule?"
-#[derive(Debug, Clone)]
-pub struct RuleSuggestion {
-    pub account_id: i64,
-    /// The sender's address, lowercase.
-    pub sender: String,
-    pub name: String,
-    /// The folder's server name.
-    pub target: String,
-    /// How many times in the last month.
-    pub moves: u32,
-}
-
-/// The rule worth suggesting now, if any.
-pub fn rule_suggestion() -> Result<Option<RuleSuggestion>, EngineError> {
-    let now = now_secs();
-    Ok(rules::suggestion(&*store()?, now)?.map(|m| RuleSuggestion {
-        account_id: m.account.0,
-        sender: m.sender,
-        name: m.name,
-        target: m.target,
-        moves: m.moves,
-    }))
-}
-
-/// Not now: the same suggestion doesn't come back.
-pub fn dismiss_rule_suggestion(suggestion: RuleSuggestion) -> Result<(), EngineError> {
-    let m = piuma_core::store::FrequentMove {
-        account: AccountId(suggestion.account_id),
-        sender: suggestion.sender,
-        name: suggestion.name,
-        target: suggestion.target,
-        moves: suggestion.moves,
-    };
-    Ok(rules::dismiss_suggestion(&*store()?, &m)?)
 }
 
 /// What an invite's calendar asks for.

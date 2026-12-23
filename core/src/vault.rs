@@ -330,7 +330,7 @@ pub fn extract(src: &Source) -> Option<Card> {
     Some(finish(card, src))
 }
 
-/// The card of an email a rule moved to the Vault: what it says, else
+/// The card of an email kept in the Vault by hand (`vault_pin`): what it says, else
 /// a receipt with its subject, sender and PDF, so it is never left out.
 pub fn extract_kept(src: &Source) -> Card {
     let card = src

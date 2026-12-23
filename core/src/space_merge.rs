@@ -1,7 +1,7 @@
 //! How the devices of a sync space merge what they hold, row by row, with
 //! no transport: the IMAP folder today, a self-hosted companion later.
 //!
-//! Every synced row (an account, a signature, a rule, a label, a synced
+//! Every synced row (an account, a signature, a label, a synced
 //! setting...) has a global id, the same on every device, and a [Stamp]:
 //! a hybrid logical clock (milliseconds, a counter, the device's id). Two
 //! devices that change different rows both keep their change; on the same
@@ -25,7 +25,9 @@ pub const FORMAT: u32 = 2;
 
 /// The synced tables and columns this build knows ([SYNCED]). Counted up
 /// when they change: a device reads a space of a newer schema (what it
-/// understands of it) but never writes one.
+/// understands of it) but never writes one. Not when one is no longer
+/// synced (`rule`, once): its rows pass through untouched, like any table
+/// this build doesn't know, and older devices keep writing.
 pub const SCHEMA: u32 = 1;
 
 /// The pseudo-table of passwords, by the global id of the account or the
@@ -308,12 +310,6 @@ pub const SYNCED: &[Spec] = &[
         local: &[],
     },
     Spec {
-        table: "rule",
-        key: Key::Mapped,
-        refs: &[("account", "account")],
-        local: &["id", "last_run", "matched"],
-    },
-    Spec {
         table: "calendar_source",
         key: Key::Mapped,
         refs: &[("account", "account")],
@@ -407,6 +403,8 @@ const LOCAL_SETTINGS: &[&str] = &[
     "search.",
     "space.",
     "nightly.",
+    // How far blocked senders were looked for, and what older versions
+    // kept of rule suggestions.
     "rules.sorted.",
     "rules.not_now",
     "sign_in.",

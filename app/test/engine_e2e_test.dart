@@ -372,41 +372,29 @@ void main() {
     expect(await countIn(user, 'INBOX'), 0);
     expect(await source.inboxCount(), 0);
 
-    // A rule: new mail it matches is archived as it lands, with no notice;
-    // what was here before is only counted.
-    final ruleId = await source.saveRule(
-      const MailRule(
-        field: RuleField.subject,
-        value: 'receipt',
-        action: RuleAction.archive,
-      ),
-    );
-    expect(
-      await source.rulePreview(
-        const MailRule(
-          field: RuleField.subject,
-          value: 'third',
-          action: RuleAction.archive,
-        ),
-      ),
-      isEmpty,
-    );
+    // A blocked sender: their new mail goes to Trash as it lands, with no
+    // notice; the rest of the inbox is told as ever.
+    await source.setBlocked('shop@example.net', true);
     final quiet = source.notices.first;
-    await deliver(user, 'Receipt 42');
+    await deliver(
+      user,
+      'Offer',
+      raw:
+          'From: Shop <shop@example.net>\r\n'
+          'Subject: Offer\r\n'
+          'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+          'Body of Offer.\r\n',
+    );
     await deliver(user, 'Hello again');
     await waitForCount(1);
     expect((await source.page(0, 1)).single.subject, 'Hello again');
-    for (var i = 0; await countIn(user, 'Archive') != 4; i++) {
-      if (i > 100) fail('the rule did not archive');
+    for (var i = 0; await countIn(user, 'Trash') != 1; i++) {
+      if (i > 100) fail('the blocked sender did not go to Trash');
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
-    final ran = (await source.rules()).single;
-    expect((ran.id, ran.matched), (ruleId, 1));
-    expect(ran.lastRun, isNotNull);
     final told = await quiet.timeout(const Duration(seconds: 5));
     expect(told.map((n) => n.subject), ['Hello again']);
-    await source.deleteRule(ruleId);
-    expect(await source.rules(), isEmpty);
+    await source.setBlocked('shop@example.net', false);
 
     // An invite: its card comes from the calendar part, and the answer goes
     // back to the organizer as an iTIP REPLY.

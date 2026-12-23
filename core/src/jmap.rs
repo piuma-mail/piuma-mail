@@ -2301,7 +2301,7 @@ pub async fn watch_timed(
                         })
                     })
                     .await?;
-                if crate::rules::after_sync(&store, account, &mut report)? {
+                if crate::blocked::after_sync(&store, account, &mut report)? {
                     dropped(crate::pending::send(&mut client, &store, account).await?);
                 }
                 events(WatchEvent::Synced { account, report });

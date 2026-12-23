@@ -17,7 +17,6 @@ use crate::pec;
 use crate::pending::{
     Change, Pending, Refusal, GIVE_UP_AFTER, HIDING, MAX_ATTEMPTS, REFUSED_ATTEMPTS,
 };
-use crate::rules::{Action as RuleAction, Field as RuleField, Op as RuleOp, Rule};
 use crate::search::Query;
 use crate::signature::{Accent, Logo, Signature, Template};
 use crate::smtp::{Draft, OutgoingFile, Ready};
@@ -871,7 +870,8 @@ const MIGRATIONS: &[&str] = &[
     );
 "#,
     r#"
-    -- Rules that sort new inbox mail on this device.
+    -- Rules that sorted new inbox mail on this device. No longer used: the
+    -- table stays, with what older versions put in it.
     CREATE TABLE rule (
         id INTEGER PRIMARY KEY,
         account INTEGER REFERENCES account(id) ON DELETE CASCADE,
@@ -1846,8 +1846,8 @@ pub struct Busy {
 /// A year, so past trips and what is still under warranty stay.
 pub const VAULT_SPAN: i64 = 366 * 86_400;
 
-/// SQL for whether the message of the row is one a rule moved to the
-/// Vault.
+/// SQL for whether the message of the row is one kept in the Vault
+/// whatever it says: older versions had a "move to Vault".
 const PINNED: &str = "(message_id <> '' AND message_id IN (SELECT message_id FROM vault_pin))";
 
 fn set_vault_checked(
@@ -2002,21 +2002,6 @@ fn server_columns(s: &Server) -> (Option<&str>, Option<u16>, Option<&'static str
 }
 
 /// One of an account's own folders.
-/// Days of hand moves kept for the rule Rules & folders suggests.
-const MOVE_LOG_DAYS: i64 = 60;
-
-/// A sender whose mail the person keeps moving to one folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrequentMove {
-    pub account: AccountId,
-    /// The address, lowercase.
-    pub sender: String,
-    pub name: String,
-    /// The folder's server name.
-    pub target: String,
-    pub moves: u32,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountFolder {
     /// What the server and the cache call it, e.g. "Clients/Acme".
@@ -2149,24 +2134,6 @@ fn forget_account_settings(conn: &Connection, id: AccountId) -> Result<()> {
         } else {
             conn.execute("DELETE FROM setting WHERE key = ?1", params![key])?;
         }
-    }
-    // "Not now" to a suggestion names the account first.
-    let not_now: Option<String> = conn
-        .query_row(
-            "SELECT value FROM setting WHERE key = ?1",
-            [crate::rules::NOT_NOW],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(not_now) = not_now {
-        let kept: Vec<&str> = not_now
-            .lines()
-            .filter(|l| l.split(' ').next() != Some(&id.0.to_string()))
-            .collect();
-        conn.execute(
-            "INSERT OR REPLACE INTO setting (key, value) VALUES (?1, ?2)",
-            params![crate::rules::NOT_NOW, kept.join("\n")],
-        )?;
     }
     Ok(())
 }
@@ -2763,6 +2730,9 @@ impl Store {
                  ALTER TABLE account_folder ADD COLUMN delimiter TEXT NOT NULL DEFAULT '';",
             )?;
         }
+        // What the rule suggestions of older versions noted: who was moved
+        // where by hand, and the suggestions turned down.
+        tx.execute_batch("DELETE FROM move_log; DELETE FROM setting WHERE key = 'rules.not_now';")?;
         // Both read every message: done in the background, a few
         // thousand rows at a time (`Store::maintain`).
         if current > 0 && current < CLEAN_PREVIEWS {
@@ -3899,11 +3869,6 @@ impl Store {
         }
         self.conn
             .execute("DELETE FROM label WHERE id = ?1", params![id])?;
-        // Its rules have nothing left to put on.
-        self.conn.execute(
-            "DELETE FROM rule WHERE action = 'label' AND target = ?1",
-            params![keyword],
-        )?;
         Ok(())
     }
 
@@ -5739,164 +5704,6 @@ impl Store {
             .is_some())
     }
 
-    /// Every rule, oldest first: the order they are tried in.
-    pub fn rules(&self) -> Result<Vec<Rule>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, account, field, op, value, action, target, enabled, last_run, matched
-             FROM rule ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, Option<i64>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, bool>(7)?,
-                r.get::<_, Option<i64>>(8)?,
-                r.get::<_, u32>(9)?,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (id, account, field, op, value, action, target, enabled, last_run, matched) = row?;
-            // A rule this version cannot read is left alone, not dropped.
-            let (Some(field), Some(op), Some(action)) = (
-                RuleField::from_tag(&field),
-                RuleOp::from_tag(&op),
-                RuleAction::from_tag(&action, target),
-            ) else {
-                continue;
-            };
-            out.push(Rule {
-                id,
-                account: account.map(AccountId),
-                field,
-                op,
-                value,
-                action,
-                enabled,
-                last_run,
-                matched,
-            });
-        }
-        Ok(out)
-    }
-
-    /// Adds `rule` (its id 0) or changes the one with its id. Returns the id.
-    pub fn save_rule(&self, rule: &Rule) -> Result<i64> {
-        let account = rule.account.map(|a| a.0);
-        if rule.id == 0 {
-            self.conn.execute(
-                "INSERT INTO rule (account, field, op, value, action, target, enabled, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    account,
-                    rule.field.tag(),
-                    rule.op.tag(),
-                    rule.value.trim(),
-                    rule.action.tag(),
-                    rule.action.target(),
-                    rule.enabled,
-                    crate::pending::now(),
-                ],
-            )?;
-            return Ok(self.conn.last_insert_rowid());
-        }
-        self.conn.execute(
-            "UPDATE rule SET account = ?2, field = ?3, op = ?4, value = ?5, action = ?6,
-                    target = ?7, enabled = ?8
-             WHERE id = ?1",
-            params![
-                rule.id,
-                account,
-                rule.field.tag(),
-                rule.op.tag(),
-                rule.value.trim(),
-                rule.action.tag(),
-                rule.action.target(),
-                rule.enabled,
-            ],
-        )?;
-        Ok(rule.id)
-    }
-
-    pub fn delete_rule(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM rule WHERE id = ?1", params![id])?;
-        Ok(())
-    }
-
-    pub fn set_rule_enabled(&self, id: i64, enabled: bool) -> Result<()> {
-        self.conn.execute(
-            "UPDATE rule SET enabled = ?2 WHERE id = ?1",
-            params![id, enabled],
-        )?;
-        Ok(())
-    }
-
-    /// Notes that the person moved mail from these senders (address,
-    /// name) to `target`, one of the account's own folders, at `now`.
-    pub fn log_moves(
-        &self,
-        account: AccountId,
-        senders: &[(String, String)],
-        target: &str,
-        now: i64,
-    ) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM move_log WHERE at < ?1",
-            params![now - MOVE_LOG_DAYS * 86_400],
-        )?;
-        let mut insert = self.conn.prepare_cached(
-            "INSERT INTO move_log (account, sender, name, target, at)
-             VALUES (?1, lower(?2), ?3, ?4, ?5)",
-        )?;
-        for (email, name) in senders {
-            if !email.trim().is_empty() {
-                insert.execute(params![account.0, email.trim(), name, target, now])?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Who was moved where by hand since `since`, most moves first: each
-    /// account, sender and folder with the sender's latest name and the
-    /// count, when there were at least `least`.
-    pub fn frequent_moves(&self, since: i64, least: u32) -> Result<Vec<FrequentMove>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT m.account, m.sender,
-                    (SELECT name FROM move_log n
-                     WHERE n.account = m.account AND n.sender = m.sender
-                     ORDER BY n.at DESC LIMIT 1),
-                    m.target, COUNT(*) AS moves
-             FROM move_log m WHERE m.at >= ?1
-             GROUP BY m.account, m.sender, m.target HAVING moves >= ?2
-             ORDER BY moves DESC, MAX(m.at) DESC",
-        )?;
-        let rows = stmt.query_map(params![since, least], |r| {
-            Ok(FrequentMove {
-                account: AccountId(r.get(0)?),
-                sender: r.get(1)?,
-                name: r.get(2)?,
-                target: r.get(3)?,
-                moves: r.get(4)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Counts `n` more emails sorted by rule `id`, at `now`.
-    pub fn rule_ran(&self, id: i64, n: u32, now: i64) -> Result<()> {
-        self.conn.execute(
-            "UPDATE rule SET matched = matched + ?2, last_run = ?3 WHERE id = ?1",
-            params![id, n, now],
-        )?;
-        Ok(())
-    }
-
     /// When the newest message of an account's mailbox arrived.
     pub fn newest_received(&self, account: AccountId, mailbox: &str) -> Result<Option<i64>> {
         Ok(self.conn.query_row(
@@ -5922,19 +5729,6 @@ impl Store {
              ORDER BY received_at, uid",
         )?;
         let rows = stmt.query_map(params![account.0, mailbox, since], row_to_summary)?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
-    }
-
-    /// The visible mail of `mailbox` in every account, newest first.
-    pub fn inbox_all(&self, mailbox: &str) -> Result<Vec<MessageSummary>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT account, mailbox, uid, from_name, from_email, subject, preview, received_at, flags,
-                    message_id, refs, reply_to, to_list
-             FROM message
-             WHERE mailbox = ?1 AND hidden = 0
-             ORDER BY received_at DESC, account, uid DESC",
-        )?;
-        let rows = stmt.query_map(params![mailbox], row_to_summary)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
@@ -8270,16 +8064,23 @@ impl Store {
         Ok(wanted)
     }
 
-    /// "Move to Vault": the message makes a card wherever it goes, read
-    /// again now if its body is here. One without a Message-ID can't be
-    /// followed into another folder; returns whether it was pinned.
-    pub fn pin_to_vault(
-        &self,
-        account: AccountId,
-        mailbox: &str,
-        uid: u32,
-        now: i64,
-    ) -> Result<bool> {
+    /// A rule as older versions left it in the database.
+    #[cfg(test)]
+    pub(crate) fn add_legacy_rule(&self, value: &str, action: &str, target: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO rule (field, op, value, action, target, created_at)
+             VALUES ('sender', 'contains', ?1, ?2, ?3, 1)",
+            params![value, action, target],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps a message in the Vault as older versions' "Move to Vault"
+    /// did: it makes a card wherever it goes, read again now if its body
+    /// is here. One without a Message-ID can't be followed into another
+    /// folder; returns whether it was pinned.
+    #[cfg(test)]
+    fn pin_to_vault(&self, account: AccountId, mailbox: &str, uid: u32, now: i64) -> Result<bool> {
         let tx = self.conn.unchecked_transaction()?;
         let id: Option<String> = tx
             .query_row(
@@ -10851,7 +10652,6 @@ mod tests {
         );
     }
     use super::*;
-    use std::collections::HashSet;
     use std::sync::Mutex;
 
     #[test]
@@ -11716,66 +11516,6 @@ From: <help@bank.example>\r\n\r\nHi";
         ));
         assert!(!closer("Thanks, can you also send the invoice?"));
         assert!(!closer(""));
-    }
-
-    #[test]
-    fn senders_moved_often_suggest_a_rule() {
-        use crate::rules::{self, Action, Field, Op, Rule};
-        let store = Store::open_in_memory().unwrap();
-        let a = store
-            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
-            .unwrap();
-        let day = 86_400;
-        let now = 100 * day;
-        let rail = [(
-            "Info@Ferrovia.example".to_string(),
-            "Ferrovia Rapida".to_string(),
-        )];
-        let luca = [("luca@studio.it".to_string(), "Luca".to_string())];
-        // Four moves are not enough; old ones don't count.
-        store.log_moves(a, &rail, "Travel", now - 40 * day).unwrap();
-        for i in 0..4 {
-            store.log_moves(a, &rail, "Travel", now - i * day).unwrap();
-            store.log_moves(a, &luca, "Clients", now - i * day).unwrap();
-        }
-        assert_eq!(rules::suggestion(&store, now).unwrap(), None);
-        store.log_moves(a, &rail, "Travel", now).unwrap();
-        let s = rules::suggestion(&store, now).unwrap().unwrap();
-        assert_eq!(
-            (
-                s.sender.as_str(),
-                s.name.as_str(),
-                s.target.as_str(),
-                s.moves
-            ),
-            ("info@ferrovia.example", "Ferrovia Rapida", "Travel", 5)
-        );
-
-        // Not now, and the next one shows.
-        store.log_moves(a, &luca, "Clients", now).unwrap();
-        rules::dismiss_suggestion(&store, &s).unwrap();
-        let next = rules::suggestion(&store, now).unwrap().unwrap();
-        assert_eq!(next.sender, "luca@studio.it");
-
-        // A rule on the sender covers it.
-        store
-            .save_rule(&Rule {
-                id: 0,
-                account: None,
-                field: Field::Sender,
-                op: Op::Contains,
-                value: "@studio.it".into(),
-                action: Action::MoveTo("Clients".into()),
-                enabled: true,
-                last_run: None,
-                matched: 0,
-            })
-            .unwrap();
-        assert_eq!(rules::suggestion(&store, now).unwrap(), None);
-
-        // Moves older than 60 days are let go.
-        store.log_moves(a, &[], "Travel", now + 61 * day).unwrap();
-        assert!(store.frequent_moves(0, 1).unwrap().is_empty());
     }
 
     #[test]
@@ -13897,7 +13637,7 @@ From: <help@bank.example>\r\n\r\nHi";
         store
             .set_body(a, "INBOX", 1, "See you at the club.")
             .unwrap();
-        // Nothing in it makes a card, but the rule said Vault.
+        // Nothing in it makes a card, but it was moved to the Vault.
         assert!(store.vault_cards(None, 0).unwrap().is_empty());
         assert!(store.pin_to_vault(a, "INBOX", 1, now).unwrap());
         // Without a Message-ID it couldn't be followed.
@@ -15361,136 +15101,6 @@ From: <help@bank.example>\r\n\r\nHi";
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message.mailbox, "INBOX");
-    }
-
-    #[test]
-    fn rules_sort_only_mail_that_arrives_after_the_first_look() {
-        use crate::rules::{self, Action, Field, Op};
-        let mut store = Store::open_in_memory().unwrap();
-        let work = store
-            .add_account(&imap_account("Work", "a@example.org", "#3451D1"))
-            .unwrap();
-        store.upsert_messages(&[msg(work, 1, 100, false)]).unwrap();
-        let id = store
-            .save_rule(&Rule {
-                id: 0,
-                account: Some(work),
-                field: Field::Sender,
-                op: Op::Contains,
-                value: " Julia ".into(),
-                action: Action::MoveTo("Clients".into()),
-                enabled: true,
-                last_run: None,
-                matched: 0,
-            })
-            .unwrap();
-        assert_eq!(store.rules().unwrap()[0].value, "Julia");
-        let store = Mutex::new(store);
-
-        // The first look leaves what is there.
-        assert!(rules::apply(&store, work).unwrap().is_empty());
-        {
-            let mut s = store.lock().unwrap();
-            let mut other = msg(work, 3, 300, false);
-            other.from_name = "Sara".into();
-            other.from_email = "sara@example.org".into();
-            s.upsert_messages(&[msg(work, 2, 200, false), other])
-                .unwrap();
-            // A blocked sender goes to Trash, whatever the rules say.
-            s.set_blocked("Sara@example.org", true).unwrap();
-        }
-        let sorted = rules::apply(&store, work).unwrap();
-        assert_eq!(
-            sorted,
-            HashSet::from([("INBOX".to_string(), 2), ("INBOX".to_string(), 3)])
-        );
-        let s = store.lock().unwrap();
-        let queued = s.pending_changes(work).unwrap();
-        assert_eq!(queued.len(), 2);
-        let change = |uid| queued.iter().find(|p| p.uid == uid).unwrap().change.clone();
-        assert_eq!(change(2), Change::MoveTo("Clients".into()));
-        assert_eq!(change(3), Change::Move(crate::imap::FolderRole::Trash));
-        assert_eq!(s.received_since(work, "INBOX", 0).unwrap().len(), 1);
-        let rule = &s.rules().unwrap()[0];
-        assert_eq!((rule.id, rule.matched), (id, 1));
-        assert!(rule.last_run.is_some());
-
-        // Turned off, or gone, it sorts nothing.
-        s.set_rule_enabled(id, false).unwrap();
-        assert!(!s.rules().unwrap()[0].enabled);
-        s.delete_rule(id).unwrap();
-        assert!(s.rules().unwrap().is_empty());
-    }
-
-    #[test]
-    fn label_rules_label_and_let_the_next_rule_sort() {
-        use crate::rules::{self, Action, Field, Op};
-        let mut store = Store::open_in_memory().unwrap();
-        let work = store
-            .add_account(&imap_account("Work", "a@example.org", "#3451D1"))
-            .unwrap();
-        store.upsert_messages(&[msg(work, 1, 100, false)]).unwrap();
-        let worksite = store.add_label("Worksite", "amber").unwrap();
-        let rule = |action| Rule {
-            id: 0,
-            account: None,
-            field: Field::Sender,
-            op: Op::Contains,
-            value: "julia".into(),
-            action,
-            enabled: true,
-            last_run: None,
-            matched: 0,
-        };
-        store
-            .save_rule(&rule(Action::Label(worksite.keyword.clone())))
-            .unwrap();
-        store
-            .save_rule(&rule(Action::MoveTo("Clients".into())))
-            .unwrap();
-        assert_eq!(
-            store.rules().unwrap()[0].action,
-            Action::Label("worksite".into())
-        );
-        // What is already here: the label rule would label it.
-        let first = store.rules().unwrap().remove(0);
-        assert_eq!(rules::existing(&store, &first, 10).unwrap().len(), 1);
-        store
-            .label_message(work, "INBOX", 1, "worksite", true)
-            .unwrap();
-        assert!(rules::existing(&store, &first, 10).unwrap().is_empty());
-
-        let store = Mutex::new(store);
-        rules::apply(&store, work).unwrap();
-        store
-            .lock()
-            .unwrap()
-            .upsert_messages(&[msg(work, 2, 200, false)])
-            .unwrap();
-        let sorted = rules::apply(&store, work).unwrap();
-        // Moved by the second rule, labelled by the first.
-        assert_eq!(sorted, HashSet::from([("INBOX".to_string(), 2)]));
-        let s = store.lock().unwrap();
-        assert_eq!(s.message_labels(work, "INBOX", 2).unwrap(), ["worksite"]);
-        let changes: Vec<Change> = s
-            .pending_changes(work)
-            .unwrap()
-            .into_iter()
-            .filter(|p| p.uid == 2)
-            .map(|p| p.change)
-            .collect();
-        assert!(changes.contains(&Change::MoveTo("Clients".into())));
-        assert!(changes.contains(&Change::Label {
-            keyword: "worksite".into(),
-            add: true
-        }));
-        assert_eq!(s.rules().unwrap()[0].matched, 1);
-
-        // The label gone, its rule goes too.
-        s.remove_label(worksite.id).unwrap();
-        let left = s.rules().unwrap();
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].action, Action::MoveTo("Clients".into()));
     }
 
     #[test]
@@ -17272,80 +16882,61 @@ From: <help@bank.example>\r\n\r\nHi";
         assert!(!keys.iter().any(|k| k.starts_with("nightly.")));
     }
 
+    /// A database an older version kept rules in opens as before: the rules
+    /// stay in their table, unused, and what suggested new ones goes.
     #[test]
-    fn rules_travel_in_the_space_but_what_they_did_stays() {
-        use crate::rules::{Action, Field, Op, Rule};
-        let rule = |account, value: &str| Rule {
-            id: 0,
-            account,
-            field: Field::Sender,
-            op: Op::Contains,
-            value: value.into(),
-            action: Action::MoveTo("Clients".into()),
-            enabled: true,
-            last_run: None,
-            matched: 0,
+    fn a_database_with_rules_still_opens() {
+        let dir = std::env::temp_dir().join(format!("piuma-old-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("piuma.db");
+        let (store, _) = Store::open_file(&path).unwrap();
+        let a = store
+            .add_account(&imap_account("Work", "a@example.org", "#2F8F83"))
+            .unwrap();
+        store
+            .add_legacy_rule("@acme.it", "move", "Clients")
+            .unwrap();
+        store
+            .set_setting("rules.not_now", "1 a@b.c Travel")
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO move_log (account, sender, target, at) VALUES (?1, 'a@b.c', 'X', 1)",
+                [a.0],
+            )
+            .unwrap();
+        drop(store);
+        let (store, opened) = Store::open_file(&path).unwrap();
+        assert!(!opened.migrated);
+        assert_eq!(store.accounts().unwrap().len(), 1);
+        let count = |table: &str| -> i64 {
+            store
+                .conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
         };
-        let mut mac = Store::open_in_memory().unwrap();
-        let w = mac
-            .add_account(&imap_account("Work", "matteo@studio.it", "#2F8F83"))
+        assert_eq!((count("rule"), count("move_log")), (1, 0));
+        assert_eq!(store.setting("rules.not_now").unwrap(), None);
+        // They don't travel, and neither does how far the inbox was looked at.
+        store
+            .set_setting(&format!("rules.sorted.{}", a.0), "500")
             .unwrap();
-        let mine = mac.save_rule(&rule(Some(w), "@acme.it")).unwrap();
-        mac.save_rule(&rule(None, "@studio.it")).unwrap();
-        mac.set_setting(&format!("rules.sorted.{}", w.0), "500")
-            .unwrap();
-        let before = format!("{:?}", space_rows_of(&mac)["rule"]);
-        // What a rule did here doesn't change what the space carries.
-        mac.rule_ran(mine, 3, 900).unwrap();
-        let tables = space_rows_of(&mac);
-        assert_eq!(format!("{:?}", tables["rule"]), before);
-        assert!(!format!(
-            "{:?}",
-            tables.get("setting").map(|t| t.keys().collect::<Vec<_>>())
-        )
-        .contains("rules.sorted"));
+        let tables = space_rows_of(&store);
+        assert!(!tables.contains_key("rule"));
         assert!(tables
             .get("setting")
             .into_iter()
             .flatten()
-            .all(|(_, r)| !r.v["key"].as_str().unwrap().starts_with("rules.sorted")));
-
-        let mut phone = Store::open_in_memory().unwrap();
-        phone
-            .add_account(&imap_account("Home", "teo@posta.it", "#E0782F"))
+            .all(|(_, r)| !r.v["key"].as_str().unwrap().starts_with("rules.")));
+        // Removing the account still works with a rule of its own.
+        store
+            .conn
+            .execute("UPDATE rule SET account = ?1", [a.0])
             .unwrap();
-        carry(&mut mac, &mut phone);
-        let work = phone
-            .accounts()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.email == "matteo@studio.it")
-            .unwrap()
-            .id;
-        let mut rules = phone.rules().unwrap();
-        rules.sort_by_key(|r| r.account.is_none());
-        assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].account, Some(work));
-        assert_eq!(rules[1].account, None);
-        assert_eq!(rules[0].matched, 0);
-        // The phone's own runs survive the next round.
-        phone.rule_ran(rules[0].id, 2, 1000).unwrap();
-        mac.save_rule(&Rule {
-            id: mine,
-            ..rule(Some(w), "@acme.com")
-        })
-        .unwrap();
-        carry(&mut mac, &mut phone);
-        let r = phone
-            .rules()
-            .unwrap()
-            .into_iter()
-            .find(|r| r.account == Some(work))
-            .unwrap();
-        assert_eq!(
-            (r.value.as_str(), r.matched, r.last_run),
-            ("@acme.com", 2, Some(1000))
-        );
+        store.remove_account(a).unwrap();
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -17773,12 +17364,6 @@ From: <help@bank.example>\r\n\r\nHi";
         ] {
             store.set_setting(&key, "x").unwrap();
         }
-        store
-            .set_setting(
-                crate::rules::NOT_NOW,
-                &format!("{} rule-a\n{} rule-b", a.0, b.0),
-            )
-            .unwrap();
 
         store.start_removing_account(a).unwrap();
         // Gone from the lists, the search and the accounts at once.
@@ -17855,10 +17440,6 @@ From: <help@bank.example>\r\n\r\nHi";
         assert_eq!(
             store.setting(&format!("notify.loud.{}", a.0)).unwrap(),
             None
-        );
-        assert_eq!(
-            store.setting(crate::rules::NOT_NOW).unwrap().as_deref(),
-            Some(format!("{} rule-b", b.0).as_str())
         );
     }
 

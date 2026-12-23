@@ -2535,7 +2535,7 @@ pub async fn watch_timed(
                         },
                     )
                     .await?;
-                if crate::rules::after_sync(&store, account, &mut report)? {
+                if crate::blocked::after_sync(&store, account, &mut report)? {
                     dropped(crate::pending::send(&mut conn, &store, account).await?);
                 }
                 inbox_more = report.more;
