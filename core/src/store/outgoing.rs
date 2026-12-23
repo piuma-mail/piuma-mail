@@ -1,0 +1,601 @@
+//! The outbox, and drafts waiting on this device to be saved on the
+//! server.
+
+use rusqlite::{params, OptionalExtension};
+
+use super::folders::list;
+use super::{Result, Store};
+use crate::model::AccountId;
+use crate::outbox::{Outgoing, Waiting};
+use crate::smtp::{Draft, OutgoingFile, Ready};
+
+/// A draft saved on this device while its server could not be reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingDraft {
+    pub id: i64,
+    pub account: AccountId,
+    /// The message as built, ready to append.
+    pub raw: Vec<u8>,
+    pub message_id: String,
+    /// The copy on the server it replaces: (account, mailbox, uid).
+    pub earlier: Option<(AccountId, String, u32)>,
+    /// The signature picked by hand, as the draft setting keeps it.
+    pub signature: Option<String>,
+}
+
+impl Store {
+    /// Keeps a message to send once the server can be reached. Returns
+    /// its id in the outbox.
+    pub fn queue_outgoing(&self, out: &Outgoing, queued_at: i64) -> Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        let id = insert_outgoing(&tx, out, queued_at)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Puts the read receipt for a kept message in the outbox and answers
+    /// it as sent, in one go: taken back out with the message should the
+    /// person delete it there. None, and nothing queued, when the message
+    /// was answered already (a second tap, or another window): a receipt
+    /// never goes twice.
+    pub fn queue_receipt(
+        &self,
+        out: &Outgoing,
+        queued_at: i64,
+        mailbox: &str,
+        uid: u32,
+    ) -> Result<Option<i64>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let answer: Option<i64> = tx
+            .query_row(
+                "SELECT receipt FROM message_asks
+                  WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
+                params![out.account.0, mailbox, uid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if answer != Some(crate::mdn::Answer::Unanswered.code()) {
+            return Ok(None);
+        }
+        let id = insert_outgoing(&tx, out, queued_at)?;
+        tx.execute(
+            "UPDATE message_asks SET receipt = ?4, receipt_id = ?5
+              WHERE account = ?1 AND mailbox = ?2 AND uid = ?3",
+            params![
+                out.account.0,
+                mailbox,
+                uid,
+                crate::mdn::Answer::Sent.code(),
+                out.ready.message_id
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// The outbox, oldest first: one account's, or every account's.
+    pub fn outbox(&self, account: Option<AccountId>) -> Result<Vec<Waiting>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, account, to_list, subject, body, queued_at, error, send_at, state, undo,
+                    redirect
+               FROM outbox
+              WHERE (?1 IS NULL OR account = ?1) AND state NOT IN ('unfiled', 'filing')
+              ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![account.map(|a| a.0)], |r| {
+            Ok(Waiting {
+                id: r.get(0)?,
+                account: AccountId(r.get(1)?),
+                to: list(&r.get::<_, String>(2)?),
+                subject: r.get(3)?,
+                body: r.get(4)?,
+                queued_at: r.get(5)?,
+                error: r.get(6)?,
+                send_at: r.get(7)?,
+                state: crate::outbox::State::from_column(&r.get::<_, String>(8)?),
+                undo: r.get(9)?,
+                redirect: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A message in the outbox, whole, with its files and signature.
+    pub fn outgoing(&self, id: i64) -> Result<Option<Outgoing>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT account, from_name, from_email, to_list, cc_list, bcc_list, subject,
+                        body, in_reply_to, refs, signature, message_id, mail_from,
+                        recipients, raw, saved_mailbox, saved_uid, send_at, marks, undo,
+                        plain_text, read_receipt, high_priority, redirect
+                   FROM outbox WHERE id = ?1",
+                params![id],
+                |r| {
+                    let saved = match (r.get::<_, Option<String>>(15)?, r.get(16)?) {
+                        (Some(mailbox), Some(uid)) => Some((mailbox, uid)),
+                        _ => None,
+                    };
+                    Ok((
+                        AccountId(r.get(0)?),
+                        Draft {
+                            from_name: r.get(1)?,
+                            from_email: r.get(2)?,
+                            to: list(&r.get::<_, String>(3)?),
+                            cc: list(&r.get::<_, String>(4)?),
+                            bcc: list(&r.get::<_, String>(5)?),
+                            subject: r.get(6)?,
+                            body: r.get(7)?,
+                            in_reply_to: r.get(8)?,
+                            references: list(&r.get::<_, String>(9)?),
+                            marks: crate::rich::decode(&r.get::<_, String>(18)?),
+                            plain_text: r.get(20)?,
+                            read_receipt: r.get(21)?,
+                            high_priority: r.get(22)?,
+                            ..Draft::default()
+                        },
+                        r.get::<_, Option<i64>>(10)?,
+                        Ready {
+                            message_id: r.get(11)?,
+                            from: r.get(12)?,
+                            recipients: list(&r.get::<_, String>(13)?),
+                            raw: r.get(14)?,
+                        },
+                        saved,
+                        r.get::<_, Option<i64>>(17)?,
+                        r.get::<_, bool>(19)?,
+                        r.get::<_, bool>(23)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((account, mut draft, signature, ready, saved, send_at, undo, redirect)) = row
+        else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare(
+            "SELECT name, mime, data FROM outbox_file WHERE outbox = ?1 ORDER BY position",
+        )?;
+        draft.files = stmt
+            .query_map(params![id], |r| {
+                Ok(OutgoingFile {
+                    name: r.get(0)?,
+                    mime: r.get(1)?,
+                    data: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT cid, name, mime, data FROM outbox_image WHERE outbox = ?1 ORDER BY position",
+        )?;
+        draft.images = stmt
+            .query_map(params![id], |r| {
+                Ok(crate::compose_image::InlineImage {
+                    cid: r.get(0)?,
+                    name: r.get(1)?,
+                    mime: r.get(2)?,
+                    data: r.get(3)?,
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        if let Some(sid) = signature {
+            draft.signature = self.signature(sid)?;
+        }
+        draft.date = send_at;
+        Ok(Some(Outgoing {
+            account,
+            draft,
+            ready,
+            saved,
+            send_at,
+            undo,
+            redirect,
+        }))
+    }
+
+    /// Takes a message out of the outbox: sent, or taken back to edit.
+    /// Keeps a draft on this device until its server can be reached, in
+    /// place of the waiting draft [replace] when given (whose server copy
+    /// it then keeps replacing). Returns its id.
+    pub fn keep_waiting_draft(
+        &self,
+        draft: &WaitingDraft,
+        replace: Option<i64>,
+        now: i64,
+    ) -> Result<i64> {
+        let (ea, em, eu) = match &draft.earlier {
+            Some((a, m, u)) => (Some(a.0), Some(m.as_str()), Some(*u)),
+            None => (None, None, None),
+        };
+        if let Some(id) = replace {
+            let changed = self.conn.execute(
+                "UPDATE draft_waiting SET raw = ?2, message_id = ?3, signature = ?4, saved_at = ?5
+                  WHERE id = ?1",
+                params![id, draft.raw, draft.message_id, draft.signature, now],
+            )?;
+            if changed > 0 {
+                return Ok(id);
+            }
+        }
+        self.conn.execute(
+            "INSERT INTO draft_waiting (account, raw, message_id, earlier_account, earlier_mailbox,
+                                        earlier_uid, signature, saved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                draft.account.0,
+                draft.raw,
+                draft.message_id,
+                ea,
+                em,
+                eu,
+                draft.signature,
+                now
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// One draft waiting on this device.
+    pub fn waiting_draft(&self, id: i64) -> Result<Option<WaitingDraft>> {
+        Ok(self.waiting_drafts_where("id = ?1", id)?.pop())
+    }
+
+    /// An account's drafts waiting on this device, oldest first.
+    pub fn waiting_drafts(&self, account: AccountId) -> Result<Vec<WaitingDraft>> {
+        self.waiting_drafts_where("account = ?1", account.0)
+    }
+
+    fn waiting_drafts_where(&self, filter: &str, value: i64) -> Result<Vec<WaitingDraft>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, account, raw, message_id, earlier_account, earlier_mailbox, earlier_uid,
+                    signature
+               FROM draft_waiting WHERE {filter} ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(params![value], |r| {
+            let earlier = match (
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<u32>>(6)?,
+            ) {
+                (Some(a), Some(m), Some(u)) => Some((AccountId(a), m, u)),
+                _ => None,
+            };
+            Ok(WaitingDraft {
+                id: r.get(0)?,
+                account: AccountId(r.get(1)?),
+                raw: r.get(2)?,
+                message_id: r.get(3)?,
+                earlier,
+                signature: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Forgets a draft that waited on this device.
+    pub fn drop_waiting_draft(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM draft_waiting WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Deletes a message from the outbox, whatever its state. Only for a
+    /// row nobody can be sending; the app takes rows with [Self::take_outgoing].
+    pub fn drop_outgoing(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM outbox WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Where a message of the outbox stands (its `state`), or None when it
+    /// is not there.
+    pub fn outgoing_state(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT state FROM outbox WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Takes a message out of the outbox, to edit or delete it: only one
+    /// nobody is sending, and not yet sent. None when it can't be taken;
+    /// [Self::outgoing_state] then says why.
+    pub fn take_outgoing(&self, id: i64) -> Result<Option<Outgoing>> {
+        let Some(out) = self.outgoing(id)? else {
+            return Ok(None);
+        };
+        // An unknown row may be taken: the person was told it may have
+        // gone, and decides. Only the engine never resends one on its own
+        // while its sender could still finish (see [Self::settle_unknown]).
+        let taken = self.conn.execute(
+            "DELETE FROM outbox WHERE id = ?1 AND state IN ('queued', 'refused', 'unknown')",
+            params![id],
+        )?;
+        if taken == 1 {
+            // A read receipt taken out of the outbox was not sent: its
+            // message counts as declined, and offers none again.
+            self.conn.execute(
+                "UPDATE message_asks SET receipt = ?2, receipt_id = NULL WHERE receipt_id = ?1",
+                params![out.ready.message_id, crate::mdn::Answer::Declined.code()],
+            )?;
+        }
+        Ok((taken == 1).then_some(out))
+    }
+
+    /// Claims a waiting message whose time has come, for sender `me`:
+    /// true when this call won it. Two senders, in one process or two,
+    /// can't both win.
+    pub fn claim_outgoing(&self, id: i64, me: &str, now: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET state = 'sending', claim = ?2, claimed_at = ?3
+              WHERE id = ?1 AND state = 'queued' AND (send_at IS NULL OR send_at <= ?3)",
+            params![id, me, now],
+        )? == 1)
+    }
+
+    /// Claims a sent message whose copy for Sent is still to file.
+    pub fn claim_unfiled(&self, id: i64, me: &str, now: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET state = 'filing', claim = ?2, claimed_at = ?3
+              WHERE id = ?1 AND state = 'unfiled'",
+            params![id, me, now],
+        )? == 1)
+    }
+
+    /// An account's waiting messages whose time has come, oldest first.
+    pub fn due_outgoing(&self, account: AccountId, now: i64) -> Result<Vec<i64>> {
+        self.outgoing_ids(
+            "account = ?1 AND state = 'queued' AND (send_at IS NULL OR send_at <= ?2)",
+            params![account.0, now],
+        )
+    }
+
+    /// An account's sent messages whose copy for Sent is still to file.
+    pub fn unfiled_outgoing(&self, account: AccountId) -> Result<Vec<i64>> {
+        self.outgoing_ids("account = ?1 AND state = 'unfiled'", params![account.0])
+    }
+
+    /// An account's messages that may have gone.
+    pub fn unknown_outgoing(&self, account: AccountId) -> Result<Vec<i64>> {
+        self.outgoing_ids("account = ?1 AND state = 'unknown'", params![account.0])
+    }
+
+    fn outgoing_ids(&self, filter: &str, values: impl rusqlite::Params) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT id FROM outbox WHERE {filter} ORDER BY id"))?;
+        let ids = stmt.query_map(values, |r| r.get(0))?;
+        Ok(ids.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Claims of other senders not renewed since `before` (a sender
+    /// renews its claim while it works, see `outbox::HEARTBEAT`) belong to
+    /// a sender that died or stalled: a message being sent may have gone,
+    /// so it becomes unknown, keeping who claimed it and when, and is
+    /// never queued again while that sender could still finish (see
+    /// [Self::settle_unknown]); a Sent copy being filed goes back to
+    /// unfiled.
+    pub fn expire_claims(&self, account: AccountId, me: &str, before: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET state = 'unknown'
+              WHERE account = ?1 AND state = 'sending'
+                AND (claim IS NULL OR claim <> ?2) AND claimed_at < ?3",
+            params![account.0, me, before],
+        )?;
+        self.conn.execute(
+            "UPDATE outbox SET state = 'unfiled', claim = NULL
+              WHERE account = ?1 AND state = 'filing'
+                AND (claim IS NULL OR claim <> ?2) AND claimed_at < ?3",
+            params![account.0, me, before],
+        )?;
+        Ok(())
+    }
+
+    /// Renews the claim `me` holds on a message it is working on.
+    pub fn touch_claim(&self, id: i64, me: &str, now: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET claimed_at = ?3 WHERE id = ?1 AND claim = ?2",
+            params![id, me, now],
+        )?;
+        Ok(())
+    }
+
+    /// Why a message of the outbox was refused, or why it may have gone.
+    pub fn outgoing_error(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT error FROM outbox WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    /// Who claims a message of the outbox, and when they last said so.
+    pub fn outgoing_claim(&self, id: i64) -> Result<Option<(String, i64)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT claim, claimed_at FROM outbox WHERE id = ?1 AND claim IS NOT NULL",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The server took the message `me` claimed: it leaves the outbox,
+    /// or, when its copy is not in Sent yet, stays out of sight to be filed.
+    /// Should the row no longer be ours (taken from a sender silent for
+    /// long, then queued again), it went all the same: it must not go
+    /// again, so a waiting or refused row of it is settled too; one
+    /// another sender has claimed meanwhile can't be stopped any more.
+    pub fn sent_outgoing(&self, id: i64, me: &str, filed: bool) -> Result<()> {
+        let ours = if filed {
+            self.conn.execute(
+                "DELETE FROM outbox WHERE id = ?1 AND claim = ?2",
+                params![id, me],
+            )?
+        } else {
+            self.conn.execute(
+                "UPDATE outbox SET state = 'unfiled', claim = NULL, error = NULL
+                  WHERE id = ?1 AND claim = ?2",
+                params![id, me],
+            )?
+        };
+        if ours > 0 {
+            return Ok(());
+        }
+        let settled = if filed {
+            self.conn.execute(
+                "DELETE FROM outbox WHERE id = ?1 AND state IN ('queued', 'unknown', 'refused')",
+                params![id],
+            )?
+        } else {
+            self.conn.execute(
+                "UPDATE outbox SET state = 'unfiled', claim = NULL, error = NULL
+                  WHERE id = ?1 AND state IN ('queued', 'unknown', 'refused')",
+                params![id],
+            )?
+        };
+        if settled == 0 && self.outgoing_state(id)?.is_some() {
+            crate::feedback::log(
+                crate::feedback::Level::Warn,
+                "outbox",
+                "a message went while another sender held it",
+            );
+        }
+        Ok(())
+    }
+
+    /// Puts back a message `me` claimed but could not send now (offline, a
+    /// 4xx, a refused password): it waits again.
+    pub fn release_outgoing(&self, id: i64, me: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET state = 'queued', claim = NULL WHERE id = ?1 AND claim = ?2",
+            params![id, me],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps why the server refused a message `me` claimed; it stays until
+    /// the person opens or deletes it.
+    pub fn refused_outgoing(&self, id: i64, me: &str, reason: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET state = 'refused', error = ?3, claim = NULL
+              WHERE id = ?1 AND claim = ?2",
+            params![id, me, reason],
+        )?;
+        Ok(())
+    }
+
+    /// A message `me` claimed may have gone: it waits for the person.
+    pub fn uncertain_outgoing(&self, id: i64, me: &str, detail: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET state = 'unknown', error = ?3, claim = NULL
+              WHERE id = ?1 AND claim = ?2",
+            params![id, me, detail],
+        )?;
+        Ok(())
+    }
+
+    /// The server told whether a message that may have gone did: sent, it
+    /// leaves the outbox; not sent, it waits again, but only when no
+    /// sender could still be sending it: one settled by its own sender
+    /// (no claim left), or whose sender has said nothing since
+    /// `quiet_before`. A sender that only seemed dead may still finish,
+    /// and the server would then have it twice.
+    pub fn settle_unknown(&self, id: i64, sent: bool, quiet_before: i64) -> Result<()> {
+        if sent {
+            self.conn.execute(
+                "DELETE FROM outbox WHERE id = ?1 AND state = 'unknown'",
+                params![id],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE outbox SET state = 'queued', error = NULL, claim = NULL
+                  WHERE id = ?1 AND state = 'unknown'
+                    AND (claim IS NULL OR claimed_at < ?2)",
+                params![id, quiet_before],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The person asks to send a message of the outbox again now: waiting,
+    /// refused or maybe sent, it goes back in the queue, due at once. Not
+    /// one a sender holds. Returns whether it was there to retry.
+    pub fn retry_outgoing(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET state = 'queued', error = NULL, send_at = NULL, undo = 0
+              WHERE id = ?1 AND claim IS NULL AND state IN ('queued', 'refused', 'unknown')",
+            params![id],
+        )? == 1)
+    }
+
+    /// Keeps the message as it went (dated when it went), for its Sent copy.
+    pub fn set_outgoing_raw(&self, id: i64, me: &str, raw: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE outbox SET raw = ?3 WHERE id = ?1 AND claim = ?2",
+            params![id, me, raw],
+        )?;
+        Ok(())
+    }
+}
+
+/// Writes a message into the outbox, within the caller's transaction.
+fn insert_outgoing(tx: &rusqlite::Transaction, out: &Outgoing, queued_at: i64) -> Result<i64> {
+    let json = |v: &Vec<String>| serde_json::to_string(v).unwrap_or_default();
+    let d = &out.draft;
+    tx.execute(
+        "INSERT INTO outbox (account, from_name, from_email, to_list, cc_list, bcc_list,
+             subject, body, in_reply_to, refs, signature, message_id, mail_from,
+             recipients, raw, saved_mailbox, saved_uid, queued_at, send_at, marks, undo,
+             plain_text, read_receipt, high_priority, redirect)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+             ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+        params![
+            out.account.0,
+            d.from_name,
+            d.from_email,
+            json(&d.to),
+            json(&d.cc),
+            json(&d.bcc),
+            d.subject,
+            d.body,
+            d.in_reply_to,
+            json(&d.references),
+            d.signature.as_ref().map(|s| s.id),
+            out.ready.message_id,
+            out.ready.from,
+            json(&out.ready.recipients),
+            out.ready.raw,
+            out.saved.as_ref().map(|s| s.0.as_str()),
+            out.saved.as_ref().map(|s| s.1),
+            queued_at,
+            out.send_at,
+            crate::rich::encode(&d.marks).unwrap_or_default(),
+            out.undo,
+            d.plain_text,
+            d.read_receipt,
+            d.high_priority,
+            out.redirect,
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    for (i, f) in d.files.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO outbox_file (outbox, position, name, mime, data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, i as i64, f.name, f.mime, f.data],
+        )?;
+    }
+    for (i, image) in d.images.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO outbox_image (outbox, position, cid, name, mime, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, i as i64, image.cid, image.name, image.mime, image.data],
+        )?;
+    }
+    Ok(id)
+}

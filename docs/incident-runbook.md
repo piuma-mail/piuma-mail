@@ -74,7 +74,7 @@ a new release, N+1. Do not delete the bad release's tag to "go back": apps that 
    **canary** first if there is any doubt, then beta.
 3. **Database schema**: the bad release may have migrated users' databases. The next release opens
    them as they are:
-   - Never remove, reorder or edit an entry of `MIGRATIONS` in `core/src/store.rs` once it shipped:
+   - Never remove, reorder or edit an entry of `MIGRATIONS` in `core/src/store/schema.rs` once it shipped:
      databases already at that version would skip a different step. Undo a change with a **new**
      migration.
    - Migrations stay additive (new tables, new columns with defaults). An older build opening a newer
