@@ -55,6 +55,13 @@ class _AwayPageState extends State<AwayPage> {
   bool _madeSubject = false;
   bool _madeBody = false;
 
+  /// The message as the server last took it: the switch and the days go
+  /// back to it when a change can't be sent.
+  AwayMessage _kept = const AwayMessage();
+
+  /// Changes sent are numbered: only the last one says how things end.
+  int _sent = 0;
+
   /// What the server said no to, in words.
   String? _problem;
   Timer? _saveTimer;
@@ -108,6 +115,7 @@ class _AwayPageState extends State<AwayPage> {
     final msg = m;
     setState(() {
       _loaded = true;
+      _kept = msg;
       _on = msg.on;
       _start = msg.start;
       _end = msg.end;
@@ -174,14 +182,16 @@ class _AwayPageState extends State<AwayPage> {
     body: _body.text.trim(),
   );
 
-  /// Sends what is set to the server, one change after the other.
+  /// Sends what is set to the server, one change after the other. When
+  /// that fails the switch and the days go back to what the server has;
+  /// what was typed stays, and goes with the next change.
   Future<void> _push() {
     _saveTimer?.cancel();
     final message = _message;
     final l = _l;
+    final turn = ++_sent;
     return _saving = _saving.then((_) async {
       String? problem;
-      var on = message.on;
       try {
         final saved = await widget.source.setAwayMessage(
           widget.account.id,
@@ -189,24 +199,26 @@ class _AwayPageState extends State<AwayPage> {
         );
         switch (saved) {
           case AwaySaved.saved:
-            break;
+            _kept = message;
           case AwaySaved.otherFilters:
-            on = false;
+            _kept = message.copyWith(on: false);
             problem = l.awayOtherFilters;
           case AwaySaved.unsupported:
-            on = false;
+            _kept = message.copyWith(on: false);
             problem = l.awayUnsupported;
         }
       } catch (_) {
         problem = l.awayOffline;
-        // Turning on that did not happen stays off.
-        if (message.on) on = false;
       }
-      if (!mounted) return;
+      if (!mounted || turn != _sent) return;
       setState(() {
         _problem = problem;
-        if (_on == message.on) _on = on;
+        if (problem == null) return;
+        _on = _kept.on;
+        _start = _kept.start;
+        _end = _kept.end;
       });
+      if (problem != null) _refill();
     });
   }
 
@@ -301,6 +313,7 @@ class _AwayPageState extends State<AwayPage> {
           _Group(
             children: [
               _Row(
+                vertical: 8 - PiumaSwitch.room,
                 child: Row(
                   children: [
                     Expanded(
@@ -356,7 +369,7 @@ class _AwayPageState extends State<AwayPage> {
                   label: l.awayMessage,
                   lines: true,
                   style: PiumaType.body.copyWith(
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     height: 1.5,
                     color: c.muted,
                   ),
@@ -378,7 +391,7 @@ class _AwayPageState extends State<AwayPage> {
             onTap: widget.onBack,
           ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 18 - SettingsBackLink.room),
         Semantics(
           header: true,
           child: Text(
@@ -399,24 +412,29 @@ class _AwayPageState extends State<AwayPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
-                  vertical: 14,
+                  vertical: 14 - PiumaSwitch.room,
                 ),
                 child: Row(
                   children: [
                     Expanded(
                       child: ExcludeSemantics(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              l.awayTitle,
-                              style: PiumaType.body.copyWith(color: c.fg),
-                            ),
-                            Text(
-                              l.awayNote,
-                              style: PiumaType.small.copyWith(color: c.muted),
-                            ),
-                          ],
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: PiumaSwitch.room,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                l.awayTitle,
+                                style: PiumaType.body.copyWith(color: c.fg),
+                              ),
+                              Text(
+                                l.awayNote,
+                                style: PiumaType.small.copyWith(color: c.muted),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -433,7 +451,7 @@ class _AwayPageState extends State<AwayPage> {
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
-                  vertical: 14,
+                  vertical: 14 - _DayChip.room,
                 ),
                 decoration: BoxDecoration(
                   border: Border(top: BorderSide(color: c.line)),
@@ -540,17 +558,23 @@ class _Group extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.child, this.onTap, this.semanticLabel});
+  const _Row({
+    required this.child,
+    this.onTap,
+    this.semanticLabel,
+    this.vertical = 8,
+  });
   final Widget child;
   final VoidCallback? onTap;
   final String? semanticLabel;
+  final double vertical;
 
   @override
   Widget build(BuildContext context) {
     final content = ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 52),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: EdgeInsets.symmetric(horizontal: 16, vertical: vertical),
         child: Align(alignment: AlignmentDirectional.centerStart, child: child),
       ),
     );
@@ -593,6 +617,10 @@ class _DayChip extends StatelessWidget {
     this.muted = false,
   });
 
+  /// The empty room above and below the chip, inside its target.
+  static const room = (PiumaTouch.target - _height) / 2;
+  static const _height = 30.0;
+
   final String text;
   final String label;
   final VoidCallback onTap;
@@ -604,9 +632,10 @@ class _DayChip extends StatelessWidget {
     return PiumaPressable(
       onTap: onTap,
       semanticLabel: label,
+      target: PiumaTouch.target,
       child: ExcludeSemantics(
         child: Container(
-          height: 30,
+          height: _height,
           padding: const EdgeInsets.symmetric(horizontal: 10),
           alignment: Alignment.center,
           decoration: BoxDecoration(
@@ -689,7 +718,7 @@ class _BoxedState extends State<_Boxed> {
         focusNode: _focus,
         lines: widget.lines,
         style: PiumaType.body.copyWith(
-          fontSize: 14,
+          fontSize: PiumaFontSize.medium,
           height: widget.lines ? 1.55 : 1.4,
           color: c.fg,
         ),

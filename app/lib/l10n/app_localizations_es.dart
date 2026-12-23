@@ -1769,6 +1769,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get newslettersEmpty => 'Sin boletines';
 
   @override
+  String get newslettersFailed => 'No se pudieron mostrar tus boletines.';
+
+  @override
   String newslettersToRead(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -1940,6 +1943,9 @@ class AppLocalizationsEs extends AppLocalizations {
       'Paquetes, gastos, viajes y más aparecen aquí, leídos en este dispositivo desde sus correos.';
 
   @override
+  String get vaultFailed => 'No se pudo mostrar tu Bóveda.';
+
+  @override
   String get folderAttachments => 'Adjuntos';
 
   @override
@@ -2024,6 +2030,9 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get attachmentsEmpty =>
       'Los archivos que recibes aparecen aquí, de todas las cuentas.';
+
+  @override
+  String get attachmentsFailed => 'No se pudieron mostrar tus archivos.';
 
   @override
   String attachmentsNoMatch(String query) {

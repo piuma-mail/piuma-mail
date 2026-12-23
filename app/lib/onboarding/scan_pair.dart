@@ -58,9 +58,6 @@ class ScanPairScreen extends StatefulWidget {
 enum _Scan { intro, camera, password }
 
 class _ScanPairScreenState extends State<ScanPairScreen> {
-  /// Keeps the camera on as the page around it finishes entering, instead
-  /// of starting it a second time.
-  final _cameraKey = GlobalKey();
   _Scan _step = _Scan.intro;
   ScannedPair? _code;
   final _password = TextEditingController();
@@ -414,7 +411,7 @@ class _ScanPairScreenState extends State<ScanPairScreen> {
   }
 
   Widget _cameraScanner(BuildContext context, ValueChanged<ScannedPair> on) =>
-      _CameraScanner(key: _cameraKey, source: widget.source, onCode: on);
+      _CameraScanner(source: widget.source, onCode: on);
 
   Widget _passwordStep(BuildContext context) {
     final c = PiumaTheme.of(context);
@@ -629,7 +626,7 @@ class _Corners extends CustomPainter {
 
 /// The back camera's picture, read for a code a few times a second.
 class _CameraScanner extends StatefulWidget {
-  const _CameraScanner({super.key, required this.source, required this.onCode});
+  const _CameraScanner({required this.source, required this.onCode});
   final MailSource source;
   final ValueChanged<ScannedPair> onCode;
 

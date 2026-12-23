@@ -13,6 +13,7 @@ import '../mail/mail_source.dart';
 import '../widgets/button.dart';
 import '../widgets/text_field.dart';
 import '../widgets/bidi.dart';
+import 'saving.dart';
 
 /// The `file_selector` type group for signature logos, with iOS UTIs so
 /// `file_selector_ios` never throws `ArgumentError`.
@@ -79,6 +80,9 @@ class SignaturesPageState extends State<SignaturesPage> {
   }
 
   List<MailSignature>? _all;
+
+  /// The signatures changed here: one that can't be saved goes back.
+  final _saving = <int, SavedSetting<MailSignature>>{};
   late int? _openId = widget.initial;
 
   /// On the desktop, the templates fill the right side instead of a
@@ -153,10 +157,12 @@ class SignaturesPageState extends State<SignaturesPage> {
   }
 
   Future<void> _load({int? open}) async {
+    _reads++;
+    final before = _settled();
     final all = await widget.source.signatures();
     if (!mounted) return;
     setState(() {
-      _all = all;
+      _take(all, before);
       final want = open ?? _openId;
       _openId = all.any((s) => s.id == want) ? want : all.firstOrNull?.id;
     });
@@ -184,12 +190,17 @@ class SignaturesPageState extends State<SignaturesPage> {
   void _fill() {
     final s = _open;
     _filling = true;
-    _label.text = s?.label ?? '';
-    _name.text = s?.name ?? '';
-    _role.text = s?.role ?? '';
-    _company.text = s?.company ?? '';
-    _phone.text = s?.phone ?? '';
-    _website.text = s?.website ?? '';
+    for (final (field, text) in [
+      (_label, s?.label),
+      (_name, s?.name),
+      (_role, s?.role),
+      (_company, s?.company),
+      (_phone, s?.phone),
+      (_website, s?.website),
+    ]) {
+      // Left alone when it says that already: the caret stays.
+      if (field.text != (text ?? '')) field.text = text ?? '';
+    }
     _filling = false;
   }
 
@@ -197,6 +208,15 @@ class SignaturesPageState extends State<SignaturesPage> {
     if (_filling) return;
     final s = _open;
     if (s == null) return;
+    // Only the caret moved.
+    if (_label.text == s.label &&
+        _name.text == s.name &&
+        _role.text == s.role &&
+        _company.text == s.company &&
+        _phone.text == s.phone &&
+        _website.text == s.website) {
+      return;
+    }
     _save(
       s.copyWith(
         label: _label.text,
@@ -209,14 +229,74 @@ class SignaturesPageState extends State<SignaturesPage> {
     );
   }
 
-  /// Saves at once: there is no Save button, as in the mockup.
+  /// Saves at once: there is no Save button, as in the mockup. One that
+  /// can't be saved goes back as it was, its fields too.
   Future<void> _save(MailSignature s) async {
-    setState(() {
-      _all = [for (final x in _all!) x.id == s.id ? s : x];
-    });
-    await widget.source.saveSignature(s);
+    final setting = _saving[s.id] ??= SavedSetting(
+      _all!.firstWhere((x) => x.id == s.id),
+    );
+    var saved = false, shown = false;
+    await setting.change(
+      context,
+      s,
+      setState: (change) {
+        setState(() {
+          change();
+          _all = [for (final x in _all!) x.id == s.id ? setting.value : x];
+        });
+        // After the change itself, it went back, or came to be kept after
+        // all. Whatever is typed is a change of its own, so nothing typed
+        // since is lost.
+        if (shown && s.id == _openId) _fill();
+        shown = true;
+      },
+      save: (s) async {
+        await widget.source.saveSignature(s);
+        saved = true;
+      },
+    );
     // Jobs taken from another signature show at once.
-    if (s.forNew || s.forReplies) await _load();
+    if (saved && (s.forNew || s.forReplies)) _stale = true;
+    if (_stale && mounted) await _refresh();
+  }
+
+  /// Another signature may have lost a job to one saved here.
+  bool _stale = false;
+
+  /// Reads are numbered: only the last one counts.
+  int _reads = 0;
+
+  /// The signatures with nothing on its way to the store, and how many
+  /// times each was changed.
+  Map<int, int> _settled() => {
+    for (final MapEntry(key: id, value: setting) in _saving.entries)
+      if (!setting.saving) id: setting.changes,
+  };
+
+  /// Shows [all] as read, apart from the signatures changed or being saved
+  /// since [before]: the read may be older than they are. Those wait for the
+  /// read that follows their own save.
+  void _take(List<MailSignature> all, Map<int, int> before) {
+    _saving.removeWhere(
+      (id, setting) => !setting.saving && before[id] == setting.changes,
+    );
+    _all = [for (final x in all) _saving[x.id]?.value ?? x];
+    _stale = _saving.isNotEmpty;
+  }
+
+  /// Reads the signatures again, some of which may still be typed in.
+  Future<void> _refresh() async {
+    final read = ++_reads;
+    final before = _settled();
+    final List<MailSignature> all;
+    try {
+      all = await widget.source.signatures();
+    } catch (_) {
+      // They show as they were.
+      return;
+    }
+    if (!mounted || read != _reads) return;
+    setState(() => _take(all, before));
   }
 
   Future<void> _create() async {
@@ -229,15 +309,19 @@ class SignaturesPageState extends State<SignaturesPage> {
     );
     final first = taken.isEmpty;
     final mine = accounts.firstWhere((a) => a.id == account);
-    final id = await widget.source.saveSignature(
-      MailSignature(
-        accountId: account,
-        label: l.newSignatureLabel,
-        name: mine.senderName,
-        forNew: first,
-        forReplies: first,
-      ),
-    );
+    int? id;
+    final saved = await trySaving(context, () async {
+      id = await widget.source.saveSignature(
+        MailSignature(
+          accountId: account,
+          label: l.newSignatureLabel,
+          name: mine.senderName,
+          forNew: first,
+          forReplies: first,
+        ),
+      );
+    });
+    if (!saved || !mounted) return;
     await _load(open: id);
     if (mounted) {
       setState(() {
@@ -248,7 +332,11 @@ class SignaturesPageState extends State<SignaturesPage> {
   }
 
   Future<void> _delete(MailSignature s) async {
-    await widget.source.deleteSignature(s.id);
+    final deleted = await trySaving(
+      context,
+      () => widget.source.deleteSignature(s.id),
+    );
+    if (!deleted || !mounted) return;
     _openId = null;
     _editing = false;
     await _load();
@@ -262,7 +350,9 @@ class SignaturesPageState extends State<SignaturesPage> {
       final logo = await widget.source.shrinkLogo(await file.readAsBytes());
       if (!mounted) return;
       setState(() => _logoError = null);
-      _save(s.copyWith(logo: logo));
+      // As it is now: its text may have changed while the logo was picked.
+      final now = _all?.where((x) => x.id == s.id).firstOrNull;
+      if (now != null) unawaited(_save(now.copyWith(logo: logo)));
     } on LogoException catch (e) {
       if (!mounted) return;
       setState(

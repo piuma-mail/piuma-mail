@@ -35,6 +35,27 @@ mixin AccountData<W extends StatefulWidget, D> on State<W> {
   /// was shown already, and only since the account last changed.
   int _asked = 0, _shown = 0;
 
+  /// The latest read that failed.
+  int _failedAt = 0;
+
+  /// The latest read was a failure. What another one read stays shown, or
+  /// shows if it answers only now; a page with nothing to show says so
+  /// (`LoadFailed`), never that there is nothing: that may be out of date.
+  bool get failed => _failedAt > _shown;
+
+  /// Reads again. A failure stays said until something answers, so the
+  /// page never passes through its empty state on the way. Asked again
+  /// before it answers, it is the same read.
+  void retry() {
+    if (_retrying != null) return;
+    final read = _retrying = _load();
+    read.whenComplete(() {
+      if (identical(_retrying, read)) _retrying = null;
+    });
+  }
+
+  Future<void>? _retrying;
+
   @override
   void initState() {
     super.initState();
@@ -59,6 +80,7 @@ mixin AccountData<W extends StatefulWidget, D> on State<W> {
     _source = source;
     _account = account;
     _shown = _asked;
+    _retrying = null;
     data = kept[_source]?[_account];
     _changes?.cancel();
     _changes = _source.changes.listen((_) => _load());
@@ -68,7 +90,15 @@ mixin AccountData<W extends StatefulWidget, D> on State<W> {
   Future<void> _load() async {
     final (source, account) = (_source, _account);
     final asked = ++_asked;
-    final all = await read(source, account);
+    final D all;
+    try {
+      all = await read(source, account);
+    } catch (_) {
+      if (mounted && asked > _shown && asked > _failedAt) {
+        setState(() => _failedAt = asked);
+      }
+      return;
+    }
     // Closed meanwhile: a page opened since may have kept something newer.
     if (!mounted || asked <= _shown) return;
     _shown = asked;

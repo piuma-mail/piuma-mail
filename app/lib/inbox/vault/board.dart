@@ -94,7 +94,7 @@ class _VaultBoardState extends State<VaultBoard>
                         ),
                       ),
                     ),
-                    if (cards != null)
+                    if (cards != null && !(failed && v.isEmpty))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 2),
                         child: Text(
@@ -109,7 +109,9 @@ class _VaultBoardState extends State<VaultBoard>
                   ],
                 ),
                 const SizedBox(height: PiumaSpace.s20),
-                if (cards != null && v.isEmpty)
+                if (failed && v.isEmpty)
+                  LoadFailed(text: l.vaultFailed, onRetry: retry)
+                else if (cards != null && v.isEmpty)
                   Text(
                     l.vaultEmpty,
                     style: PiumaType.body.copyWith(color: c.muted),

@@ -11,8 +11,10 @@ import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/links.dart';
+import '../widgets/load_failed.dart';
 import 'account_data.dart';
 import 'attach_preview.dart';
+import 'civil_date.dart';
 import 'vault.dart' show FilterPill, ZoneTile;
 import 'risky_file.dart';
 import 'thumb_cache.dart';
@@ -103,11 +105,7 @@ String attachmentsStatus(AppLocalizations l, int fresh) =>
 
 /// "today", "yesterday", the weekday this week, else "Oct 3".
 String fileWhen(AppLocalizations l, DateTime at, DateTime now, String locale) {
-  final days = DateTime(
-    now.year,
-    now.month,
-    now.day,
-  ).difference(DateTime(at.year, at.month, at.day)).inDays;
+  final days = civilDaysBetween(at, now);
   if (days <= 0) return l.dayToday;
   if (days == 1) return l.dayYesterday;
   if (days < 7) return DateFormat.E(locale).format(at);
@@ -293,6 +291,9 @@ mixin _Files<T extends StatefulWidget> on AccountData<T, List<AttachedFile>> {
           if (v.earlier.isNotEmpty) (l.attachmentsEarlier, v.earlier),
         ];
 
+  /// The files couldn't be read, and there are none to show instead.
+  bool get broken => failed && (files ?? const []).isEmpty;
+
   /// What shows when there are no cards.
   String emptyLine(AppLocalizations l) => query.trim().isEmpty
       ? l.attachmentsEmpty
@@ -426,47 +427,52 @@ class _AttachmentBoardState extends State<AttachmentBoard>
                 l.attachmentsSubtitle,
                 style: PiumaType.body.copyWith(color: c.muted),
               ),
-              const SizedBox(height: 22),
-              _Tools(
-                wide: inner >= 840,
-                children: [
-                  _Segments(
-                    label: l.attachmentsFilter,
-                    items: [
-                      for (final (f, label) in filters(l))
-                        (
-                          label,
-                          view.counts[f] ?? 0,
-                          f == filter,
-                          () {
-                            setState(() => filter = f);
-                          },
-                        ),
-                    ],
-                  ),
-                  _SearchField(
-                    controller: _search,
-                    hint: l.attachmentsSearch,
-                    label: l.attachmentsSearchLabel,
-                    onChanged: (q) => setState(() => query = q),
-                  ),
-                  _SortButton(
-                    label: sortLabel,
-                    semanticLabel: l.attachmentsSortLabel(sortLabel),
-                    onTap: () => setState(
-                      () => sort = sort == FileSort.recent
-                          ? FileSort.largest
-                          : FileSort.recent,
+              const SizedBox(height: 22 - _Segments.room),
+              if (broken) ...[
+                const SizedBox(height: _Segments.room),
+                LoadFailed(text: l.attachmentsFailed, onRetry: retry),
+              ] else ...[
+                _Tools(
+                  wide: inner >= 840,
+                  children: [
+                    _Segments(
+                      label: l.attachmentsFilter,
+                      items: [
+                        for (final (f, label) in filters(l))
+                          (
+                            label,
+                            view.counts[f] ?? 0,
+                            f == filter,
+                            () {
+                              setState(() => filter = f);
+                            },
+                          ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 26),
-              if (files != null && view.isEmpty)
-                Text(
-                  emptyLine(l),
-                  style: PiumaType.body.copyWith(color: c.muted),
+                    _SearchField(
+                      controller: _search,
+                      hint: l.attachmentsSearch,
+                      label: l.attachmentsSearchLabel,
+                      onChanged: (q) => setState(() => query = q),
+                    ),
+                    _SortButton(
+                      label: sortLabel,
+                      semanticLabel: l.attachmentsSortLabel(sortLabel),
+                      onTap: () => setState(
+                        () => sort = sort == FileSort.recent
+                            ? FileSort.largest
+                            : FileSort.recent,
+                      ),
+                    ),
+                  ],
                 ),
+                const SizedBox(height: 26 - _Segments.room),
+                if (files != null && view.isEmpty)
+                  Text(
+                    emptyLine(l),
+                    style: PiumaType.body.copyWith(color: c.muted),
+                  ),
+              ],
             ],
           );
           // The rows of the board, each built when it shows, so only the
@@ -591,35 +597,46 @@ class _PhoneAttachmentsState extends State<PhoneAttachments>
         ),
       ),
       Padding(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
         child: Text(
           l.attachmentsSubtitle,
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 14,
+            fontSize: PiumaFontSize.medium,
             color: c.muted,
           ),
         ),
       ),
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
-        child: Row(
-          children: [
-            for (final (f, label) in filters(l)) ...[
-              FilterPill(
-                label: label,
-                count: view.counts[f] ?? 0,
-                height: 36,
-                selected: filter == f,
-                onTap: () => setState(() => filter = f),
-              ),
-              const SizedBox(width: PiumaSpace.s8),
+      if (broken)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+          child: LoadFailed(
+            text: l.attachmentsFailed,
+            onRetry: retry,
+            phone: true,
+          ),
+        )
+      else
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: Row(
+            children: [
+              for (final (f, label) in filters(l)) ...[
+                FilterPill(
+                  label: label,
+                  count: view.counts[f] ?? 0,
+                  height: 36,
+                  target: PiumaTouch.target,
+                  selected: filter == f,
+                  onTap: () => setState(() => filter = f),
+                ),
+                const SizedBox(width: PiumaSpace.s8),
+              ],
             ],
-          ],
+          ),
         ),
-      ),
-      if (files != null && view.isEmpty)
+      if (!broken && files != null && view.isEmpty)
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
           child: Text(
@@ -668,14 +685,14 @@ class _PhoneAttachmentsState extends State<PhoneAttachments>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
           child: Align(
             alignment: AlignmentDirectional.centerStart,
             child: PiumaPressable(
               onTap: widget.onBack,
               semanticLabel: l.inbox,
               child: SizedBox(
-                height: 44,
+                height: PiumaTouch.target,
                 child: Padding(
                   padding: const EdgeInsetsDirectional.fromSTEB(4, 0, 10, 0),
                   child: Row(
@@ -690,7 +707,10 @@ class _PhoneAttachmentsState extends State<PhoneAttachments>
                       ExcludeSemantics(
                         child: Text(
                           l.inbox,
-                          style: TextStyle(fontSize: 16, color: c.accentText),
+                          style: TextStyle(
+                            fontSize: PiumaFontSize.large,
+                            color: c.accentText,
+                          ),
                         ),
                       ),
                     ],
@@ -740,7 +760,7 @@ class _Tools extends StatelessWidget {
         )
       : Wrap(
           spacing: 10,
-          runSpacing: 10,
+          // The controls bring their own room, inside their targets.
           crossAxisAlignment: WrapCrossAlignment.center,
           children: children,
         );
@@ -768,7 +788,7 @@ class _GroupLabel extends StatelessWidget {
               title,
               style: TextStyle(
                 fontFamily: PiumaFonts.sans,
-                fontSize: 13,
+                fontSize: PiumaFontSize.small,
                 fontWeight: FontWeight.w500,
                 color: c.muted,
               ),
@@ -778,7 +798,7 @@ class _GroupLabel extends StatelessWidget {
               '$count',
               style: TextStyle(
                 fontFamily: PiumaFonts.sans,
-                fontSize: 12,
+                fontSize: PiumaFontSize.label,
                 color: c.muted.withValues(alpha: 0.8),
               ),
             ),
@@ -793,6 +813,10 @@ class _GroupLabel extends StatelessWidget {
 class _Segments extends StatelessWidget {
   const _Segments({required this.label, required this.items});
 
+  /// The empty room above and below the track, inside the touch targets.
+  static const room = (PiumaTouch.target - _track) / 2;
+  static const _track = 38.0, _inset = 3.0;
+
   final String label;
   final List<(String, int, bool, VoidCallback)> items;
 
@@ -803,70 +827,85 @@ class _Segments extends StatelessWidget {
     return Semantics(
       container: true,
       label: label,
-      child: Container(
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: c.chip,
-          borderRadius: BorderRadius.circular(PiumaRadius.row),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final (i, (text, count, on, onTap)) in items.indexed) ...[
-              if (i > 0) const SizedBox(width: 2),
-              Semantics(
-                selected: on,
-                child: PiumaPressable(
-                  onTap: onTap,
-                  semanticLabel: '$text, $count',
-                  child: AnimatedContainer(
-                    duration: instant ? Duration.zero : PiumaMotion.press,
-                    curve: PiumaMotion.curve,
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: on ? c.surface : c.surface.withValues(alpha: 0),
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(
-                        color: on ? c.line : c.line.withValues(alpha: 0),
-                      ),
-                    ),
-                    child: ExcludeSemantics(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            text,
-                            style: TextStyle(
-                              fontFamily: PiumaFonts.sans,
-                              fontSize: 14,
-                              fontWeight: on
-                                  ? FontWeight.w500
-                                  : FontWeight.w400,
-                              color: on ? c.fg : c.muted,
-                            ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            top: room,
+            bottom: room,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: c.chip,
+                borderRadius: BorderRadius.circular(PiumaRadius.row),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: _inset),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (i, (text, count, on, onTap)) in items.indexed) ...[
+                  if (i > 0) const SizedBox(width: 2),
+                  Semantics(
+                    selected: on,
+                    child: PiumaPressable(
+                      onTap: onTap,
+                      semanticLabel: '$text, $count',
+                      target: PiumaTouch.target,
+                      child: AnimatedContainer(
+                        duration: instant ? Duration.zero : PiumaMotion.press,
+                        curve: PiumaMotion.curve,
+                        height: _track - 2 * _inset,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        decoration: BoxDecoration(
+                          color: on
+                              ? c.surface
+                              : c.surface.withValues(alpha: 0),
+                          borderRadius: BorderRadius.circular(
+                            PiumaRadius.row - _inset,
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '$count',
-                            style: TextStyle(
-                              fontFamily: PiumaFonts.sans,
-                              fontSize: 12,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                              color: c.muted,
-                            ),
+                          border: Border.all(
+                            color: on ? c.line : c.line.withValues(alpha: 0),
                           ),
-                        ],
+                        ),
+                        child: ExcludeSemantics(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                text,
+                                style: TextStyle(
+                                  fontFamily: PiumaFonts.sans,
+                                  fontSize: PiumaFontSize.medium,
+                                  fontWeight: on
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
+                                  color: on ? c.fg : c.muted,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '$count',
+                                style: TextStyle(
+                                  fontFamily: PiumaFonts.sans,
+                                  fontSize: PiumaFontSize.label,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: c.muted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-            ],
-          ],
-        ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -892,6 +931,9 @@ class _SearchField extends StatelessWidget {
     return Container(
       width: 220,
       height: 36,
+      margin: const EdgeInsets.symmetric(
+        vertical: (PiumaTouch.target - 36) / 2,
+      ),
       padding: const EdgeInsets.symmetric(horizontal: 12),
       decoration: BoxDecoration(
         color: c.surface,
@@ -911,7 +953,7 @@ class _SearchField extends StatelessWidget {
                 onChanged: onChanged,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   color: c.fg,
                 ),
                 cursorColor: c.accent,
@@ -919,7 +961,7 @@ class _SearchField extends StatelessWidget {
                   hintText: hint,
                   hintStyle: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     color: c.muted,
                   ),
                 ),
@@ -950,6 +992,7 @@ class _SortButton extends StatelessWidget {
     return PiumaPressable(
       onTap: onTap,
       semanticLabel: semanticLabel,
+      target: PiumaTouch.target,
       child: Container(
         height: 36,
         padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 10, 0),
@@ -968,7 +1011,7 @@ class _SortButton extends StatelessWidget {
                 label,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   color: c.fg,
                 ),
               ),
@@ -1080,7 +1123,9 @@ class _FileCardState extends State<_FileCard> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontFamily: PiumaFonts.sans,
-                              fontSize: phone ? 13 : 14,
+                              fontSize: phone
+                                  ? PiumaFontSize.small
+                                  : PiumaFontSize.medium,
                               fontWeight: FontWeight.w500,
                               color: c.fg,
                             ),
@@ -1111,7 +1156,9 @@ class _FileCardState extends State<_FileCard> {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontFamily: PiumaFonts.sans,
-                                    fontSize: phone ? 12 : 13,
+                                    fontSize: phone
+                                        ? PiumaFontSize.label
+                                        : PiumaFontSize.small,
                                     color: c.muted,
                                   ),
                                 ),
@@ -1172,7 +1219,7 @@ class _FileCardState extends State<_FileCard> {
           card,
           if (_hover || widget.selected)
             PositionedDirectional(
-              top: 10,
+              top: 10 - _SmallButton.room,
               end: 10,
               child: Row(
                 children: [
@@ -1304,7 +1351,7 @@ class _Preview extends StatelessWidget {
                 fileBadge(file.name, file.mime),
                 style: TextStyle(
                   fontFamily: PiumaFonts.mono,
-                  fontSize: 10,
+                  fontSize: 11,
                   fontWeight: FontWeight.w500,
                   letterSpacing: 0.4,
                   color: c.muted,
@@ -1575,6 +1622,10 @@ class _SmallButton extends StatelessWidget {
     required this.onTap,
   });
 
+  /// The empty room above and below the button, inside its target.
+  static const room = (PiumaTouch.target - _height) / 2;
+  static const _height = 32.0;
+
   final PiumaIcon icon;
   final String label;
   final String semanticLabel;
@@ -1586,8 +1637,9 @@ class _SmallButton extends StatelessWidget {
     return PiumaPressable(
       onTap: onTap,
       semanticLabel: semanticLabel,
+      target: PiumaTouch.target,
       child: Container(
-        height: 32,
+        height: _height,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
           color: c.surface,
@@ -1604,7 +1656,7 @@ class _SmallButton extends StatelessWidget {
                 label,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 13,
+                  fontSize: PiumaFontSize.small,
                   fontWeight: FontWeight.w500,
                   color: c.fg,
                 ),
@@ -1638,7 +1690,7 @@ class _BarButton extends StatelessWidget {
       onTap: onTap,
       semanticLabel: semanticLabel,
       child: SizedBox(
-        height: 44,
+        height: PiumaTouch.target,
         child: ExcludeSemantics(
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1649,7 +1701,7 @@ class _BarButton extends StatelessWidget {
                 label,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 13,
+                  fontSize: PiumaFontSize.small,
                   fontWeight: FontWeight.w500,
                   color: c.accentText,
                 ),

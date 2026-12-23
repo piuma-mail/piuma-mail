@@ -166,9 +166,20 @@ class _PhoneVaultState extends State<PhoneVault>
               children: [
                 _PageTitle(
                   title: l.folderVault,
-                  line: cards == null ? null : summary(),
+                  line: cards == null || (failed && v.isEmpty)
+                      ? null
+                      : summary(),
                 ),
-                if (cards != null && v.isEmpty)
+                if (failed && v.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                    child: LoadFailed(
+                      text: l.vaultFailed,
+                      onRetry: retry,
+                      phone: true,
+                    ),
+                  )
+                else if (cards != null && v.isEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                     child: Text(
@@ -287,6 +298,7 @@ class _PhoneVaultPageState extends State<PhoneVaultPage>
     final cat = widget.category;
     // Paid, shipped or gone since it opened: say so, not a blank page.
     final empty = cards != null && v.count(cat) == 0;
+    final broken = failed && v.count(cat) == 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -301,7 +313,16 @@ class _PhoneVaultPageState extends State<PhoneVaultPage>
                   title: vaultCategoryName(l, cat),
                   line: cards == null || empty ? null : categorySummary(v, cat),
                 ),
-                if (empty)
+                if (broken)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                    child: LoadFailed(
+                      text: l.vaultFailed,
+                      onRetry: retry,
+                      phone: true,
+                    ),
+                  )
+                else if (empty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                     child: Text(
