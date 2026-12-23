@@ -220,133 +220,136 @@ class _CommandPaletteState extends State<CommandPalette> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
       },
-      child: Semantics(
-        scopesRoute: true,
-        explicitChildNodes: true,
-        label: l.paletteLabel,
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 640),
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(PiumaRadius.panel),
-            border: Border.all(color: c.line),
-            boxShadow: [
-              BoxShadow(
-                color: c.shadow,
-                offset: const Offset(0, 18),
-                blurRadius: 50,
-                spreadRadius: -24,
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 14,
+      // Tab goes round the palette's own lines, never to the inbox under it.
+      child: FocusScope(
+        child: Semantics(
+          scopesRoute: true,
+          explicitChildNodes: true,
+          label: l.paletteLabel,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 640),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: c.surface,
+              borderRadius: BorderRadius.circular(PiumaRadius.panel),
+              border: Border.all(color: c.line),
+              boxShadow: [
+                BoxShadow(
+                  color: c.shadow,
+                  offset: const Offset(0, 18),
+                  blurRadius: 50,
+                  spreadRadius: -24,
                 ),
-                decoration: BoxDecoration(
-                  border: Border(bottom: BorderSide(color: c.line)),
-                ),
-                child: Row(
-                  children: [
-                    PiumaIconView(PiumaIcon.search, color: c.muted),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextField(
-                        controller: _field,
-                        focusNode: _focus,
-                        autofocus: true,
-                        style: PiumaType.body.copyWith(
-                          fontSize: 18,
-                          color: c.fg,
-                        ),
-                        cursorColor: c.accent,
-                        decoration: InputDecoration.collapsed(
-                          hintText: l.paletteHint,
-                          hintStyle: PiumaType.body.copyWith(
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(color: c.line)),
+                  ),
+                  child: Row(
+                    children: [
+                      PiumaIconView(PiumaIcon.search, color: c.muted),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _field,
+                          focusNode: _focus,
+                          autofocus: true,
+                          style: PiumaType.body.copyWith(
                             fontSize: 18,
-                            color: c.muted,
+                            color: c.fg,
+                          ),
+                          cursorColor: c.accent,
+                          decoration: InputDecoration.collapsed(
+                            hintText: l.paletteHint,
+                            hintStyle: PiumaType.body.copyWith(
+                              fontSize: 18,
+                              color: c.muted,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Semantics(
-                      button: true,
-                      label: l.close,
-                      child: GestureDetector(
-                        onTap: widget.onClose,
-                        child: const MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: _Kbd('esc', boxed: true),
+                      const SizedBox(width: 12),
+                      Semantics(
+                        button: true,
+                        label: l.close,
+                        child: GestureDetector(
+                          onTap: widget.onClose,
+                          child: const MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: _Kbd('esc', boxed: true),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (actions.isNotEmpty) _Heading(l.paletteActions),
-                      for (final (i, a) in actions.indexed)
-                        _ActionRow(
-                          item: a,
-                          words: words,
-                          selected: i == selected,
-                          onHover: () => setState(() => _selected = i),
-                        ),
-                      if (hits.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        _Heading(l.paletteMessages),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (actions.isNotEmpty) _Heading(l.paletteActions),
+                        for (final (i, a) in actions.indexed)
+                          _ActionRow(
+                            item: a,
+                            words: words,
+                            selected: i == selected,
+                            onHover: () => setState(() => _selected = i),
+                          ),
+                        if (hits.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          _Heading(l.paletteMessages),
+                        ],
+                        for (final (j, h) in hits.indexed)
+                          _HitRow(
+                            hit: h,
+                            when: rowTime(
+                              h.row.receivedAt,
+                              widget.now(),
+                              Localizations.localeOf(context).toLanguageTag(),
+                            ),
+                            selected: actions.length + j == selected,
+                            onHover: () =>
+                                setState(() => _selected = actions.length + j),
+                            onTap: () => widget.onOpen(h.row),
+                          ),
                       ],
-                      for (final (j, h) in hits.indexed)
-                        _HitRow(
-                          hit: h,
-                          when: rowTime(
-                            h.row.receivedAt,
-                            widget.now(),
-                            Localizations.localeOf(context).toLanguageTag(),
-                          ),
-                          selected: actions.length + j == selected,
-                          onHover: () =>
-                              setState(() => _selected = actions.length + j),
-                          onTap: () => widget.onOpen(h.row),
-                        ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 11,
-                ),
-                decoration: BoxDecoration(
-                  color: c.bg,
-                  border: Border(top: BorderSide(color: c.line)),
-                ),
-                child: DefaultTextStyle.merge(
-                  style: PiumaType.label.copyWith(color: c.muted),
-                  child: Wrap(
-                    spacing: 18,
-                    children: [
-                      _Hint('↑↓', l.paletteMove),
-                      _Hint('↩', l.paletteRun),
-                      _Hint(apple ? '⌘K' : 'Ctrl K', l.paletteAnywhere),
-                    ],
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 11,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.bg,
+                    border: Border(top: BorderSide(color: c.line)),
+                  ),
+                  child: DefaultTextStyle.merge(
+                    style: PiumaType.label.copyWith(color: c.muted),
+                    child: Wrap(
+                      spacing: 18,
+                      children: [
+                        _Hint('↑↓', l.paletteMove),
+                        _Hint('↩', l.paletteRun),
+                        _Hint(apple ? '⌘K' : 'Ctrl K', l.paletteAnywhere),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

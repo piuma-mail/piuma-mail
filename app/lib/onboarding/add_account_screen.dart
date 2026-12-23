@@ -12,6 +12,7 @@ import '../design/tokens.g.dart';
 import '../feedback/report_sheet.dart';
 import '../inbox/inbox_screen.dart' show phoneWidth;
 import '../l10n/app_localizations.dart';
+import '../mail/account_colors.dart';
 import '../mail/mail_source.dart';
 import '../widgets/brand.dart';
 import '../widgets/button.dart';
@@ -206,13 +207,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   }
 
   /// The first color no account has yet, else round again.
-  Color _freeColor() {
-    final used = {for (final a in widget.source.accounts) a.color};
-    return PiumaAccountColors.all
-        .where((c) => !used.contains(c))
-        .followedBy(PiumaAccountColors.all)
-        .first;
-  }
+  Color _freeColor() => freeAccountColor(widget.source.accounts);
 
   List<TextEditingController> get _controllers => [
     _email,
@@ -669,7 +664,9 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
           onSignIn: () => setState(() {
             _scanning = false;
             _joining = true;
+            _welcome = false;
           }),
+          onBack: () => setState(() => _scanning = false),
           onJoined: (account) => setState(() {
             _scanning = false;
             _added = account;
@@ -716,82 +713,102 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     return Scaffold(
       backgroundColor: c.bg,
       body: LayoutBuilder(
-        builder: (context, box) => SingleChildScrollView(
-          padding: pad,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const PiumaBrand(size: _brandSize),
-              const SizedBox(height: brandGap),
-              ConstrainedBox(
-                // What's left under the brand: the card sits in its middle
-                // while it fits, as before.
-                constraints: BoxConstraints(
-                  minHeight: max(
-                    0.0,
-                    box.maxHeight -
-                        pad.vertical -
-                        _brandSize * 1.45 -
-                        2 * brandGap,
+        builder: (context, box) {
+          // Under [_twoColumns] the accounts go below the form, not beside.
+          final beside = box.maxWidth >= _twoColumns;
+          final width =
+              min(980.0, box.maxWidth - pad.horizontal) -
+              (beside ? _panelWidth : 0);
+          final side = width < 600 ? 32.0 : 48.0;
+          final inset = EdgeInsets.fromLTRB(side, 40, side, 36);
+          final narrow = width - inset.horizontal < _oneLine;
+          final form = CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.escape): () {
+                if (_step != _Step.email) _back();
+              },
+            },
+            child: PiumaEnter(
+              key: ValueKey(_added?.id ?? _step),
+              child: Padding(
+                padding: inset,
+                child: _added == null
+                    ? _form(context, narrow: narrow)
+                    : _desktopConnected(context, _added!),
+              ),
+            ),
+          );
+          final accounts = _AccountsPanel(
+            accounts: widget.source.accounts,
+            below: !beside,
+            side: side,
+          );
+          return SingleChildScrollView(
+            padding: pad,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const PiumaBrand(size: _brandSize),
+                const SizedBox(height: brandGap),
+                ConstrainedBox(
+                  // What's left under the brand: the card sits in its middle
+                  // while it fits, as before.
+                  constraints: BoxConstraints(
+                    minHeight: max(
+                      0.0,
+                      box.maxHeight -
+                          pad.vertical -
+                          _brandSize * 1.45 -
+                          2 * brandGap,
+                    ),
                   ),
-                ),
-                child: Center(
-                  child: PiumaEnter(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 980),
-                      child: Container(
-                        clipBehavior: Clip.antiAlias,
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          borderRadius: BorderRadius.circular(
-                            PiumaRadius.panel,
+                  child: Center(
+                    child: PiumaEnter(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 980),
+                        child: Container(
+                          clipBehavior: Clip.antiAlias,
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(
+                              PiumaRadius.panel,
+                            ),
                           ),
-                        ),
-                        // In front, so the accounts panel can't cover it.
-                        foregroundDecoration: BoxDecoration(
-                          border: Border.all(color: c.line),
-                          borderRadius: BorderRadius.circular(
-                            PiumaRadius.panel,
+                          // In front, so the accounts panel can't cover it.
+                          foregroundDecoration: BoxDecoration(
+                            border: Border.all(color: c.line),
+                            borderRadius: BorderRadius.circular(
+                              PiumaRadius.panel,
+                            ),
                           ),
-                        ),
-                        child: IntrinsicHeight(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Expanded(
-                                child: CallbackShortcuts(
-                                  bindings: {
-                                    const SingleActivator(
-                                      LogicalKeyboardKey.escape,
-                                    ): () {
-                                      if (_step != _Step.email) _back();
-                                    },
-                                  },
-                                  child: PiumaEnter(
-                                    key: ValueKey(_added?.id ?? _step),
-                                    child: _added == null
-                                        ? _form(context)
-                                        : _desktopConnected(context, _added!),
+                          child: beside
+                              ? IntrinsicHeight(
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Expanded(child: form),
+                                      SizedBox(
+                                        width: _panelWidth,
+                                        child: accounts,
+                                      ),
+                                    ],
                                   ),
+                                )
+                              : Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [form, accounts],
                                 ),
-                              ),
-                              SizedBox(
-                                width: 340,
-                                child: _AccountsPanel(
-                                  accounts: widget.source.accounts,
-                                ),
-                              ),
-                            ],
-                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -799,7 +816,14 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   /// The brand's wordmark on the desktop pages; its tile is 1.45 times it.
   static const _brandSize = 18.0;
 
-  Widget _form(BuildContext context) {
+  /// The window from which the accounts sit beside the form.
+  static const _twoColumns = 800.0;
+  static const _panelWidth = 340.0;
+
+  /// The form from which a server, its port and its security share a line.
+  static const _oneLine = 480.0;
+
+  Widget _form(BuildContext context, {required bool narrow}) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     final (step, title) = switch (_step) {
@@ -809,61 +833,61 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       _Step.provider => (2, _provider!.title(l)),
       _Step.oauth => (2, l.oauthSignInWith(_oauthName(_oauth!))),
     };
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(48, 40, 48, 36),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (_step != _Step.email) ...[
-                _TextLink(label: l.back, onTap: _back),
-                Text(' · ', style: TextStyle(fontSize: 13, color: c.muted)),
-              ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            if (_step != _Step.email) ...[
+              _TextLink(label: l.back, onTap: _back),
               Text(
-                '${l.addAccount} · ${l.stepOf(step, 3)}',
-                style: TextStyle(fontSize: 13, color: c.muted),
+                ' · ',
+                style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
               ),
             ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 30,
-              height: 1.1,
-              fontWeight: FontWeight.w600,
-              letterSpacing: -0.9,
-              color: c.fg,
-            ),
-          ),
-          const SizedBox(height: 8),
-          ...switch (_step) {
-            _Step.email => _emailStep(context),
-            _Step.found => _foundStep(context),
-            _Step.manual => _manualStep(context),
-            _Step.provider => _providerStep(context),
-            _Step.oauth => _oauthStep(context),
-          },
-          const SizedBox(height: 24),
-          _actions(context),
-          if (_error != null) ...[
-            const SizedBox(height: 14),
-            Column(
-              key: _errorKey,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                AccountErrorView(
-                  error: _error!,
-                  certificate: _certificate,
-                  onTrust: _busy ? null : _trustAndRetry,
-                ),
-                _reportLink(context),
-              ],
+            Text(
+              '${l.addAccount} · ${l.stepOf(step, 3)}',
+              style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
             ),
           ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 30,
+            height: 1.1,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.9,
+            color: c.fg,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ...switch (_step) {
+          _Step.email => _emailStep(context),
+          _Step.found => _foundStep(context),
+          _Step.manual => _manualStep(context, narrow: narrow),
+          _Step.provider => _providerStep(context),
+          _Step.oauth => _oauthStep(context),
+        },
+        const SizedBox(height: 24),
+        _actions(context, narrow: narrow),
+        if (_error != null) ...[
+          const SizedBox(height: 14),
+          Column(
+            key: _errorKey,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AccountErrorView(
+                error: _error!,
+                certificate: _certificate,
+                onTrust: _busy ? null : _trustAndRetry,
+              ),
+              _reportLink(context),
+            ],
+          ),
         ],
-      ),
+      ],
     );
   }
 
@@ -871,7 +895,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     return [
-      Text(l.findSettingsHint, style: TextStyle(fontSize: 15, color: c.muted)),
+      Text(
+        l.findSettingsHint,
+        style: TextStyle(fontSize: PiumaFontSize.body, color: c.muted),
+      ),
       const SizedBox(height: 24),
       PiumaTextField(
         label: l.emailAddress,
@@ -890,7 +917,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     final l = AppLocalizations.of(context);
     return [
       SizedBox(height: phone ? 28 : 20),
-      Text(l.orStartFrom, style: TextStyle(fontSize: 13, color: c.muted)),
+      Text(
+        l.orStartFrom,
+        style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
+      ),
       const SizedBox(height: 10),
       ProviderGrid(
         labels: _startFromLabels,
@@ -903,23 +933,14 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
           Text(
             l.pairAlreadyOn,
             textAlign: phone ? TextAlign.center : TextAlign.start,
-            style: TextStyle(fontSize: 13, color: c.muted),
+            style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
           )
         else
           Align(
             alignment: phone
                 ? Alignment.center
                 : AlignmentDirectional.centerStart,
-            child: _TextLink(
-              label: l.pairAlready,
-              onTap: () => setState(() {
-                if (widget.source.canScan) {
-                  _scanning = true;
-                } else {
-                  _joining = true;
-                }
-              }),
-            ),
+            child: _TextLink(label: l.pairAlready, onTap: _alreadyUse),
           ),
       ],
     ];
@@ -963,7 +984,11 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     final info = _oauthInfo(id);
     final builtIn = info?.builtIn ?? false;
     final ownClient = info?.ownClient ?? true;
-    final muted = TextStyle(fontSize: 13, height: 1.4, color: c.muted);
+    final muted = TextStyle(
+      fontSize: PiumaFontSize.small,
+      height: 1.4,
+      color: c.muted,
+    );
     // Without a client of the build's (the case of any build whose
     // maintainer hasn't registered one yet, official or a fork's) the page
     // says so plainly, and points to the way in that works today.
@@ -975,7 +1000,11 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
           builtIn || _ownClient != null
               ? l.oauthLead(name)
               : l.oauthNotYet(name),
-          style: TextStyle(fontSize: 15, height: 1.45, color: c.muted),
+          style: TextStyle(
+            fontSize: PiumaFontSize.body,
+            height: 1.45,
+            color: c.muted,
+          ),
         ),
       ),
       if (!builtIn && !appPasswords) ...[
@@ -1073,7 +1102,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
               padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
               child: Text(
                 l.errorPort,
-                style: TextStyle(fontSize: 12, color: c.danger),
+                style: TextStyle(
+                  fontSize: PiumaFontSize.label,
+                  color: c.danger,
+                ),
               ),
             )
           : const SizedBox.shrink(),
@@ -1089,12 +1121,18 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         children: [
           PiumaIconView(PiumaIcon.check, size: 15, color: c.ok),
           const SizedBox(width: 6),
-          Text(_email.text.trim(), style: TextStyle(fontSize: 14, color: c.ok)),
+          Text(
+            _email.text.trim(),
+            style: TextStyle(fontSize: PiumaFontSize.medium, color: c.ok),
+          ),
         ],
       ),
       if (found.source == SettingsSource.guessed) ...[
         const SizedBox(height: 6),
-        Text(l.guessedSettings, style: TextStyle(fontSize: 13, color: c.muted)),
+        Text(
+          l.guessedSettings,
+          style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
+        ),
       ],
       const SizedBox(height: 24),
       _ServerSummary(found: found),
@@ -1117,7 +1155,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     ];
   }
 
-  List<Widget> _manualStep(BuildContext context) {
+  List<Widget> _manualStep(BuildContext context, {required bool narrow}) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     const gap = SizedBox(height: 16);
@@ -1127,9 +1165,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       TextEditingController port,
       ServerSecurity security,
       ValueChanged<ServerSecurity> onSecurity,
-    ) => Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: [
+    ) {
+      final where = [
         Expanded(
           child: PiumaTextField(
             label: label,
@@ -1149,14 +1186,28 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
             onSubmitted: (_) => _submit(),
           ),
         ),
-        const SizedBox(width: 12),
-        SecurityPicker(value: security, onChanged: onSecurity),
-      ],
-    );
+      ];
+      final picker = SecurityPicker(value: security, onChanged: onSecurity);
+      if (narrow) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.end, children: where),
+            const SizedBox(height: 12),
+            picker,
+          ],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [...where, const SizedBox(width: 12), picker],
+      );
+    }
+
     final head = [
       Text(
         _notFound ? l.settingsNotFound : _email.text.trim(),
-        style: TextStyle(fontSize: 14, color: c.muted),
+        style: TextStyle(fontSize: PiumaFontSize.medium, color: c.muted),
       ),
       const SizedBox(height: 24),
       ProtocolPicker(jmap: _jmap, onChanged: _pickProtocol),
@@ -1187,11 +1238,17 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
           onSubmitted: (_) => _submit(),
         ),
         const SizedBox(height: 6),
-        Text(l.jmapServerHint, style: TextStyle(fontSize: 12, color: c.muted)),
+        Text(
+          l.jmapServerHint,
+          style: TextStyle(fontSize: PiumaFontSize.label, color: c.muted),
+        ),
         gap,
         _passwordField(context),
         const SizedBox(height: 6),
-        Text(l.jmapSignsIn, style: TextStyle(fontSize: 12, color: c.muted)),
+        Text(
+          l.jmapSignsIn,
+          style: TextStyle(fontSize: PiumaFontSize.label, color: c.muted),
+        ),
         gap,
         ...names,
       ];
@@ -1236,7 +1293,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         ],
       ),
       const SizedBox(height: 6),
-      Text(l.usedForBoth, style: TextStyle(fontSize: 12, color: c.muted)),
+      Text(
+        l.usedForBoth,
+        style: TextStyle(fontSize: PiumaFontSize.label, color: c.muted),
+      ),
       gap,
       ...names,
     ];
@@ -1300,7 +1360,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
           onSubmitted: (_) => _submit(),
         ),
         const SizedBox(height: 6),
-        Text(l.yourNameHint, style: TextStyle(fontSize: 12, color: c.muted)),
+        Text(
+          l.yourNameHint,
+          style: TextStyle(fontSize: PiumaFontSize.label, color: c.muted),
+        ),
       ],
     );
   }
@@ -1313,73 +1376,69 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     _Step.oauth => (l.oauthSignInWith(_oauthName(_oauth!)), l.oauthWaiting),
   };
 
-  Widget _actions(BuildContext context) {
+  Widget _actions(BuildContext context, {required bool narrow}) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     final (label, busyLabel) = _actionLabels(l);
-    return Row(
-      children: [
+    final buttons = [
+      ListenableBuilder(
+        listenable: Listenable.merge(_controllers),
+        builder: (context, _) => PiumaButton(
+          label: _busy ? busyLabel : label,
+          size: PiumaButtonSize.touch,
+          onPressed: _ready && !_busy ? _submit : null,
+        ),
+      ),
+      if (_step == _Step.oauth && _busy)
+        PiumaButton(
+          label: l.cancel,
+          kind: PiumaButtonKind.tertiary,
+          size: PiumaButtonSize.touch,
+          onPressed: widget.source.cancelOAuth,
+        ),
+      if (_step == _Step.email || _step == _Step.found)
         ListenableBuilder(
-          listenable: Listenable.merge(_controllers),
+          listenable: _email,
           builder: (context, _) => PiumaButton(
-            label: _busy ? busyLabel : label,
+            label: l.setUpManually,
+            kind: PiumaButtonKind.tertiary,
             size: PiumaButtonSize.touch,
-            onPressed: _ready && !_busy ? _submit : null,
+            onPressed: _emailReady && !_busy ? _manual : null,
           ),
         ),
-        if (_step == _Step.oauth && _busy) ...[
-          const SizedBox(width: 12),
-          PiumaButton(
-            label: l.cancel,
-            kind: PiumaButtonKind.tertiary,
-            size: PiumaButtonSize.touch,
-            onPressed: widget.source.cancelOAuth,
-          ),
-        ],
-        if (_step == _Step.email || _step == _Step.found) ...[
-          const SizedBox(width: 12),
-          ListenableBuilder(
-            listenable: _email,
-            builder: (context, _) => PiumaButton(
-              label: l.setUpManually,
-              kind: PiumaButtonKind.tertiary,
-              size: PiumaButtonSize.touch,
-              onPressed: _emailReady && !_busy ? _manual : null,
+      if (widget.onCancel != null && _step == _Step.email)
+        PiumaButton(
+          label: l.notNow,
+          kind: PiumaButtonKind.tertiary,
+          size: PiumaButtonSize.touch,
+          onPressed: widget.onCancel,
+        ),
+    ];
+    // In a narrow card the buttons take a second line if they need it, and
+    // the key's hint gives way.
+    if (narrow || _step == _Step.email) {
+      return Wrap(spacing: 12, runSpacing: 8, children: buttons);
+    }
+    return Row(
+      children: [
+        for (final b in buttons) ...[b, const SizedBox(width: 12)],
+        Expanded(
+          child: Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: '↵ ',
+                  style: TextStyle(fontFamily: PiumaFonts.mono),
+                ),
+                TextSpan(text: l.enterToConnect),
+              ],
             ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.end,
+            style: TextStyle(fontSize: PiumaFontSize.label, color: c.muted),
           ),
-        ],
-        if (widget.onCancel != null && _step == _Step.email) ...[
-          const SizedBox(width: 4),
-          PiumaButton(
-            label: l.notNow,
-            kind: PiumaButtonKind.tertiary,
-            size: PiumaButtonSize.touch,
-            onPressed: widget.onCancel,
-          ),
-        ],
-        const SizedBox(width: 12),
-        // The key's hint gives way first in a narrow card (an iPad held
-        // upright).
-        if (_step != _Step.email)
-          Expanded(
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(
-                    text: '↵ ',
-                    style: TextStyle(fontFamily: PiumaFonts.mono),
-                  ),
-                  TextSpan(text: l.enterToConnect),
-                ],
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.end,
-              style: TextStyle(fontSize: 12, color: c.muted),
-            ),
-          )
-        else
-          const Spacer(),
+        ),
       ],
     );
   }
@@ -1393,7 +1452,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         : switch (_step) {
             _Step.email =>
               _firstRun
-                  ? () => setState(() => _welcome = true)
+                  ? () => setState(() {
+                      _welcome = true;
+                      _joining = false;
+                    })
                   : widget.onCancel,
             _ => _back,
           };
@@ -1432,7 +1494,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         decoration: BoxDecoration(
           color: c.warnSoft,
           border: Border.all(color: c.warnLine),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(PiumaRadius.card),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1483,40 +1545,38 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   Widget _desktopConnected(BuildContext context, MailAccount account) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(48, 40, 48, 36),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '${l.addAccount} · ${l.stepOf(3, 3)}',
-            style: TextStyle(fontSize: 13, color: c.muted),
-          ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${l.addAccount} · ${l.stepOf(3, 3)}',
+          style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
+        ),
+        const SizedBox(height: 18),
+        _Connected(source: widget.source, account: account),
+        if (_spaceLookupFailed) ...[
           const SizedBox(height: 18),
-          _Connected(source: widget.source, account: account),
-          if (_spaceLookupFailed) ...[
-            const SizedBox(height: 18),
-            _spaceLookupNotice(context, account),
-          ],
-          const SizedBox(height: 28),
-          Row(
-            children: [
-              PiumaButton(
-                label: l.goToInbox,
-                size: PiumaButtonSize.touch,
-                onPressed: () => widget.onDone(account),
-              ),
-              const SizedBox(width: 12),
-              PiumaButton(
-                label: l.addAnotherAccount,
-                kind: PiumaButtonKind.tertiary,
-                size: PiumaButtonSize.touch,
-                onPressed: _another,
-              ),
-            ],
-          ),
+          _spaceLookupNotice(context, account),
         ],
-      ),
+        const SizedBox(height: 28),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            PiumaButton(
+              label: l.goToInbox,
+              size: PiumaButtonSize.touch,
+              onPressed: () => widget.onDone(account),
+            ),
+            PiumaButton(
+              label: l.addAnotherAccount,
+              kind: PiumaButtonKind.tertiary,
+              size: PiumaButtonSize.touch,
+              onPressed: _another,
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1536,7 +1596,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
               alignment: AlignmentDirectional.centerEnd,
               child: Text(
                 l.stepOf(3, 3),
-                style: TextStyle(fontSize: 13, color: c.muted),
+                style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
               ),
             ),
           ),
@@ -1575,6 +1635,17 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     );
   }
 
+  /// "I already use Piuma": scans a linked device's code where there is a
+  /// camera, else signs in to the mailbox that holds the space.
+  void _alreadyUse() => setState(() {
+    if (widget.source.canScan) {
+      _scanning = true;
+    } else {
+      _joining = true;
+      _welcome = false;
+    }
+  });
+
   Widget _phoneWelcome(BuildContext context) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
@@ -1606,7 +1677,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                   child: Text(
                     l.welcomeLead,
                     style: TextStyle(
-                      fontSize: 16,
+                      fontSize: PiumaFontSize.large,
                       height: 1.45,
                       color: c.muted,
                     ),
@@ -1620,6 +1691,13 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
             size: PiumaButtonSize.large,
             onPressed: () => _go(_Step.email),
           ),
+          const SizedBox(height: 10),
+          PiumaButton(
+            label: l.pairAlreadyShort,
+            kind: PiumaButtonKind.secondary,
+            size: PiumaButtonSize.large,
+            onPressed: _alreadyUse,
+          ),
           const SizedBox(height: 14),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1628,7 +1706,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
               const SizedBox(width: 7),
               Text(
                 l.staysOnDevice,
-                style: TextStyle(fontSize: 13, color: c.muted),
+                style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
               ),
             ],
           ),
@@ -1696,7 +1774,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                             child: Text(
                               l.back,
                               style: TextStyle(
-                                fontSize: 16,
+                                fontSize: PiumaFontSize.large,
                                 color: c.accentText,
                               ),
                             ),
@@ -1713,7 +1791,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                 padding: const EdgeInsetsDirectional.only(end: 14),
                 child: Text(
                   l.stepOf(step, 3),
-                  style: TextStyle(fontSize: 13, color: c.muted),
+                  style: TextStyle(
+                    fontSize: PiumaFontSize.small,
+                    color: c.muted,
+                  ),
                 ),
               ),
             ],
@@ -1737,7 +1818,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: PiumaFontSize.small,
                             fontWeight: FontWeight.w500,
                             color: c.ok,
                           ),
@@ -1811,7 +1892,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     return [
-      Text(l.findSettingsHint, style: TextStyle(fontSize: 15, color: c.muted)),
+      Text(
+        l.findSettingsHint,
+        style: TextStyle(fontSize: PiumaFontSize.body, color: c.muted),
+      ),
       const SizedBox(height: 24),
       PiumaTextField(
         label: l.emailAddress,
@@ -1869,7 +1953,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                 TextSpan(
                   text: '$kind  ',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: PiumaFontSize.label,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.48,
                     color: c.fg,
@@ -1877,7 +1961,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                 ),
                 TextSpan(
                   text: role,
-                  style: TextStyle(fontSize: 13, color: c.muted),
+                  style: TextStyle(
+                    fontSize: PiumaFontSize.small,
+                    color: c.muted,
+                  ),
                 ),
               ],
             ),
@@ -1913,7 +2000,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     final head = [
       Text(
         _notFound ? l.settingsNotFound : _email.text.trim(),
-        style: TextStyle(fontSize: 14, color: c.muted),
+        style: TextStyle(fontSize: PiumaFontSize.medium, color: c.muted),
       ),
       const SizedBox(height: 18),
       ProtocolPicker(jmap: _jmap, onChanged: _pickProtocol, phone: true),
@@ -1932,7 +2019,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     ];
     Widget note(String text) => Padding(
       padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
-      child: Text(text, style: TextStyle(fontSize: 12, color: c.muted)),
+      child: Text(
+        text,
+        style: TextStyle(fontSize: PiumaFontSize.label, color: c.muted),
+      ),
     );
     if (_jmap) {
       return [
@@ -2076,7 +2166,11 @@ class _Connected extends StatelessWidget {
         const SizedBox(height: 6),
         Text(
           l.accountConnectedLead,
-          style: TextStyle(fontSize: 15, height: 1.4, color: c.muted),
+          style: TextStyle(
+            fontSize: PiumaFontSize.body,
+            height: 1.4,
+            color: c.muted,
+          ),
         ),
         const SizedBox(height: 22),
         Container(
@@ -2102,7 +2196,7 @@ class _Connected extends StatelessWidget {
                         child: Text(
                           name.isEmpty ? '' : name.characters.first,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             fontWeight: FontWeight.w600,
                             // White on the account's color in both themes.
                             color: PiumaColors.light.onAccent,
@@ -2124,7 +2218,7 @@ class _Connected extends StatelessWidget {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 15,
+                                  fontSize: PiumaFontSize.body,
                                   fontWeight: FontWeight.w600,
                                   color: c.fg,
                                 ),
@@ -2145,7 +2239,10 @@ class _Connected extends StatelessWidget {
                           account.email,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 14, color: c.muted),
+                          style: TextStyle(
+                            fontSize: PiumaFontSize.medium,
+                            color: c.muted,
+                          ),
                         ),
                       ],
                     ),
@@ -2178,7 +2275,10 @@ class _Connected extends StatelessWidget {
                               mine || waiting
                                   ? l.connectedDownloading
                                   : l.connectedUpToDate,
-                              style: TextStyle(fontSize: 13, color: c.muted),
+                              style: TextStyle(
+                                fontSize: PiumaFontSize.small,
+                                color: c.muted,
+                              ),
                             ),
                           ),
                           if (mine)
@@ -2187,7 +2287,7 @@ class _Connected extends StatelessWidget {
                               '${number.format(s.total)}',
                               style: TextStyle(
                                 fontFamily: PiumaFonts.mono,
-                                fontSize: 12,
+                                fontSize: PiumaFontSize.label,
                                 color: c.muted,
                               ),
                             ),
@@ -2255,7 +2355,10 @@ class _PhoneRow extends StatelessWidget {
               child: ExcludeSemantics(
                 child: Text(
                   label,
-                  style: TextStyle(fontSize: 14, color: c.muted),
+                  style: TextStyle(
+                    fontSize: PiumaFontSize.medium,
+                    color: c.muted,
+                  ),
                 ),
               ),
             ),
@@ -2359,7 +2462,7 @@ class _ServerSummary extends StatelessWidget {
                 child: Text(
                   kind,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: PiumaFontSize.label,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.48,
                     color: c.muted,
@@ -2377,13 +2480,16 @@ class _ServerSummary extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontFamily: PiumaFonts.mono,
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         color: c.fg,
                       ),
                     ),
                     Text.rich(
                       TextSpan(children: detail),
-                      style: TextStyle(fontSize: 12, color: c.muted),
+                      style: TextStyle(
+                        fontSize: PiumaFontSize.label,
+                        color: c.muted,
+                      ),
                     ),
                   ],
                 ),
@@ -2413,7 +2519,7 @@ class _ServerSummary extends StatelessWidget {
               child: Text(
                 kind,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: PiumaFontSize.label,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.48,
                   color: c.muted,
@@ -2428,14 +2534,14 @@ class _ServerSummary extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: PiumaFonts.mono,
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   color: c.fg,
                 ),
               ),
             ),
             Text.rich(
               TextSpan(children: detail),
-              style: TextStyle(fontSize: 13, color: c.muted),
+              style: TextStyle(fontSize: PiumaFontSize.small, color: c.muted),
             ),
           ],
         ),
@@ -2445,7 +2551,7 @@ class _ServerSummary extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         border: Border.all(color: c.line),
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(PiumaRadius.card),
       ),
       child: Column(
         children: [
@@ -2482,7 +2588,7 @@ class _TextLink extends StatelessWidget {
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 13,
+          fontSize: PiumaFontSize.small,
           fontWeight: FontWeight.w500,
           color: c.accentText,
         ),
@@ -2568,14 +2674,14 @@ class _Segments<T> extends StatelessWidget {
       final on = value == v;
       return Semantics(
         selected: on,
-        button: true,
         child: PiumaPressable(
           onTap: () => onChanged(v),
           semanticLabel: label,
+          target: PiumaTouch.target,
           child: AnimatedContainer(
             duration: PiumaMotion.press,
             curve: PiumaMotion.curve,
-            height: 34,
+            height: phone ? 32 : 36,
             padding: const EdgeInsets.symmetric(horizontal: 12),
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -2594,7 +2700,7 @@ class _Segments<T> extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: PiumaFontSize.small,
                 fontWeight: on ? FontWeight.w600 : FontWeight.w400,
                 color: on ? c.fg : c.muted,
               ),
@@ -2604,36 +2710,37 @@ class _Segments<T> extends StatelessWidget {
       );
     }
 
-    final track = phone
-        ? Container(
-            height: 38,
-            padding: const EdgeInsets.all(3),
+    // The track is drawn 38 tall on the phone and 44 on the desktop, in
+    // the middle of touch targets a little taller.
+    final height = phone ? 38.0 : 44.0;
+    final room = (PiumaTouch.target - height) / 2;
+    final track = Stack(
+      children: [
+        Positioned.fill(
+          top: room,
+          bottom: room,
+          child: DecoratedBox(
             decoration: BoxDecoration(
-              color: c.chip,
+              color: phone ? c.chip : c.bg,
               borderRadius: BorderRadius.circular(PiumaRadius.button),
             ),
-            child: Row(
-              children: [
-                for (final MapEntry(:key, :value) in options.entries)
-                  Expanded(child: option(key, value)),
-              ],
-            ),
-          )
-        : Container(
-            height: 44,
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: c.bg,
-              borderRadius: BorderRadius.circular(PiumaRadius.button),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final MapEntry(:key, :value) in options.entries)
+          ),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: phone ? 3 : 4),
+          child: Row(
+            mainAxisSize: phone ? MainAxisSize.max : MainAxisSize.min,
+            children: [
+              for (final MapEntry(:key, :value) in options.entries)
+                if (phone)
+                  Expanded(child: option(key, value))
+                else
                   option(key, value),
-              ],
-            ),
-          );
+            ],
+          ),
+        ),
+      ],
+    );
     if (label == null) return track;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2641,12 +2748,12 @@ class _Segments<T> extends StatelessWidget {
         Text(
           label!,
           style: TextStyle(
-            fontSize: 13,
+            fontSize: PiumaFontSize.small,
             fontWeight: FontWeight.w500,
             color: c.muted,
           ),
         ),
-        const SizedBox(height: 6),
+        SizedBox(height: 6 - room),
         track,
       ],
     );
@@ -2680,7 +2787,7 @@ class _ColorPicker extends StatelessWidget {
     final label = Text(
       l.color,
       style: TextStyle(
-        fontSize: 13,
+        fontSize: PiumaFontSize.small,
         fontWeight: FontWeight.w500,
         color: c.muted,
       ),
@@ -2690,30 +2797,26 @@ class _ColorPicker extends StatelessWidget {
       for (final col in PiumaAccountColors.all)
         Semantics(
           selected: col == value,
-          button: true,
-          child: GestureDetector(
+          child: PiumaPressable(
             onTap: () => onChanged(col),
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: SizedBox.square(
-                dimension: target,
-                child: Center(
-                  child: AnimatedContainer(
-                    duration: PiumaMotion.press,
-                    curve: PiumaMotion.curve,
-                    width: dot,
-                    height: dot,
-                    decoration: BoxDecoration(
-                      color: col,
-                      shape: BoxShape.circle,
-                      boxShadow: col == value
-                          ? [
-                              // Painted in order: outer ring, then gap.
-                              BoxShadow(color: col, spreadRadius: 4),
-                              BoxShadow(color: c.surface, spreadRadius: 2),
-                            ]
-                          : const [],
-                    ),
+            child: SizedBox.square(
+              dimension: target,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: PiumaMotion.press,
+                  curve: PiumaMotion.curve,
+                  width: dot,
+                  height: dot,
+                  decoration: BoxDecoration(
+                    color: col,
+                    shape: BoxShape.circle,
+                    boxShadow: col == value
+                        ? [
+                            // Painted in order: outer ring, then gap.
+                            BoxShadow(color: col, spreadRadius: 4),
+                            BoxShadow(color: c.surface, spreadRadius: 2),
+                          ]
+                        : const [],
                   ),
                 ),
               ),
@@ -2754,18 +2857,33 @@ class _ColorPicker extends StatelessWidget {
 }
 
 class _AccountsPanel extends StatelessWidget {
-  const _AccountsPanel({required this.accounts});
+  const _AccountsPanel({
+    required this.accounts,
+    required this.below,
+    required this.side,
+  });
   final List<MailAccount> accounts;
+
+  /// Under the form, in a narrow window, instead of beside it: only as
+  /// tall as what it says.
+  final bool below;
+
+  /// The room at the form's sides, to line up with it when [below].
+  final double side;
 
   @override
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     return Container(
-      padding: const EdgeInsets.fromLTRB(32, 40, 32, 36),
+      padding: below
+          ? EdgeInsets.symmetric(horizontal: side, vertical: 24)
+          : const EdgeInsets.fromLTRB(32, 40, 32, 36),
       decoration: BoxDecoration(
         color: c.bg,
-        border: BorderDirectional(start: BorderSide(color: c.line)),
+        border: below
+            ? Border(top: BorderSide(color: c.line))
+            : BorderDirectional(start: BorderSide(color: c.line)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2781,7 +2899,11 @@ class _AccountsPanel extends StatelessWidget {
           if (accounts.isEmpty)
             Text(
               l.noAccountsYet,
-              style: TextStyle(fontSize: 14, height: 1.5, color: c.muted),
+              style: TextStyle(
+                fontSize: PiumaFontSize.medium,
+                height: 1.5,
+                color: c.muted,
+              ),
             ),
           for (final a in accounts)
             Container(
@@ -2801,10 +2923,10 @@ class _AccountsPanel extends StatelessWidget {
                     alignment: Alignment.center,
                     child: Text(
                       a.name.characters.first.toUpperCase(),
-                      style: const TextStyle(
-                        fontSize: 13,
+                      style: TextStyle(
+                        fontSize: PiumaFontSize.small,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xFFFFFFFF),
+                        color: inkOn(a.color),
                       ),
                     ),
                   ),
@@ -2816,7 +2938,7 @@ class _AccountsPanel extends StatelessWidget {
                         Text(
                           a.name,
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: PiumaFontSize.body,
                             fontWeight: FontWeight.w500,
                             color: c.fg,
                           ),
@@ -2825,7 +2947,10 @@ class _AccountsPanel extends StatelessWidget {
                           a.email,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: c.muted),
+                          style: TextStyle(
+                            fontSize: PiumaFontSize.small,
+                            color: c.muted,
+                          ),
                         ),
                       ],
                     ),
@@ -2834,13 +2959,16 @@ class _AccountsPanel extends StatelessWidget {
                   const SizedBox(width: 5),
                   Text(
                     l.connected,
-                    style: TextStyle(fontSize: 12, color: c.ok),
+                    style: TextStyle(
+                      fontSize: PiumaFontSize.label,
+                      color: c.ok,
+                    ),
                   ),
                 ],
               ),
             ),
-          const Spacer(),
-          const SizedBox(height: 24),
+          if (!below) const Spacer(),
+          SizedBox(height: below && accounts.isEmpty ? 14 : 24),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2852,7 +2980,11 @@ class _AccountsPanel extends StatelessWidget {
               Expanded(
                 child: Text(
                   l.privacyNote,
-                  style: TextStyle(fontSize: 13, height: 1.5, color: c.muted),
+                  style: TextStyle(
+                    fontSize: PiumaFontSize.small,
+                    height: 1.5,
+                    color: c.muted,
+                  ),
                 ),
               ),
             ],

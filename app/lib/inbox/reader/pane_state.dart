@@ -869,8 +869,7 @@ class _ReaderState extends State<Reader> {
     final t = row.receivedAt;
     final time = DateFormat.Hm(locale).format(t);
     final date = DateFormat.yMMMEd(locale).format(t);
-    final today = DateTime(now.year, now.month, now.day);
-    final days = today.difference(DateTime(t.year, t.month, t.day)).inDays;
+    final days = civilDaysBetween(t, now);
     final people =
         who ??
         (row.folder == MailFolder.sent && row.to.isNotEmpty ? row.to : null);

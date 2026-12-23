@@ -124,7 +124,7 @@ class _UnreadSwitch extends StatelessWidget {
     final duration = instant ? Duration.zero : PiumaMotion.press;
     final ink = on ? c.accentText : c.fg;
     final style = PiumaType.body.copyWith(
-      fontSize: 14,
+      fontSize: PiumaFontSize.medium,
       height: 1.2,
       fontWeight: on ? FontWeight.w600 : FontWeight.w400,
       color: phone ? ink : (on ? c.accentText : c.muted),
@@ -284,7 +284,7 @@ class _Segment extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PiumaType.body.copyWith(
-                fontSize: 14,
+                fontSize: PiumaFontSize.medium,
                 height: 1.2,
                 fontWeight: on ? FontWeight.w600 : FontWeight.w400,
                 color: on ? c.fg : c.muted,
@@ -338,7 +338,7 @@ class _Pill extends StatelessWidget {
               unread > 0 ? '$label $unread' : label,
               maxLines: 1,
               style: PiumaType.body.copyWith(
-                fontSize: 14,
+                fontSize: PiumaFontSize.medium,
                 height: 1.2,
                 fontWeight: on ? FontWeight.w600 : FontWeight.w400,
                 color: on ? c.surface : c.fg,

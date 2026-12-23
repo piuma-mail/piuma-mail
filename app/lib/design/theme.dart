@@ -52,9 +52,23 @@ class PiumaTheme extends ThemeExtension<PiumaTheme> {
         stage: l(a.stage, b.stage),
         darkroom: l(a.darkroom, b.darkroom),
         track: l(a.track, b.track),
+        switchOff: l(a.switchOff, b.switchOff),
+        focus: l(a.focus, b.focus),
       ),
     );
   }
+}
+
+/// The ink for initials or a mark drawn on [color] (an account's): white,
+/// or near black where white would be hard to read, as on orange or lime.
+Color inkOn(Color color) {
+  double contrast(Color ink) {
+    final a = color.computeLuminance(), b = ink.computeLuminance();
+    return a > b ? (a + 0.05) / (b + 0.05) : (b + 0.05) / (a + 0.05);
+  }
+
+  final light = PiumaColors.light.surface, dark = PiumaColors.dark.darkroom;
+  return contrast(light) >= contrast(dark) ? light : dark;
 }
 
 /// Full theme for light or dark.

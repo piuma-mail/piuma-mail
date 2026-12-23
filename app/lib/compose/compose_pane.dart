@@ -1336,7 +1336,7 @@ class _ComposePaneState extends State<ComposePane> {
                                     widget.initial.to.isNotEmpty &&
                                     focusAfter == null,
                                 style: TextStyle(
-                                  fontSize: 16,
+                                  fontSize: PiumaFontSize.large,
                                   height: 1.65,
                                   color: c.fg,
                                 ),
@@ -2362,7 +2362,7 @@ class _RecipientChip extends StatelessWidget {
                 softWrap: false,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   fontWeight: FontWeight.w500,
                   color: fg,
                 ),
@@ -2452,7 +2452,7 @@ class _SignaturePicker extends StatelessWidget {
                   child: Text(
                     label,
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                       color: c.fg,
                     ),
@@ -2859,7 +2859,7 @@ class _FromPicker extends StatelessWidget {
         padding: const WidgetStatePropertyAll(EdgeInsets.all(4)),
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(PiumaRadius.group),
             side: BorderSide(color: c.line),
           ),
         ),
@@ -3171,7 +3171,7 @@ class _PhoneHeader extends StatelessWidget {
               Text(
                 title,
                 style: TextStyle(
-                  fontSize: 16,
+                  fontSize: PiumaFontSize.large,
                   height: 1.2,
                   fontWeight: FontWeight.w600,
                   color: c.fg,
@@ -3209,7 +3209,10 @@ class _PhoneHeader extends StatelessWidget {
                       child: ExcludeSemantics(
                         child: Text(
                           l.cancel,
-                          style: TextStyle(fontSize: 16, color: c.accentText),
+                          style: TextStyle(
+                            fontSize: PiumaFontSize.large,
+                            color: c.accentText,
+                          ),
                         ),
                       ),
                     ),
@@ -3239,7 +3242,7 @@ class _PhoneHeader extends StatelessWidget {
                       child: Text(
                         l.actionSend,
                         style: TextStyle(
-                          fontSize: 16,
+                          fontSize: PiumaFontSize.large,
                           fontWeight: FontWeight.w600,
                           color: c.onAccent,
                         ),
@@ -3390,7 +3393,7 @@ class _SignatureSheet extends StatelessWidget {
                     l.signatureManage,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: FontWeight.w500,
                       color: c.accentText,
                     ),

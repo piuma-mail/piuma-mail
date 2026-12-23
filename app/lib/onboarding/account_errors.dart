@@ -100,7 +100,7 @@ class CertificateCard extends StatelessWidget {
                   child: Text(
                     p.host,
                     style: TextStyle(
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       fontWeight: FontWeight.w600,
                       color: c.fg,
                     ),
@@ -179,7 +179,7 @@ class AccountErrorView extends StatelessWidget {
             liveRegion: true,
             child: Text(
               accountErrorText(l, error),
-              style: TextStyle(fontSize: 14, color: c.danger),
+              style: TextStyle(fontSize: PiumaFontSize.medium, color: c.danger),
             ),
           ),
           if (error == AddAccountError.certificate && cert != null) ...[

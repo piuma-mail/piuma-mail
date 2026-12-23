@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../inbox/civil_date.dart';
 import '../design/icons.dart';
 import '../design/motion.dart';
 import '../design/theme.dart';
@@ -215,7 +216,7 @@ class _PairScreenState extends State<PairScreen> {
                             Text(
                               l.back,
                               style: PiumaType.body.copyWith(
-                                fontSize: 16,
+                                fontSize: PiumaFontSize.large,
                                 color: c.accentText,
                               ),
                             ),
@@ -289,9 +290,7 @@ class _PairScreenState extends State<PairScreen> {
     final locale = Localizations.localeOf(context).toLanguageTag();
     final now = widget.now();
     final time = DateFormat.Hm(locale).format(t);
-    final day = DateTime(t.year, t.month, t.day);
-    final today = DateTime(now.year, now.month, now.day);
-    return switch (today.difference(day).inDays) {
+    return switch (civilDaysBetween(t, now)) {
       0 => l.pairTodayAt(time),
       1 => l.pairYesterdayAt(time),
       _ => l.pairOnDay(DateFormat.MMMd(locale).format(t)),
@@ -317,7 +316,7 @@ class _PairScreenState extends State<PairScreen> {
                   height: 56,
                   decoration: BoxDecoration(
                     color: c.soft,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(PiumaRadius.group),
                   ),
                   child: Center(
                     child: PiumaIconView(
@@ -339,7 +338,7 @@ class _PairScreenState extends State<PairScreen> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     border: Border.all(color: c.line),
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(PiumaRadius.group),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -408,7 +407,7 @@ class _PairScreenState extends State<PairScreen> {
                               ),
                             },
                             style: PiumaType.body.copyWith(
-                              fontSize: 14,
+                              fontSize: PiumaFontSize.medium,
                               color: c.muted,
                             ),
                           ),
@@ -509,7 +508,7 @@ class _PairScreenState extends State<PairScreen> {
                           error,
                           textAlign: TextAlign.center,
                           style: PiumaType.body.copyWith(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             color: c.danger,
                           ),
                         )
@@ -525,7 +524,7 @@ class _PairScreenState extends State<PairScreen> {
                                   null => l.pairWaiting(bidiArg(context, name)),
                                 },
                                 style: PiumaType.body.copyWith(
-                                  fontSize: 14,
+                                  fontSize: PiumaFontSize.medium,
                                   color: c.muted,
                                 ),
                               ),
@@ -616,7 +615,7 @@ class _PairScreenState extends State<PairScreen> {
                     child: Text(
                       e,
                       style: PiumaType.body.copyWith(
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         color: c.danger,
                       ),
                     ),
@@ -746,7 +745,10 @@ class _Numbered extends StatelessWidget {
         Expanded(
           child: Text(
             text,
-            style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+            style: PiumaType.body.copyWith(
+              fontSize: PiumaFontSize.medium,
+              color: c.fg,
+            ),
           ),
         ),
       ],
@@ -1083,7 +1085,7 @@ class _DoneListState extends State<_DoneList> {
                         child: Text(
                           l.pairDoneSettings,
                           style: PiumaType.body.copyWith(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             color: c.fg,
                           ),
                         ),

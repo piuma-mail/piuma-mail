@@ -212,13 +212,23 @@ class _Row extends StatelessWidget {
       ],
     );
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      // What is below, a row of choices, brings its own touch room.
+      padding: EdgeInsets.fromLTRB(
+        18,
+        16,
+        18,
+        below == null ? 16 : 16 - PiumaSegments.room,
+      ),
       child: below == null
           ? head
           // Below the icon too, so four choices fit a phone's width.
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [head, const SizedBox(height: 12), below!],
+              children: [
+                head,
+                const SizedBox(height: 12 - PiumaSegments.room),
+                below!,
+              ],
             ),
     );
   }

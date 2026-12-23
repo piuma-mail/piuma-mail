@@ -114,7 +114,7 @@ class _SenderLine extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: PiumaFontSize.medium,
                           height: 1.35,
                           color: c.muted,
                         ),
@@ -176,7 +176,7 @@ extension on _SenderLine {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        fontSize: 14,
+        fontSize: PiumaFontSize.medium,
         height: 1.35,
         fontWeight: FontWeight.w600,
         color: c.fg,

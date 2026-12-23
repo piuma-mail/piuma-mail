@@ -114,7 +114,7 @@ class _ClosedMessage extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: PiumaFontSize.medium,
                             height: 1.35,
                             fontWeight: row.seen
                                 ? FontWeight.w500
@@ -134,7 +134,11 @@ class _ClosedMessage extends StatelessWidget {
                     row.preview,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14, height: 1.4, color: c.muted),
+                    style: TextStyle(
+                      fontSize: PiumaFontSize.medium,
+                      height: 1.4,
+                      color: c.muted,
+                    ),
                   ),
                 ],
               ),
@@ -185,13 +189,13 @@ class _FoldedMessages extends StatelessWidget {
               children: [
                 const SizedBox(width: 12),
                 SizedBox(
-                  width: 22.0 + 16 * (faces.take(3).length - 1),
-                  height: 22,
+                  width: 26.0 + 22 * (faces.take(3).length - 1),
+                  height: 26,
                   child: Stack(
                     children: [
                       for (final (i, f) in faces.take(3).indexed)
                         PositionedDirectional(
-                          start: 16.0 * i,
+                          start: 22.0 * i,
                           child: Container(
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
@@ -199,8 +203,8 @@ class _FoldedMessages extends StatelessWidget {
                             ),
                             child: _Initials(
                               f,
-                              size: 18,
-                              fontSize: 8,
+                              size: 22,
+                              fontSize: 11,
                               mine: mine.contains(f),
                             ),
                           ),
@@ -212,7 +216,10 @@ class _FoldedMessages extends StatelessWidget {
                 Expanded(
                   child: Text(
                     label,
-                    style: TextStyle(fontSize: 14, color: c.fg),
+                    style: TextStyle(
+                      fontSize: PiumaFontSize.medium,
+                      color: c.fg,
+                    ),
                   ),
                 ),
                 PiumaIconView(PiumaIcon.chevronDown, color: c.muted),

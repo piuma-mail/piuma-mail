@@ -57,6 +57,12 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// This one, among the devices linked: Settings has a page called that too.
+final _here = find.descendant(
+  of: find.byType(SyncPage),
+  matching: find.text('This device'),
+);
+
 void main() {
   testWidgets('turning sync on shows the recovery phrase once', (tester) async {
     final source = await _settings(tester);
@@ -112,7 +118,7 @@ void main() {
     expect(find.text('Pixel 8'), findsOneWidget);
     expect(find.text('Active now'), findsOneWidget);
     expect(find.text('Active 3 days ago'), findsOneWidget);
-    expect(find.text('This device'), findsOneWidget);
+    expect(_here, findsOneWidget);
 
     await tester.tap(find.bySemanticsLabel('Unlink iPad Air'));
     await _settle(tester);
@@ -299,6 +305,104 @@ void main() {
     await tester.tap(find.text('Not me'));
     await _settle(tester);
     expect(source.pairAsks.value, isEmpty);
+  });
+
+  group('the digits typed', () {
+    final title = find.text('New phone wants to connect');
+    Future<DemoMailSource> ask(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final source = DemoMailSource(now: _now, synced: true);
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) =>
+              InboxScreen(source: source, onAddAccount: () {}, now: () => _now),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 2));
+      await _settle(tester);
+      source.askToPair();
+      await _settle(tester);
+      return source;
+    }
+
+    Future<void> approve(WidgetTester tester, String digits) async {
+      await tester.enterText(find.byType(TextField).last, digits);
+      await tester.pump();
+      await tester.tap(find.text('Approve'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('wrong, are said wrong and typed again', (tester) async {
+      final source = await ask(tester)
+        ..pairDigits = '482615';
+      await approve(tester, '111111');
+      expect(
+        find.text(
+          'Those digits don’t match. Check them on the other device and '
+          'type them again.',
+        ),
+        findsOneWidget,
+      );
+      final field = tester.widget<TextField>(find.byType(TextField).last);
+      expect(field.controller!.text, '');
+      expect(field.focusNode!.hasFocus, isTrue);
+      await approve(tester, '482615');
+      expect(title, findsNothing);
+      expect(source.pairAsks.value, isEmpty);
+    });
+
+    testWidgets('are proved by the device that comes', (tester) async {
+      final source = await ask(tester)
+        ..joinsOnceApproved = false;
+      final phone = source.pairAsks.value.single;
+      await approve(tester, '482615');
+      expect(
+        find.text('Approved. Waiting for the other device to finish…'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 3));
+      expect(title, findsOneWidget);
+      source.joinSpaceAs(phone);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+    });
+
+    testWidgets('that bring no device are said to be maybe wrong', (
+      tester,
+    ) async {
+      final source = await ask(tester);
+      source.joinsOnceApproved = false;
+      await approve(tester, '111111');
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(seconds: 3));
+      }
+      expect(
+        find.text(
+          'The other device hasn’t linked. If the digits were wrong, start '
+          'again from there.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+    });
+
+    testWidgets('leave when the same device asks again', (tester) async {
+      final source = await ask(tester)
+        ..joinsOnceApproved = false;
+      await approve(tester, '111111');
+      source.askToPair(id: 'again');
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      // Only the new request is left, waiting for its digits.
+      expect(title, findsOneWidget);
+      expect(find.text('Approve'), findsOneWidget);
+      expect(find.textContaining('Approved.'), findsNothing);
+    });
   });
 
   testWidgets('away from the app, a request comes as a notice', (tester) async {

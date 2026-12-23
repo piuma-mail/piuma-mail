@@ -311,7 +311,7 @@ class _Toolbar extends StatelessWidget {
               on: remindOn,
               onTap: onTap,
               height: 38,
-              fontSize: 14,
+              fontSize: PiumaFontSize.medium,
             ),
           ],
           if (onWriteAgain case final onTap? when again) ...[

@@ -1,0 +1,329 @@
+{
+  "compose/compose_options.dart": {
+    "fontSize": 1
+  },
+  "compose/compose_pane.dart": {
+    "fontSize": 28,
+    "radius": 8
+  },
+  "compose/format_bar.dart": {
+    "fontSize": 3
+  },
+  "compose/remind_me.dart": {
+    "fontSize": 1
+  },
+  "compose/rich_body.dart": {
+    "fontSize": 1
+  },
+  "compose/send_checks.dart": {
+    "radius": 1
+  },
+  "compose/send_later.dart": {
+    "fontSize": 1
+  },
+  "compose/templates.dart": {
+    "fontSize": 1,
+    "radius": 1
+  },
+  "compose/writing_settings.dart": {
+    "fontSize": 4
+  },
+  "feedback/crash_line.dart": {
+    "fontSize": 1
+  },
+  "feedback/help_page.dart": {
+    "fontSize": 6
+  },
+  "feedback/report_sheet.dart": {
+    "fontSize": 6
+  },
+  "inbox/attach_preview.dart": {
+    "fontSize": 12,
+    "radius": 4
+  },
+  "inbox/attachments.dart": {
+    "fontSize": 14,
+    "radius": 7
+  },
+  "inbox/found_date.dart": {
+    "fontSize": 1
+  },
+  "inbox/group_sheet.dart": {
+    "fontSize": 6,
+    "radius": 1
+  },
+  "inbox/images_bar.dart": {
+    "fontSize": 3,
+    "radius": 2
+  },
+  "inbox/inbox_screen/desktop.dart": {
+    "fontSize": 1
+  },
+  "inbox/inbox_screen/headers.dart": {
+    "fontSize": 9
+  },
+  "inbox/inbox_tabs.dart": {
+    "radius": 1
+  },
+  "inbox/invite_card.dart": {
+    "fontSize": 12,
+    "radius": 4
+  },
+  "inbox/labels.dart": {
+    "fontSize": 4,
+    "radius": 3
+  },
+  "inbox/mailbox_actions.dart": {
+    "fontSize": 4
+  },
+  "inbox/message_actions.dart": {
+    "fontSize": 1
+  },
+  "inbox/message_asks.dart": {
+    "fontSize": 2
+  },
+  "inbox/message_body.dart": {
+    "fontSize": 9,
+    "radius": 1
+  },
+  "inbox/message_list.dart": {
+    "fontSize": 5,
+    "radius": 1
+  },
+  "inbox/move_menu.dart": {
+    "radius": 3
+  },
+  "inbox/newsletters.dart": {
+    "fontSize": 18,
+    "radius": 1
+  },
+  "inbox/phone_parts.dart": {
+    "fontSize": 10,
+    "radius": 3
+  },
+  "inbox/print.dart": {
+    "fontSize": 5
+  },
+  "inbox/reader/conversation.dart": {
+    "fontSize": 3,
+    "radius": 1
+  },
+  "inbox/reader/in_short.dart": {
+    "fontSize": 3
+  },
+  "inbox/reader/message_view.dart": {
+    "fontSize": 2
+  },
+  "inbox/reader/none_selected.dart": {
+    "fontSize": 1
+  },
+  "inbox/reader/pane_state.dart": {
+    "fontSize": 2
+  },
+  "inbox/reader/phone_bar.dart": {
+    "radius": 1
+  },
+  "inbox/reader/quick_reply.dart": {
+    "fontSize": 5,
+    "radius": 1
+  },
+  "inbox/reader/sender_line.dart": {
+    "fontSize": 2,
+    "radius": 1
+  },
+  "inbox/reader/tablet_bar.dart": {
+    "fontSize": 1,
+    "radius": 1
+  },
+  "inbox/reader/toolbar.dart": {
+    "fontSize": 3
+  },
+  "inbox/reader/toolbar_buttons.dart": {
+    "fontSize": 3
+  },
+  "inbox/risky_file.dart": {
+    "radius": 1
+  },
+  "inbox/selection_panel.dart": {
+    "fontSize": 2,
+    "radius": 1
+  },
+  "inbox/sender_card.dart": {
+    "fontSize": 6,
+    "radius": 2
+  },
+  "inbox/service_states.dart": {
+    "fontSize": 11,
+    "radius": 2
+  },
+  "inbox/sidebar.dart": {
+    "fontSize": 10,
+    "radius": 5
+  },
+  "inbox/sidebar_groups.dart": {
+    "fontSize": 4,
+    "radius": 2
+  },
+  "inbox/swipe.dart": {
+    "fontSize": 1
+  },
+  "inbox/tablet_parts.dart": {
+    "fontSize": 3,
+    "radius": 2
+  },
+  "inbox/translate_parts.dart": {
+    "fontSize": 2
+  },
+  "inbox/vault/board.dart": {
+    "fontSize": 4
+  },
+  "inbox/vault/buttons.dart": {
+    "fontSize": 2
+  },
+  "inbox/vault/needs.dart": {
+    "fontSize": 2
+  },
+  "inbox/vault/parcels.dart": {
+    "fontSize": 5,
+    "radius": 1
+  },
+  "inbox/vault/phone.dart": {
+    "fontSize": 1
+  },
+  "inbox/vault/rows.dart": {
+    "fontSize": 3
+  },
+  "inbox/vault/spending.dart": {
+    "fontSize": 4,
+    "radius": 2
+  },
+  "inbox/vault/tiles.dart": {
+    "fontSize": 2
+  },
+  "inbox/vault/travel.dart": {
+    "fontSize": 15
+  },
+  "lock/lock_settings.dart": {
+    "fontSize": 2
+  },
+  "notify/background_sheet.dart": {
+    "fontSize": 1,
+    "radius": 2
+  },
+  "onboarding/account_errors.dart": {
+    "fontSize": 5
+  },
+  "onboarding/add_account_screen.dart": {
+    "fontSize": 3,
+    "radius": 1
+  },
+  "onboarding/pair_screen.dart": {
+    "fontSize": 16,
+    "radius": 5
+  },
+  "onboarding/providers.dart": {
+    "fontSize": 1
+  },
+  "onboarding/scan_pair.dart": {
+    "fontSize": 9
+  },
+  "outside/eml_reader.dart": {
+    "fontSize": 1
+  },
+  "search/command_palette.dart": {
+    "fontSize": 4,
+    "radius": 1
+  },
+  "search/saved_searches.dart": {
+    "fontSize": 3,
+    "radius": 1
+  },
+  "search/search_panel.dart": {
+    "fontSize": 14,
+    "radius": 2
+  },
+  "search/search_start.dart": {
+    "fontSize": 6,
+    "radius": 2
+  },
+  "settings/account_page.dart": {
+    "fontSize": 4
+  },
+  "settings/appearance_page.dart": {
+    "fontSize": 7,
+    "radius": 2
+  },
+  "settings/away_page.dart": {
+    "fontSize": 2
+  },
+  "settings/calendars_page.dart": {
+    "fontSize": 10,
+    "radius": 9
+  },
+  "settings/contacts_card.dart": {
+    "fontSize": 3,
+    "radius": 1
+  },
+  "settings/groups_page.dart": {
+    "fontSize": 12,
+    "radius": 1
+  },
+  "settings/list_options.dart": {
+    "fontSize": 1
+  },
+  "settings/organizing_page.dart": {
+    "fontSize": 11,
+    "radius": 1
+  },
+  "settings/pair_ask.dart": {
+    "fontSize": 4,
+    "radius": 2
+  },
+  "settings/settings_screen.dart": {
+    "fontSize": 3,
+    "radius": 1
+  },
+  "settings/shortcuts_page.dart": {
+    "fontSize": 1,
+    "radius": 1
+  },
+  "settings/signatures_page.dart": {
+    "fontSize": 18,
+    "radius": 5
+  },
+  "settings/sync_page.dart": {
+    "fontSize": 20,
+    "radius": 7
+  },
+  "settings/templates_page.dart": {
+    "fontSize": 2
+  },
+  "settings/transfer_page.dart": {
+    "fontSize": 1,
+    "radius": 1
+  },
+  "updates/updates_group.dart": {
+    "fontSize": 4
+  },
+  "updates/whats_new.dart": {
+    "fontSize": 5
+  },
+  "widgets/attachment_chip.dart": {
+    "fontSize": 1
+  },
+  "widgets/button.dart": {
+    "fontSize": 1
+  },
+  "widgets/date_time_picker.dart": {
+    "fontSize": 1
+  },
+  "widgets/dialog.dart": {
+    "radius": 1
+  },
+  "widgets/message_row.dart": {
+    "fontSize": 3
+  },
+  "widgets/text_field.dart": {
+    "fontSize": 1
+  }
+}

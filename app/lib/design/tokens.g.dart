@@ -35,6 +35,8 @@ class PiumaColors {
     required this.stage,
     required this.darkroom,
     required this.track,
+    required this.switchOff,
+    required this.focus,
   });
 
   final Color bg;
@@ -65,6 +67,8 @@ class PiumaColors {
   final Color stage;
   final Color darkroom;
   final Color track;
+  final Color switchOff;
+  final Color focus;
 
   static const light = PiumaColors(
     bg: Color(0xFFF5F5F3),
@@ -95,6 +99,8 @@ class PiumaColors {
     stage: Color(0xFFECECE8),
     darkroom: Color(0xFF0B0C0E),
     track: Color(0xFFD6D6D0),
+    switchOff: Color(0xFF85857F),
+    focus: Color(0xFF3451D1),
   );
 
   static const dark = PiumaColors(
@@ -126,6 +132,8 @@ class PiumaColors {
     stage: Color(0xFF0B0C0E),
     darkroom: Color(0xFF0B0C0E),
     track: Color(0xFF3A3C42),
+    switchOff: Color(0xFF70737C),
+    focus: Color(0xFFAEBCFA),
   );
 }
 
@@ -288,11 +296,24 @@ abstract final class PiumaType {
   static const uppercase = <TextStyle>[label];
 }
 
+/// Text sizes on their own, where a whole [PiumaType] style doesn't fit.
+abstract final class PiumaFontSize {
+  static const label = 12.0;
+  static const small = 13.0;
+  static const medium = 14.0;
+  static const body = 15.0;
+  static const large = 16.0;
+  static const subtitle = 17.0;
+  static const title = 24.0;
+  static const display = 32.0;
+}
+
 abstract final class PiumaRadius {
   static const field = 8.0;
   static const button = 10.0;
   static const row = 12.0;
   static const card = 14.0;
+  static const group = 16.0;
   static const panel = 18.0;
   static const pill = 999.0;
 }
@@ -306,6 +327,17 @@ abstract final class PiumaSpace {
   static const s20 = 20.0;
   static const s24 = 24.0;
   static const s32 = 32.0;
+}
+
+/// The ring around what the keyboard is on, in [PiumaColors.focus].
+abstract final class PiumaFocusRing {
+  static const width = 2.0;
+  static const gap = 2.0;
+}
+
+abstract final class PiumaTouch {
+  /// The least a control takes of a finger, however small it is drawn.
+  static const target = 48.0;
 }
 
 /// Fluid motion: springs for what moves, `curve` for fades (see tokens.json).

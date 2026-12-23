@@ -162,7 +162,7 @@ class _TileState extends State<_Tile> {
             child: Text(
               widget.label,
               style: TextStyle(
-                fontSize: 14,
+                fontSize: PiumaFontSize.medium,
                 fontWeight: FontWeight.w500,
                 color: c.fg,
               ),
@@ -255,7 +255,7 @@ class _PageButtonState extends State<_PageButton> {
                 Text(
                   widget.label,
                   style: TextStyle(
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     fontWeight: FontWeight.w500,
                     color: c.fg,
                   ),

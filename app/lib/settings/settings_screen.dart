@@ -33,6 +33,7 @@ import 'shortcuts_page.dart';
 import 'signatures_page.dart';
 import 'groups_page.dart';
 import 'organizing_page.dart';
+import 'saving.dart';
 import 'sync_page.dart';
 import 'templates_page.dart';
 import '../lock/lock_screen.dart' show AppLockScope;
@@ -62,6 +63,10 @@ enum SettingsSection {
   calendars,
   appearance,
   notifications,
+
+  /// What Piuma does on this device: new mail with the app closed, the
+  /// default mail app. Only where the system allows something of it.
+  device,
   privacy,
 
   /// Room the mail takes here, how long whole messages stay, clearing it.
@@ -212,6 +217,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadSummary();
   }
 
+  /// Esc on the desktop goes back one page at a time, and closes Settings
+  /// from its first one.
+  void _escape() {
+    if (_section != SettingsSection.accounts) {
+      setState(() => _section = SettingsSection.accounts);
+    } else if (_account == null) {
+      widget.onBack();
+    } else {
+      setState(() => _away ? _away = false : _account = null);
+    }
+  }
+
   @override
   void dispose() {
     _changes?.cancel();
@@ -302,6 +319,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         onBack: widget.onBack,
         onAddAccount: widget.onAddAccount,
         onOpen: (s) => setState(() => _open = s),
+        device: DevicePage.offered(widget.source),
         signatures: _signatureCount,
         density: PiumaLook.of(context).compact
             ? l.densityCompact
@@ -353,6 +371,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 SettingsSection.notifications => NotificationsPage(
                   source: widget.source,
                 ),
+                SettingsSection.device => DevicePage(source: widget.source),
                 SettingsSection.sync => SyncPage(
                   source: widget.source,
                   phone: true,
@@ -429,14 +448,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
     return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): widget.onBack,
-      },
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _escape},
       child: Focus(
         autofocus: true,
-        child: Material(
-          color: c.surface,
-          child: Row(
+        // A Scaffold, for the notices at the foot of the page.
+        child: Scaffold(
+          backgroundColor: c.surface,
+          body: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Container(
@@ -464,97 +482,123 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                     ),
-                    for (final (head, s, icon, label) in [
-                      (
-                        null,
-                        SettingsSection.accounts,
-                        PiumaIcon.user,
-                        l.settingsAccountsTitle,
+                    // Scrolls when the window is short.
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final (head, s, icon, label) in [
+                              (
+                                null,
+                                SettingsSection.accounts,
+                                PiumaIcon.user,
+                                l.settingsAccountsTitle,
+                              ),
+                              (
+                                l.settingsMail,
+                                SettingsSection.writing,
+                                PiumaIcon.pen,
+                                l.writingTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.reading,
+                                PiumaIcon.mailOpen,
+                                l.readingTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.organizing,
+                                PiumaIcon.folder,
+                                l.organizingTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.calendars,
+                                PiumaIcon.calendar,
+                                l.settingsCalendars,
+                              ),
+                              (
+                                l.settingsApp,
+                                SettingsSection.appearance,
+                                PiumaIcon.appearance,
+                                l.appearanceTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.notifications,
+                                PiumaIcon.bell,
+                                l.notificationsTitle,
+                              ),
+                              if (DevicePage.offered(widget.source))
+                                (
+                                  null,
+                                  SettingsSection.device,
+                                  switch (defaultTargetPlatform) {
+                                    TargetPlatform.android ||
+                                    TargetPlatform.iOS => PiumaIcon.phone,
+                                    _ => PiumaIcon.laptop,
+                                  },
+                                  l.deviceHeading,
+                                ),
+                              (
+                                null,
+                                SettingsSection.privacy,
+                                PiumaIcon.shield,
+                                l.privacyTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.storage,
+                                PiumaIcon.layers,
+                                l.storageTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.transfer,
+                                PiumaIcon.upDown,
+                                l.transferTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.sync,
+                                PiumaIcon.sync,
+                                l.syncTitle,
+                              ),
+                              (
+                                null,
+                                SettingsSection.shortcuts,
+                                PiumaIcon.keyboard,
+                                l.shortcutsTitle,
+                              ),
+                              (
+                                l.settingsAbout,
+                                SettingsSection.help,
+                                PiumaIcon.help,
+                                l.helpTitle,
+                              ),
+                            ]) ...[
+                              if (head != null) _NavHeading(head),
+                              _NavItem(
+                                icon: icon,
+                                label: label,
+                                current: s == _navSection,
+                                warning:
+                                    s == SettingsSection.sync &&
+                                    widget.source.syncState().hasProblem,
+                                onTap: () => setState(() {
+                                  _section = s;
+                                  _account = null;
+                                  _away = false;
+                                }),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                      (
-                        l.settingsMail,
-                        SettingsSection.writing,
-                        PiumaIcon.pen,
-                        l.writingTitle,
-                      ),
-                      (
-                        null,
-                        SettingsSection.reading,
-                        PiumaIcon.mailOpen,
-                        l.readingTitle,
-                      ),
-                      (
-                        null,
-                        SettingsSection.organizing,
-                        PiumaIcon.folder,
-                        l.organizingTitle,
-                      ),
-                      (
-                        null,
-                        SettingsSection.calendars,
-                        PiumaIcon.calendar,
-                        l.settingsCalendars,
-                      ),
-                      (
-                        l.settingsApp,
-                        SettingsSection.appearance,
-                        PiumaIcon.appearance,
-                        l.appearanceTitle,
-                      ),
-                      (
-                        null,
-                        SettingsSection.notifications,
-                        PiumaIcon.bell,
-                        l.notificationsTitle,
-                      ),
-                      (
-                        null,
-                        SettingsSection.privacy,
-                        PiumaIcon.shield,
-                        l.privacyTitle,
-                      ),
-                      (
-                        null,
-                        SettingsSection.storage,
-                        PiumaIcon.layers,
-                        l.storageTitle,
-                      ),
-                      (
-                        null,
-                        SettingsSection.transfer,
-                        PiumaIcon.upDown,
-                        l.transferTitle,
-                      ),
-                      (null, SettingsSection.sync, PiumaIcon.sync, l.syncTitle),
-                      (
-                        null,
-                        SettingsSection.shortcuts,
-                        PiumaIcon.keyboard,
-                        l.shortcutsTitle,
-                      ),
-                      (
-                        l.settingsAbout,
-                        SettingsSection.help,
-                        PiumaIcon.help,
-                        l.helpTitle,
-                      ),
-                    ]) ...[
-                      if (head != null) _NavHeading(head),
-                      _NavItem(
-                        icon: icon,
-                        label: label,
-                        current: s == _navSection,
-                        warning:
-                            s == SettingsSection.sync &&
-                            widget.source.syncState().hasProblem,
-                        onTap: () => setState(() {
-                          _section = s;
-                          _account = null;
-                          _away = false;
-                        }),
-                      ),
-                    ],
-                    const Spacer(),
+                    ),
+                    const SizedBox(height: 8),
                     // Opens the licenses screen, as About does on phones.
                     PiumaPressable(
                       onTap: () => showLicensePage(
@@ -569,7 +613,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           l.appVersionLine(appVersionShown),
                           style: TextStyle(
                             fontFamily: PiumaFonts.sans,
-                            fontSize: 12,
+                            fontSize: PiumaFontSize.label,
                             color: c.muted,
                           ),
                         ),
@@ -634,6 +678,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                             },
                             SettingsSection.notifications => NotificationsPage(
+                              source: widget.source,
+                            ),
+                            SettingsSection.device => DevicePage(
                               source: widget.source,
                             ),
                             SettingsSection.sync => SyncPage(
@@ -737,7 +784,7 @@ class PhoneBack extends StatelessWidget {
                       label,
                       style: TextStyle(
                         fontFamily: PiumaFonts.sans,
-                        fontSize: 16,
+                        fontSize: PiumaFontSize.large,
                         color: c.accentText,
                       ),
                     ),
@@ -760,6 +807,7 @@ class _PhoneList extends StatelessWidget {
     required this.onAddAccount,
     required this.onOpen,
     required this.onAccount,
+    this.device = false,
     this.signatures,
     this.density,
     this.groups,
@@ -775,6 +823,9 @@ class _PhoneList extends StatelessWidget {
   final VoidCallback onAddAccount;
   final ValueChanged<SettingsSection> onOpen;
   final ValueChanged<MailAccount> onAccount;
+
+  /// "This device" has something to offer here.
+  final bool device;
   final int? signatures;
 
   /// Comfortable or Compact, beside Reading.
@@ -1016,6 +1067,8 @@ class _PhoneList extends StatelessWidget {
             notify,
             () => onOpen(SettingsSection.notifications),
           ),
+          if (device)
+            row(l.deviceHeading, null, () => onOpen(SettingsSection.device)),
           row(l.privacyTitle, null, () => onOpen(SettingsSection.privacy)),
           row(l.storageTitle, null, () => onOpen(SettingsSection.storage)),
           row(l.transferTitle, null, () => onOpen(SettingsSection.transfer)),
@@ -1059,7 +1112,7 @@ class _PhoneList extends StatelessWidget {
                   Text(
                     appVersionShown,
                     style: PiumaType.mono.copyWith(
-                      fontSize: 13,
+                      fontSize: PiumaFontSize.small,
                       color: c.muted,
                     ),
                   ),
@@ -1131,7 +1184,7 @@ class _BackButton extends StatelessWidget {
                 l.backToMail,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 13,
+                  fontSize: PiumaFontSize.small,
                   color: c.muted,
                 ),
               ),
@@ -1157,7 +1210,7 @@ class _NavHeading extends StatelessWidget {
         label,
         style: TextStyle(
           fontFamily: PiumaFonts.sans,
-          fontSize: 12,
+          fontSize: PiumaFontSize.label,
           fontWeight: FontWeight.w500,
           color: PiumaTheme.of(context).muted,
         ),
@@ -1213,7 +1266,7 @@ class _NavItem extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     fontWeight: current ? FontWeight.w600 : FontWeight.w400,
                     color: color,
                   ),
@@ -1270,7 +1323,7 @@ class SettingsHeader extends StatelessWidget {
           subtitle,
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 14,
+            fontSize: PiumaFontSize.medium,
             color: c.muted,
           ),
         ),
@@ -1296,7 +1349,7 @@ class _Card extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         border: Border.all(color: c.line),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
       ),
       child: Column(
         children: [
@@ -1381,7 +1434,7 @@ class _AccountsPage extends StatelessWidget {
                             l.groupsTitle,
                             style: TextStyle(
                               fontFamily: PiumaFonts.sans,
-                              fontSize: 15,
+                              fontSize: PiumaFontSize.body,
                               color: c.fg,
                             ),
                           ),
@@ -1391,7 +1444,7 @@ class _AccountsPage extends StatelessWidget {
                             '$groups',
                             style: TextStyle(
                               fontFamily: PiumaFonts.sans,
-                              fontSize: 14,
+                              fontSize: PiumaFontSize.medium,
                               color: c.muted,
                             ),
                           ),
@@ -1420,7 +1473,7 @@ class _AccountsPage extends StatelessWidget {
           l.addAccountNote,
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 13,
+            fontSize: PiumaFontSize.small,
             color: c.muted,
           ),
         ),
@@ -1459,7 +1512,7 @@ class _AccountRow extends StatelessWidget {
                     a.name,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 15,
+                      fontSize: PiumaFontSize.body,
                       fontWeight: FontWeight.w600,
                       color: c.fg,
                     ),
@@ -1468,7 +1521,7 @@ class _AccountRow extends StatelessWidget {
                     l.accountKindImap(bidiArg(context, a.email)),
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 13,
+                      fontSize: PiumaFontSize.small,
                       color: c.muted,
                     ),
                   ),
@@ -1523,15 +1576,19 @@ class _StoragePageState extends State<StoragePage> {
   Future<void> _keep(int? days) async {
     final use = _use;
     if (use == null) return;
-    setState(
-      () => _use = StorageUse(
-        totalBytes: use.totalBytes,
-        backupBytes: use.backupBytes,
-        accounts: use.accounts,
-        keepDays: days,
-      ),
+    StorageUse keeping(int? days) => StorageUse(
+      totalBytes: _use!.totalBytes,
+      backupBytes: _use!.backupBytes,
+      accounts: _use!.accounts,
+      keepDays: days,
     );
-    await widget.source.setKeepDays(days);
+    setState(() => _use = keeping(days));
+    final saved = await trySaving(
+      context,
+      () => widget.source.setKeepDays(days),
+    );
+    if (saved || !mounted || _use?.keepDays != days) return;
+    setState(() => _use = keeping(use.keepDays));
   }
 
   Future<void> _clear(MailAccount account) async {
@@ -1700,7 +1757,7 @@ class _StoragePageState extends State<StoragePage> {
               Padding(
                 padding: _inset.copyWith(
                   top: PiumaSpace.s16,
-                  bottom: PiumaSpace.s16,
+                  bottom: PiumaSpace.s16 - PiumaSegments.room,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1713,7 +1770,7 @@ class _StoragePageState extends State<StoragePage> {
                       ),
                     ),
                     Text(l.storageKeepHint, style: hint),
-                    const SizedBox(height: PiumaSpace.s12),
+                    const SizedBox(height: PiumaSpace.s12 - PiumaSegments.room),
                     FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: AlignmentDirectional.centerStart,
@@ -1753,31 +1810,22 @@ class NotificationsPage extends StatefulWidget {
 }
 
 class _NotificationsPageState extends State<NotificationsPage> {
-  NotifySettings? _settings;
-  BackgroundDelivery? _delivery;
+  SavedSetting<NotifySettings>? _settings;
 
   @override
   void initState() {
     super.initState();
     widget.source.notifySettings().then((s) {
-      if (mounted) setState(() => _settings = s);
+      if (mounted) setState(() => _settings = SavedSetting(s));
     });
-    if (widget.source.backgroundChoice) {
-      widget.source.backgroundDelivery().then((d) {
-        if (mounted) setState(() => _delivery = d);
-      });
-    }
   }
 
-  void _deliver(BackgroundDelivery d) {
-    setState(() => _delivery = d);
-    widget.source.setBackgroundDelivery(d);
-  }
-
-  void _set(NotifySettings next) {
-    setState(() => _settings = next);
-    widget.source.setNotifySettings(next);
-  }
+  void _set(NotifySettings next) => _settings?.change(
+    context,
+    next,
+    setState: setState,
+    save: widget.source.setNotifySettings,
+  );
 
   /// Accounts switched on or off for the quiet hours here.
   final _covers = <int, bool>{};
@@ -1790,19 +1838,24 @@ class _NotificationsPageState extends State<NotificationsPage> {
     }
   }
 
-  void _cover(int account, bool covered) {
+  Future<void> _cover(int account, bool covered) async {
     setState(() => _covers[account] = covered);
-    widget.source.setQuietCovers(account, covered);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setQuietCovers(account, covered),
+    );
+    if (saved || !mounted || _covers[account] != covered) return;
+    setState(() => _covers[account] = !covered);
   }
 
   @override
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
-    final s = _settings;
+    final s = _settings?.value;
     final heading = TextStyle(
       fontFamily: PiumaFonts.sans,
-      fontSize: 13,
+      fontSize: PiumaFontSize.small,
       fontWeight: FontWeight.w500,
       color: c.muted,
     );
@@ -1814,58 +1867,6 @@ class _NotificationsPageState extends State<NotificationsPage> {
           subtitle: l.notificationsLead,
         ),
         if (s != null) ...[
-          // Android: how new mail arrives with the app closed
-          // (`AndroidBackground`, 3).
-          // How new mail reaches the person with Piuma closed: the same
-          // heading and words on the phone (the background service) and
-          // on the desktop (the tray).
-          if (widget.source.backgroundChoice || Shell.canKeepRunning) ...[
-            const SizedBox(height: 32),
-            Text(l.newMailHeading, style: heading),
-            const SizedBox(height: 4),
-            Text(
-              l.newMailClosedLead,
-              style: TextStyle(
-                fontFamily: PiumaFonts.sans,
-                fontSize: 13,
-                height: 1.35,
-                color: c.muted,
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          if (Shell.canKeepRunning && !widget.source.backgroundChoice)
-            _KeepRunningCard(source: widget.source),
-          if (widget.source.backgroundChoice)
-            Semantics(
-              label: l.newMailHeading,
-              container: true,
-              child: Column(
-                children: [
-                  for (final (i, (d, label, hint)) in [
-                    (
-                      BackgroundDelivery.instant,
-                      l.deliveryInstant,
-                      l.deliveryInstantHint,
-                    ),
-                    (
-                      BackgroundDelivery.periodic,
-                      l.deliveryPeriodic,
-                      l.deliveryPeriodicHint,
-                    ),
-                  ].indexed) ...[
-                    if (i > 0) const SizedBox(height: 8),
-                    _ModeCard(
-                      label: label,
-                      hint: hint,
-                      recommended: d == BackgroundDelivery.instant,
-                      selected: _delivery == d,
-                      onTap: () => _deliver(d),
-                    ),
-                  ],
-                ],
-              ),
-            ),
           const SizedBox(height: 32),
           Text(l.notifyAbout, style: heading),
           const SizedBox(height: 10),
@@ -1899,34 +1900,39 @@ class _NotificationsPageState extends State<NotificationsPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 18,
-                  vertical: 14,
+                  vertical: 14 - PiumaSwitch.room,
                 ),
                 child: Row(
                   children: [
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            l.quietTitle,
-                            style: TextStyle(
-                              fontFamily: PiumaFonts.sans,
-                              fontSize: 15,
-                              height: 1.35,
-                              fontWeight: FontWeight.w500,
-                              color: c.fg,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: PiumaSwitch.room,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l.quietTitle,
+                              style: TextStyle(
+                                fontFamily: PiumaFonts.sans,
+                                fontSize: PiumaFontSize.body,
+                                height: 1.35,
+                                fontWeight: FontWeight.w500,
+                                color: c.fg,
+                              ),
                             ),
-                          ),
-                          Text(
-                            l.quietHint,
-                            style: TextStyle(
-                              fontFamily: PiumaFonts.sans,
-                              fontSize: 13,
-                              height: 1.35,
-                              color: c.muted,
+                            Text(
+                              l.quietHint,
+                              style: TextStyle(
+                                fontFamily: PiumaFonts.sans,
+                                fontSize: PiumaFontSize.small,
+                                height: 1.35,
+                                color: c.muted,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                     const SizedBox(width: 16),
@@ -1945,7 +1951,12 @@ class _NotificationsPageState extends State<NotificationsPage> {
                     : PiumaMotion.theme,
                 curve: PiumaMotion.curve,
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+                  padding: const EdgeInsets.fromLTRB(
+                    18,
+                    12 - _TimeChip.room,
+                    18,
+                    16 - _TimeChip.room,
+                  ),
                   child: Row(
                     children: [
                       Text(l.quietFrom, style: _quietText(c)),
@@ -1976,15 +1987,22 @@ class _NotificationsPageState extends State<NotificationsPage> {
                 onChanged: (v) => _set(s.copyWith(weekends: v)),
               ),
               Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 14,
+                padding: const EdgeInsets.fromLTRB(
+                  18,
+                  14 - PiumaSegments.room,
+                  18,
+                  14 - PiumaSegments.room,
                 ),
                 child: LayoutBuilder(
                   builder: (context, box) {
-                    final title = _Titled(
-                      title: l.quietWhile,
-                      hint: l.quietWhileHint,
+                    final title = Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: PiumaSegments.room,
+                      ),
+                      child: _Titled(
+                        title: l.quietWhile,
+                        hint: l.quietWhileHint,
+                      ),
                     );
                     final choice = PiumaSegments(
                       label: l.quietWhile,
@@ -2007,7 +2025,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                         width: double.infinity,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [title, const SizedBox(height: 10), choice],
+                          children: [title, choice],
                         ),
                       );
                     }
@@ -2051,14 +2069,16 @@ class _NotificationsPageState extends State<NotificationsPage> {
               ],
             ),
           ],
-          _DeviceSection(source: widget.source, heading: heading),
         ],
       ],
     );
   }
 
-  static TextStyle _quietText(PiumaColors c) =>
-      TextStyle(fontFamily: PiumaFonts.sans, fontSize: 14, color: c.muted);
+  static TextStyle _quietText(PiumaColors c) => TextStyle(
+    fontFamily: PiumaFonts.sans,
+    fontSize: PiumaFontSize.medium,
+    color: c.muted,
+  );
 }
 
 /// A row's title and the line under it.
@@ -2079,7 +2099,7 @@ class _Titled extends StatelessWidget {
           title,
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 15,
+            fontSize: PiumaFontSize.body,
             height: 1.35,
             fontWeight: FontWeight.w500,
             color: c.fg,
@@ -2089,7 +2109,7 @@ class _Titled extends StatelessWidget {
           hint,
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 13,
+            fontSize: PiumaFontSize.small,
             height: 1.35,
             color: c.muted,
           ),
@@ -2116,7 +2136,10 @@ class _AccountQuietRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: 14 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           Container(
@@ -2129,11 +2152,14 @@ class _AccountQuietRow extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           Expanded(
-            child: _Titled(
-              title: account.name,
-              hint: covered
-                  ? account.email
-                  : l.quietRingsAsUsual(bidiArg(context, account.email)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: _Titled(
+                title: account.name,
+                hint: covered
+                    ? account.email
+                    : l.quietRingsAsUsual(bidiArg(context, account.email)),
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -2166,33 +2192,39 @@ class _ToggleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: 14 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 15,
-                    height: 1.35,
-                    fontWeight: FontWeight.w500,
-                    color: c.fg,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontFamily: PiumaFonts.sans,
+                      fontSize: PiumaFontSize.body,
+                      height: 1.35,
+                      fontWeight: FontWeight.w500,
+                      color: c.fg,
+                    ),
                   ),
-                ),
-                Text(
-                  hint,
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
-                    height: 1.35,
-                    color: c.muted,
+                  Text(
+                    hint,
+                    style: TextStyle(
+                      fontFamily: PiumaFonts.sans,
+                      fontSize: PiumaFontSize.small,
+                      height: 1.35,
+                      color: c.muted,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -2203,20 +2235,26 @@ class _ToggleRow extends StatelessWidget {
   }
 }
 
-/// "This device": Piuma as the default mail app, on the phone and on the
-/// desktop (lib/outside/shell.dart). Shows only what the platform allows.
-class _DeviceSection extends StatefulWidget {
-  const _DeviceSection({required this.source, required this.heading});
+/// Settings › This device: new mail with Piuma closed (the background
+/// service on Android; on Windows and Linux keeping running in the tray
+/// and starting at sign-in), and Piuma as the default mail app
+/// (lib/outside/shell.dart). Shows only what the platform allows.
+class DevicePage extends StatefulWidget {
+  const DevicePage({super.key, required this.source});
 
   final MailSource source;
-  final TextStyle heading;
+
+  /// Whether this device has anything to choose at all.
+  static bool offered(MailSource source) =>
+      source.backgroundChoice || Shell.canKeepRunning || Shell.canBeDefault;
 
   @override
-  State<_DeviceSection> createState() => _DeviceSectionState();
+  State<DevicePage> createState() => _DevicePageState();
 }
 
-class _DeviceSectionState extends State<_DeviceSection> {
+class _DevicePageState extends State<DevicePage> {
   DefaultMail? _default;
+  SavedSetting<BackgroundDelivery?>? _delivery;
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -2225,6 +2263,11 @@ class _DeviceSectionState extends State<_DeviceSection> {
     _ask();
     // Back from the system's settings: ask again.
     _lifecycle = AppLifecycleListener(onResume: _ask);
+    if (widget.source.backgroundChoice) {
+      widget.source.backgroundDelivery().then((d) {
+        if (mounted) setState(() => _delivery = SavedSetting(d));
+      });
+    }
   }
 
   @override
@@ -2232,6 +2275,13 @@ class _DeviceSectionState extends State<_DeviceSection> {
     _lifecycle.dispose();
     super.dispose();
   }
+
+  void _deliver(BackgroundDelivery d) => _delivery?.change(
+    context,
+    d,
+    setState: setState,
+    save: (d) => widget.source.setBackgroundDelivery(d!),
+  );
 
   Future<void> _ask() async {
     if (!Shell.canBeDefault) return;
@@ -2248,33 +2298,85 @@ class _DeviceSectionState extends State<_DeviceSection> {
 
   @override
   Widget build(BuildContext context) {
+    final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
-    final android = defaultTargetPlatform == TargetPlatform.android;
+    final small = TextStyle(
+      fontFamily: PiumaFonts.sans,
+      fontSize: PiumaFontSize.small,
+      color: c.muted,
+    );
+    final background = widget.source.backgroundChoice;
     final state = _default;
-    final showDefault = state != null && state != DefaultMail.unavailable;
-    final rows = <Widget>[
-      if (showDefault)
-        _DefaultMailRow(
-          state: state,
-          android: android,
-          onMakeDefault: _makeDefault,
-        ),
-    ];
-    if (rows.isEmpty) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(height: 32),
-        Text(l.deviceHeading, style: widget.heading),
-        const SizedBox(height: 10),
-        _Card(children: rows),
+        SettingsHeader(title: l.deviceHeading, subtitle: l.deviceLead),
+        // How new mail reaches the person with Piuma closed: the same
+        // heading and words on the phone (the background service,
+        // `AndroidBackground`, 3) and on the desktop (the tray).
+        if (background || Shell.canKeepRunning) ...[
+          const SizedBox(height: 32),
+          Semantics(
+            header: true,
+            child: Text(
+              l.newMailHeading,
+              style: small.copyWith(fontWeight: FontWeight.w500),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(l.newMailClosedLead, style: small.copyWith(height: 1.35)),
+          const SizedBox(height: 10),
+          if (background)
+            Semantics(
+              label: l.newMailHeading,
+              container: true,
+              child: Column(
+                children: [
+                  for (final (i, (d, label, hint)) in [
+                    (
+                      BackgroundDelivery.instant,
+                      l.deliveryInstant,
+                      l.deliveryInstantHint,
+                    ),
+                    (
+                      BackgroundDelivery.periodic,
+                      l.deliveryPeriodic,
+                      l.deliveryPeriodicHint,
+                    ),
+                  ].indexed) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    _ModeCard(
+                      label: label,
+                      hint: hint,
+                      recommended: d == BackgroundDelivery.instant,
+                      selected: _delivery?.value == d,
+                      onTap: () => _deliver(d),
+                    ),
+                  ],
+                ],
+              ),
+            )
+          else
+            _KeepRunningCard(source: widget.source),
+        ],
+        if (state != null && state != DefaultMail.unavailable) ...[
+          const SizedBox(height: 32),
+          _Card(
+            children: [
+              _DefaultMailRow(
+                state: state,
+                android: defaultTargetPlatform == TargetPlatform.android,
+                onMakeDefault: _makeDefault,
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
 }
 
-/// Under "New mail" on Windows and Linux, where the phone has its
-/// background delivery: keeping running in the tray with the window
+/// On Windows and Linux, where the phone has its background delivery: keeping running in the tray with the window
 /// closed, and starting at sign-in.
 class _KeepRunningCard extends StatefulWidget {
   const _KeepRunningCard({required this.source});
@@ -2286,12 +2388,22 @@ class _KeepRunningCard extends StatefulWidget {
 }
 
 class _KeepRunningCardState extends State<_KeepRunningCard> {
-  late DesktopSettings _desktop = widget.source.desktopSettings;
+  late final _saved = SavedSetting(widget.source.desktopSettings);
+  DesktopSettings get _desktop => _saved.value;
 
-  void _set(DesktopSettings next) {
+  void _set(DesktopSettings next) => _saved.change(
+    context,
+    next,
+    setState: setState,
+    save: (next) async {
+      await widget.source.saveDesktopSettings(next);
+      if (mounted) _apply(next);
+    },
+  );
+
+  /// Only what is stored, so the system does the same after a restart.
+  void _apply(DesktopSettings next) {
     final l = AppLocalizations.of(context);
-    setState(() => _desktop = next);
-    widget.source.desktopSettings = next;
     Shell.keepRunning(
       next.keepRunning,
       open: l.trayOpen,
@@ -2408,7 +2520,7 @@ class _ModeCard extends StatelessWidget {
           decoration: BoxDecoration(
             color: selected ? c.soft : c.surface,
             border: Border.all(color: selected ? c.accent : c.line),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(PiumaRadius.card),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2455,7 +2567,7 @@ class _ModeCard extends StatelessWidget {
                             label,
                             style: TextStyle(
                               fontFamily: PiumaFonts.sans,
-                              fontSize: 15,
+                              fontSize: PiumaFontSize.body,
                               height: 1.45,
                               fontWeight: FontWeight.w600,
                               color: c.fg,
@@ -2470,13 +2582,15 @@ class _ModeCard extends StatelessWidget {
                               ),
                               decoration: BoxDecoration(
                                 color: c.chip,
-                                borderRadius: BorderRadius.circular(999),
+                                borderRadius: BorderRadius.circular(
+                                  PiumaRadius.pill,
+                                ),
                               ),
                               child: Text(
                                 l.notifyRecommended,
                                 style: TextStyle(
                                   fontFamily: PiumaFonts.sans,
-                                  fontSize: 12,
+                                  fontSize: PiumaFontSize.label,
                                   fontWeight: FontWeight.w500,
                                   color: c.muted,
                                 ),
@@ -2490,7 +2604,7 @@ class _ModeCard extends StatelessWidget {
                         hint,
                         style: TextStyle(
                           fontFamily: PiumaFonts.sans,
-                          fontSize: 14,
+                          fontSize: PiumaFontSize.medium,
                           height: 1.45,
                           color: c.muted,
                         ),
@@ -2522,6 +2636,9 @@ class _TimeChip extends StatefulWidget {
   final bool enabled;
   final ValueChanged<int> onPick;
 
+  /// The empty room above and below it, inside its touch target.
+  static const room = 9.0;
+
   static String format(int minute) =>
       '${minute ~/ 60}:${(minute % 60).toString().padLeft(2, '0')}';
 
@@ -2547,7 +2664,10 @@ class _TimeChipState extends State<_TimeChip> {
     final minute = widget.minute;
     final format = _TimeChip.format;
     final c = PiumaTheme.of(context);
-    final style = PiumaType.mono.copyWith(fontSize: 14, color: c.fg);
+    final style = PiumaType.mono.copyWith(
+      fontSize: PiumaFontSize.medium,
+      color: c.fg,
+    );
     return MenuAnchor(
       style: MenuStyle(
         backgroundColor: WidgetStatePropertyAll(c.surface),
@@ -2557,7 +2677,7 @@ class _TimeChipState extends State<_TimeChip> {
         maximumSize: const WidgetStatePropertyAll(Size(140, 280)),
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(PiumaRadius.card),
             side: BorderSide(color: c.line),
           ),
         ),
@@ -2576,7 +2696,9 @@ class _TimeChipState extends State<_TimeChip> {
               ),
               overlayColor: WidgetStatePropertyAll(c.chip),
               shape: WidgetStatePropertyAll(
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(PiumaRadius.button),
+                ),
               ),
             ),
             child: Text(
@@ -2592,11 +2714,12 @@ class _TimeChipState extends State<_TimeChip> {
             ? () => menu.isOpen ? menu.close() : menu.open()
             : null,
         semanticLabel: widget.label(format(minute)),
+        target: PiumaTouch.target,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
             color: c.chip,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(PiumaRadius.field),
           ),
           child: ExcludeSemantics(child: Text(format(minute), style: style)),
         ),
@@ -2609,7 +2732,9 @@ class _TimeChipState extends State<_TimeChip> {
 /// helpers that run on this device, each on unless turned off. A switch
 /// that is off says what happens instead.
 /// One feature switch: the hint says what it does, or what goes when off.
+/// It moves once the choice is saved.
 Widget _featureRow(
+  BuildContext context,
   MailSource source,
   PiumaIcon icon,
   String label,
@@ -2622,12 +2747,13 @@ Widget _featureRow(
   label: label,
   hint: on ? hint : off,
   value: on,
-  onChanged: (v) => source.setFeatureSettings(turn(v)),
+  onChanged: (v) =>
+      trySaving(context, () => source.setFeatureSettings(turn(v))),
 );
 
 TextStyle _featureHeading(PiumaColors c) => TextStyle(
   fontFamily: PiumaFonts.sans,
-  fontSize: 13,
+  fontSize: PiumaFontSize.small,
   fontWeight: FontWeight.w500,
   color: c.muted,
 );
@@ -2655,6 +2781,7 @@ class ZoneSwitches extends StatelessWidget {
           _Card(
             children: [
               _featureRow(
+                context,
                 source,
                 PiumaIcon.newsletter,
                 l.folderNewsletters,
@@ -2664,6 +2791,7 @@ class ZoneSwitches extends StatelessWidget {
                 (v) => s.copyWith(newsletters: v),
               ),
               _featureRow(
+                context,
                 source,
                 PiumaIcon.vault,
                 l.folderVault,
@@ -2673,6 +2801,7 @@ class ZoneSwitches extends StatelessWidget {
                 (v) => s.copyWith(vault: v),
               ),
               _featureRow(
+                context,
                 source,
                 PiumaIcon.paperclip,
                 l.folderAttachments,
@@ -2688,7 +2817,7 @@ class ZoneSwitches extends StatelessWidget {
             l.featuresSubtitle,
             style: TextStyle(
               fontFamily: PiumaFonts.sans,
-              fontSize: 13,
+              fontSize: PiumaFontSize.small,
               height: 1.4,
               color: c.muted,
             ),
@@ -2728,6 +2857,7 @@ class HelperSwitches extends StatelessWidget {
           _Card(
             children: [
               _featureRow(
+                context,
                 source,
                 PiumaIcon.spark,
                 l.inShort,
@@ -2737,6 +2867,7 @@ class HelperSwitches extends StatelessWidget {
                 (v) => s.copyWith(inShort: v),
               ),
               _featureRow(
+                context,
                 source,
                 PiumaIcon.translate,
                 l.featureTranslate,
@@ -2746,6 +2877,7 @@ class HelperSwitches extends StatelessWidget {
                 (v) => s.copyWith(translate: v),
               ),
               _featureRow(
+                context,
                 source,
                 PiumaIcon.calendar,
                 l.featureFoundDates,
@@ -2761,7 +2893,7 @@ class HelperSwitches extends StatelessWidget {
             l.featuresOnDeviceNote,
             style: TextStyle(
               fontFamily: PiumaFonts.sans,
-              fontSize: 13,
+              fontSize: PiumaFontSize.small,
               height: 1.4,
               color: c.muted,
             ),
@@ -2781,7 +2913,7 @@ class PrivacyPage extends StatefulWidget {
 }
 
 class _PrivacyPageState extends State<PrivacyPage> {
-  PrivacySettings? _settings;
+  SavedSetting<PrivacySettings>? _settings;
   PrivacyStats? _stats;
   List<TrustedSender>? _trusted;
 
@@ -2803,21 +2935,31 @@ class _PrivacyPageState extends State<PrivacyPage> {
     ).wait;
     if (!mounted) return;
     setState(() {
-      _settings = settings;
+      _settings = SavedSetting(settings);
       _stats = stats;
       _trusted = trusted;
     });
   }
 
-  void _set(PrivacySettings next) {
-    setState(() => _settings = next);
-    widget.source.setPrivacySettings(next);
-  }
+  void _set(PrivacySettings next) => _settings?.change(
+    context,
+    next,
+    setState: setState,
+    save: widget.source.setPrivacySettings,
+  );
 
   Future<void> _remove(TrustedSender t) async {
     final wait = reduceMotion(context) ? Duration.zero : PiumaMotion.collapse;
     setState(() => _removing.add(t.email));
-    await widget.source.setTrusted(t.email, false);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setTrusted(t.email, false),
+    );
+    if (!mounted) return;
+    if (!saved) {
+      setState(() => _removing.remove(t.email));
+      return;
+    }
     await Future<void>.delayed(wait);
     if (!mounted) return;
     setState(() {
@@ -2833,7 +2975,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     final l = AppLocalizations.of(context);
-    final s = _settings;
+    final s = _settings?.value;
     final locale = Localizations.localeOf(context).toLanguageTag();
     final number = NumberFormat.decimalPattern(locale);
     return Column(
@@ -2914,7 +3056,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
             padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
             decoration: BoxDecoration(
               color: c.bg,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(PiumaRadius.group),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2923,7 +3065,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                   l.last30Days,
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
+                    fontSize: PiumaFontSize.small,
                     color: c.muted,
                   ),
                 ),
@@ -2951,7 +3093,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                   ),
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
+                    fontSize: PiumaFontSize.small,
                     color: c.muted,
                   ),
                 ),
@@ -2974,7 +3116,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                 l.trustedSendersHint,
                 style: TextStyle(
                   fontFamily: PiumaFonts.sans,
-                  fontSize: 13,
+                  fontSize: PiumaFontSize.small,
                   color: c.muted,
                 ),
               ),
@@ -2998,7 +3140,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                       l.noTrustedSenders,
                       style: TextStyle(
                         fontFamily: PiumaFonts.sans,
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         color: c.muted,
                       ),
                     ),
@@ -3094,7 +3236,10 @@ class _SwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = PiumaTheme.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 18,
+        vertical: 16 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           Container(
@@ -3109,36 +3254,39 @@ class _SwitchRow extends StatelessWidget {
           ),
           const SizedBox(width: 16),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontFamily: PiumaFonts.sans,
-                        fontSize: 15,
-                        height: 1.35,
-                        fontWeight: FontWeight.w500,
-                        color: c.fg,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontFamily: PiumaFonts.sans,
+                          fontSize: PiumaFontSize.body,
+                          height: 1.35,
+                          fontWeight: FontWeight.w500,
+                          color: c.fg,
+                        ),
                       ),
-                    ),
-                    ?badge,
-                  ],
-                ),
-                Text(
-                  hint,
-                  style: TextStyle(
-                    fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
-                    height: 1.35,
-                    color: c.muted,
+                      ?badge,
+                    ],
                   ),
-                ),
-              ],
+                  Text(
+                    hint,
+                    style: TextStyle(
+                      fontFamily: PiumaFonts.sans,
+                      fontSize: PiumaFontSize.small,
+                      height: 1.35,
+                      color: c.muted,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -3178,7 +3326,7 @@ class _Stat extends StatelessWidget {
           label,
           style: TextStyle(
             fontFamily: PiumaFonts.sans,
-            fontSize: 14,
+            fontSize: PiumaFontSize.medium,
             color: c.muted,
           ),
         ),
@@ -3340,7 +3488,7 @@ class _TrustedRow extends StatelessWidget {
               initials(sender.label),
               style: TextStyle(
                 fontFamily: PiumaFonts.sans,
-                fontSize: 12,
+                fontSize: PiumaFontSize.label,
                 fontWeight: FontWeight.w600,
                 color: c.fg,
               ),
@@ -3355,7 +3503,7 @@ class _TrustedRow extends StatelessWidget {
                   sender.label,
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 15,
+                    fontSize: PiumaFontSize.body,
                     fontWeight: FontWeight.w500,
                     color: c.fg,
                   ),
@@ -3367,7 +3515,7 @@ class _TrustedRow extends StatelessWidget {
                   ),
                   style: TextStyle(
                     fontFamily: PiumaFonts.sans,
-                    fontSize: 13,
+                    fontSize: PiumaFontSize.small,
                     color: c.muted,
                   ),
                 ),

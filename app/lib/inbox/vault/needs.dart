@@ -191,7 +191,7 @@ class _BillCard extends StatelessWidget {
                           : DateFormat.MMMMd(locale).format(day!),
                       style: TextStyle(
                         fontFamily: PiumaFonts.sans,
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         height: 1.3,
                         fontWeight: FontWeight.w600,
                         color: paid
@@ -256,7 +256,7 @@ class _BillCard extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontFamily: PiumaFonts.sans,
-                                    fontSize: 14,
+                                    fontSize: PiumaFontSize.medium,
                                     fontWeight: FontWeight.w500,
                                     color: paid ? ink.teal : c.onAccent,
                                   ),

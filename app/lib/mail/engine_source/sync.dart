@@ -69,7 +69,7 @@ mixin _EngineSync on _EngineState {
         if (_disposed) return;
         final secret = await sync.syncIdentity(
           name: deviceName,
-          kind: Platform.isAndroid || Platform.isIOS ? 'phone' : 'laptop',
+          kind: deviceKind(),
         );
         if (_disposed) return;
         if (secret != null) {

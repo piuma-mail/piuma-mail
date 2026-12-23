@@ -28,6 +28,8 @@
   --stage: #ECECE8;
   --darkroom: #0B0C0E;
   --track: #D6D6D0;
+  --switch-off: #85857F;
+  --focus: #3451D1;
   --account-personale: #E0782F;
   --account-lavoro: #2F8F83;
   --account-icloud: #8B5CD6;
@@ -57,12 +59,18 @@
   --label-violet-ink: #5B3A9E;
   --font-sans: 'Geist', system-ui, sans-serif;
   --font-mono: 'Geist Mono', ui-monospace, monospace;
+  --font-size-medium: 14px;
+  --font-size-large: 16px;
   --radius-field: 8px;
   --radius-button: 10px;
   --radius-row: 12px;
   --radius-card: 14px;
+  --radius-group: 16px;
   --radius-panel: 18px;
   --radius-pill: 999px;
+  --focus-ring-width: 2px;
+  --focus-ring-gap: 2px;
+  --touch-target: 48px;
   --space-4: 4px;
   --space-8: 8px;
   --space-12: 12px;
@@ -118,6 +126,8 @@
   --stage: #0B0C0E;
   --darkroom: #0B0C0E;
   --track: #3A3C42;
+  --switch-off: #70737C;
+  --focus: #AEBCFA;
   --tint-blue: #1D2440;
   --tint-soft: #1B2033;
   --tint-coral: #2E1D17;

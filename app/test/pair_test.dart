@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/mail_source.dart';
@@ -472,7 +473,211 @@ class _FakeCamera extends StatelessWidget {
   );
 }
 
+/// Codes from two mailboxes, one scan after the other.
+class _TwoCodes extends _Joining {
+  final joined = <(int, String)>[];
+  final added = <(String, String)>[];
+  SyncProblem? problem;
+
+  @override
+  Future<MailAccount> addInviteAccount(
+    ScannedPair code,
+    String password,
+  ) async {
+    added.add((code.email, password));
+    return MailAccount(
+      id: added.length,
+      name: code.email,
+      email: code.email,
+      color: const Color(0xFF000000),
+    );
+  }
+
+  @override
+  Future<void> joinWithInvite(int accountId, ScannedPair code) async {
+    joined.add((accountId, code.link));
+    if (problem case final p?) throw SyncFailure(p);
+  }
+}
+
 void _scanTests() {
+  testWidgets('another mailbox’s code forgets the first one’s account', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final source = _TwoCodes()
+      ..scans = true
+      ..problem = SyncProblem.expired;
+    var next = const ScannedPair(link: 'first', email: 'matteo@posta.it');
+    await tester.pumpWidget(
+      PiumaApp(
+        home: (_, _) => AddAccountScreen(
+          source: source,
+          onDone: (_) {},
+          now: () => _now,
+          scanner: (context, onCode) => GestureDetector(
+            onTap: () => onCode(next),
+            child: const ColoredBox(
+              key: ValueKey('camera'),
+              color: Color(0xFF2A2C31),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('I already use Piuma'));
+    await _settle(tester);
+    await tester.tap(find.text('Scan code'));
+    await _settle(tester);
+    Future<void> scan() async {
+      await tester.tap(find.byKey(const ValueKey('camera')));
+      await _settle(tester);
+    }
+
+    Future<void> link(String password) async {
+      await tester.enterText(_field('Password'), password);
+      await tester.pump();
+      await tester.tap(find.text('Link'));
+      await _settle(tester);
+    }
+
+    Future<void> back() async {
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await _settle(tester);
+    }
+
+    await scan();
+    await link('one');
+    expect(find.text('The code expired.'), findsOneWidget);
+
+    // A fresh code of the same mailbox: signed in already, not again.
+    await back();
+    next = const ScannedPair(link: 'fresh', email: 'Matteo@posta.it');
+    await scan();
+    expect(find.text('The code expired.'), findsNothing);
+    await tester.tap(find.text('Link'));
+    await _settle(tester);
+    expect(source.added, [('matteo@posta.it', 'one')]);
+    expect(source.joined, [(1, 'first'), (1, 'fresh')]);
+
+    // Another mailbox: its own password, its own account.
+    await back();
+    next = const ScannedPair(link: 'other', email: 'sara@studio.it');
+    await scan();
+    expect(tester.widget<TextField>(_field('Password')).controller!.text, '');
+    source.problem = null;
+    await link('two');
+    expect(source.added.last, ('sara@studio.it', 'two'));
+    expect(source.joined.last, (2, 'other'));
+    expect(find.text('Phone paired'), findsOneWidget);
+  });
+
+  testWidgets('a camera that is refused can be tried again', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var asked = 0;
+    const channel = MethodChannel('plugins.flutter.io/camera');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      asked++;
+      throw PlatformException(code: 'CameraAccessDenied');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final source = _Joining()..scans = true;
+    await tester.pumpWidget(
+      PiumaApp(
+        home: (_, _) =>
+            AddAccountScreen(source: source, onDone: (_) {}, now: () => _now),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('I already use Piuma'));
+    await _settle(tester);
+    await tester.tap(find.text('Scan code'));
+    await _settle(tester);
+    expect(find.textContaining('Piuma can\'t use the camera'), findsOneWidget);
+    expect(asked, 1);
+    await tester.tap(find.text('Try again'));
+    await _settle(tester);
+    expect(asked, 2);
+    expect(find.text('Try again'), findsOneWidget);
+
+    // Back from the system's settings it asks on its own.
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await _settle(tester);
+    expect(asked, 3);
+    // The system's own question only makes the app inactive.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _settle(tester);
+    expect(asked, 3);
+  });
+
+  group('“I already use Piuma” on the welcome page', () {
+    Future<_Joining> welcome(WidgetTester tester, {required bool scans}) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final source = _Joining()..scans = scans;
+      await tester.pumpWidget(
+        PiumaApp(
+          home: (_, _) => AddAccountScreen(
+            source: source,
+            onDone: (_) {},
+            now: () => _now,
+            scanner: (context, onCode) => _FakeCamera(onCode: onCode),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('I already use Piuma'));
+      await _settle(tester);
+      return source;
+    }
+
+    final explains = find.textContaining('If it holds your space');
+
+    testWidgets('scans a code where there is a camera; Back returns to it', (
+      tester,
+    ) async {
+      await welcome(tester, scans: true);
+      expect(find.text('Link this phone'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await _settle(tester);
+      expect(find.text('Add an account'), findsOneWidget);
+      await tester.tap(find.text('I already use Piuma'));
+      await _settle(tester);
+      await tester.tap(find.text('Sign in instead'));
+      await _settle(tester);
+      expect(explains, findsOneWidget);
+    });
+
+    testWidgets('signs in where there is none', (tester) async {
+      await welcome(tester, scans: false);
+      expect(find.text('What’s your email?'), findsOneWidget);
+      expect(explains, findsOneWidget);
+      // Back and in again by the first button: nothing about a space.
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await _settle(tester);
+      await tester.tap(find.text('Add an account'));
+      await _settle(tester);
+      expect(explains, findsNothing);
+    });
+  });
+
   testWidgets('a phone links itself by scanning the Mac\'s code', (
     tester,
   ) async {

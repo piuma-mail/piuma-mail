@@ -9,6 +9,7 @@ import '../mail/mail_source.dart';
 import '../widgets/dialog.dart';
 import '../widgets/segments.dart';
 import '../widgets/switch.dart';
+import 'saving.dart';
 
 /// Settings › Reading › Lists: how lists are sorted, whether they group
 /// conversations, and what each swipe does on phones and tablets. Built
@@ -32,7 +33,8 @@ class ListOptions extends StatelessWidget {
     return ValueListenableBuilder<ListPrefs>(
       valueListenable: source.listPrefs,
       builder: (context, prefs, _) {
-        void set(ListPrefs next) => source.setListPrefs(next);
+        void set(ListPrefs next) =>
+            trySaving(context, () => source.setListPrefs(next));
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -42,7 +44,7 @@ class ListOptions extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             Text(l.listOrder, style: PiumaType.body.copyWith(color: c.fg)),
-            const SizedBox(height: PiumaSpace.s8),
+            const SizedBox(height: PiumaSpace.s8 - PiumaSegments.room),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: PiumaSegments(
@@ -61,12 +63,12 @@ class ListOptions extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: PiumaSpace.s16),
+            const SizedBox(height: PiumaSpace.s16 - PiumaSegments.room),
             Container(
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 border: Border.all(color: c.line),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(PiumaRadius.group),
               ),
               child: Column(
                 children: [
@@ -128,19 +130,28 @@ class _Line extends StatelessWidget {
     final c = PiumaTheme.of(context);
     return Container(
       constraints: const BoxConstraints(minHeight: 52),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 14,
+        vertical: 8 - PiumaSwitch.room,
+      ),
       child: Row(
         children: [
           Expanded(
             child: ExcludeSemantics(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(label, style: PiumaType.body.copyWith(color: c.fg)),
-                  if (hint case final hint?)
-                    Text(hint, style: PiumaType.small.copyWith(color: c.muted)),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label, style: PiumaType.body.copyWith(color: c.fg)),
+                    if (hint case final hint?)
+                      Text(
+                        hint,
+                        style: PiumaType.small.copyWith(color: c.muted),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

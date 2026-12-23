@@ -14,7 +14,7 @@ class InShort extends StatelessWidget {
     final l = AppLocalizations.of(context);
     final text = TextStyle(
       fontFamily: PiumaFonts.sans,
-      fontSize: 14,
+      fontSize: PiumaFontSize.medium,
       height: 1.45,
       color: c.fg,
     );
@@ -25,7 +25,7 @@ class InShort extends StatelessWidget {
         padding: const EdgeInsets.all(PiumaSpace.s16),
         decoration: BoxDecoration(
           color: c.bg,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(PiumaRadius.group),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

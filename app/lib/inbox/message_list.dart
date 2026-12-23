@@ -1255,7 +1255,7 @@ class OutboxTile extends StatelessWidget {
         ? c.warn
         : c.muted;
     final size = phone ? 42.0 : 38.0;
-    const line = TextStyle(fontSize: 14, height: 1.45);
+    const line = TextStyle(fontSize: PiumaFontSize.medium, height: 1.45);
     final tile = Container(
       margin: EdgeInsets.only(bottom: phone ? 0 : 2),
       padding: phone
@@ -1683,7 +1683,7 @@ class _InboxRowTileState extends State<InboxRowTile> {
         row.folder == MailFolder.sent ||
         row.folder == MailFolder.drafts;
     final ink = unread || outgoing ? c.fg : c.muted;
-    const line = TextStyle(fontSize: 14, height: 1.45);
+    const line = TextStyle(fontSize: PiumaFontSize.medium, height: 1.45);
     final phone = widget.phone;
     final title = phone ? line.copyWith(fontSize: 15) : line;
     final look = PiumaLook.of(context);

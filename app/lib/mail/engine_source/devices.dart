@@ -300,7 +300,7 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
       final a = await sync.syncAddInviteAccount(
         link: code.link,
         name: code.email.split('@').last,
-        color: _hex(const Color(0xFF3451D1)),
+        color: _hex(freeAccountColor(accounts)),
         password: password,
       );
       return await _added(a, password);

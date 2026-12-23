@@ -3,6 +3,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'focus_ring.dart';
 import 'tokens.g.dart';
 
 /// True when the system asks to reduce motion: then everything is instant.
@@ -185,25 +186,99 @@ class _PiumaEnterState extends State<PiumaEnter>
 }
 
 /// Press: squishes to 0.96 while held and springs back with a little give
-/// when let go.
+/// when let go. Tab reaches it, Enter and Space press it, and a ring shows
+/// where the keyboard is; a click or a tap never moves the focus here.
 class PiumaPressable extends StatefulWidget {
   const PiumaPressable({
     super.key,
     required this.child,
     this.onTap,
     this.semanticLabel,
+    this.target = 0,
+    this.targetAlign = Alignment.center,
   });
 
   final Widget child;
   final VoidCallback? onTap;
   final String? semanticLabel;
 
+  /// The least width and height it takes a tap on, with [child] at
+  /// [targetAlign] in it: [PiumaTouch.target] for what is drawn smaller
+  /// than a finger.
+  final double target;
+  final AlignmentGeometry targetAlign;
+
   @override
   State<PiumaPressable> createState() => _PiumaPressableState();
 }
 
 class _PiumaPressableState extends State<PiumaPressable> {
+  final _focus = FocusNode(debugLabel: 'PiumaPressable');
   bool _down = false;
+  bool _ring = false;
+
+  /// What moves the focus around asks for these (a TV remote, a switch
+  /// device); the keys themselves are read in [_key].
+  late final _actions = <Type, Action<Intent>>{
+    ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) => _press()),
+    ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+      onInvoke: (_) => _press(),
+    ),
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_showRing);
+    FocusManager.instance.addHighlightModeListener(_modeChanged);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeHighlightModeListener(_modeChanged);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _modeChanged(FocusHighlightMode _) => _showRing();
+
+  /// The ring is for the keyboard, and for this control alone, not for
+  /// one inside it.
+  void _showRing() {
+    final ring =
+        _focus.hasPrimaryFocus &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    if (mounted && ring != _ring) setState(() => _ring = ring);
+  }
+
+  Object? _press() {
+    widget.onTap?.call();
+    return null;
+  }
+
+  /// Enter and Space, read here so they press this control before any
+  /// meaning the page around it gives them (Enter in search, for one).
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    if (!node.hasPrimaryFocus ||
+        widget.onTap == null ||
+        event is KeyUpEvent ||
+        keys.isControlPressed ||
+        keys.isMetaPressed ||
+        keys.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    switch (event.logicalKey) {
+      case LogicalKeyboardKey.enter ||
+          LogicalKeyboardKey.numpadEnter ||
+          LogicalKeyboardKey.space:
+        // Held down it presses once.
+        if (event is KeyDownEvent) _press();
+        return KeyEventResult.handled;
+      default:
+        return KeyEventResult.ignored;
+    }
+  }
 
   void _set(bool v) {
     if (widget.onTap != null && _down != v) setState(() => _down = v);
@@ -212,9 +287,37 @@ class _PiumaPressableState extends State<PiumaPressable> {
   @override
   Widget build(BuildContext context) {
     final instant = reduceMotion(context);
+    final enabled = widget.onTap != null;
+    Widget child = FocusRing(
+      show: _ring && enabled,
+      child: AnimatedScale(
+        scale: _down ? PiumaMotion.pressScale : 1,
+        duration: instant
+            ? Duration.zero
+            : _down
+            ? PiumaMotion.press
+            : PiumaMotion.fast,
+        curve: _down ? PiumaMotion.curve : PiumaSprings.fast,
+        child: widget.child,
+      ),
+    );
+    if (widget.target > 0) {
+      child = ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: widget.target,
+          minHeight: widget.target,
+        ),
+        child: Align(
+          alignment: widget.targetAlign,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: child,
+        ),
+      );
+    }
     return Semantics(
       button: true,
-      enabled: widget.onTap != null,
+      enabled: enabled,
       label: widget.semanticLabel,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -222,19 +325,18 @@ class _PiumaPressableState extends State<PiumaPressable> {
         onTapUp: (_) => _set(false),
         onTapCancel: () => _set(false),
         onTap: widget.onTap,
-        child: MouseRegion(
-          cursor: widget.onTap != null
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
-          child: AnimatedScale(
-            scale: _down ? PiumaMotion.pressScale : 1,
-            duration: instant
-                ? Duration.zero
-                : _down
-                ? PiumaMotion.press
-                : PiumaMotion.fast,
-            curve: _down ? PiumaMotion.curve : PiumaSprings.fast,
-            child: widget.child,
+        child: Actions(
+          actions: _actions,
+          child: Focus(
+            focusNode: _focus,
+            canRequestFocus: enabled,
+            onKeyEvent: _key,
+            child: MouseRegion(
+              cursor: enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              child: child,
+            ),
           ),
         ),
       ),

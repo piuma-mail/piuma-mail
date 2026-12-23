@@ -8,6 +8,7 @@ import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 import 'package:intl/intl.dart';
 
+import 'civil_date.dart';
 import '../feedback/report_context.dart';
 import '../compose/remind_me.dart';
 import '../design/icons.dart';

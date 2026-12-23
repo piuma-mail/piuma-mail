@@ -33,7 +33,10 @@ class _BackTo extends StatelessWidget {
                   ExcludeSemantics(
                     child: Text(
                       label,
-                      style: TextStyle(fontSize: 16, color: c.accentText),
+                      style: TextStyle(
+                        fontSize: PiumaFontSize.large,
+                        color: c.accentText,
+                      ),
                     ),
                   ),
                 ],
@@ -81,7 +84,7 @@ class _PageTitle extends StatelessWidget {
               line,
               style: TextStyle(
                 fontFamily: PiumaFonts.sans,
-                fontSize: 14,
+                fontSize: PiumaFontSize.medium,
                 color: c.muted,
               ),
             ),
@@ -359,7 +362,7 @@ class _CategoryTile extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
               color: c.surface,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(PiumaRadius.group),
               border: Border.all(color: c.line),
             ),
             child: Column(

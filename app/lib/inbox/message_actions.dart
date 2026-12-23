@@ -884,7 +884,7 @@ class _SourcePanelState extends State<_SourcePanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(l.sourceTitle, style: PiumaType.subtitle.copyWith(color: c.fg)),
-        const SizedBox(height: PiumaSpace.s12),
+        const SizedBox(height: PiumaSpace.s12 - PiumaSegments.room),
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: PiumaSegments(
@@ -895,7 +895,7 @@ class _SourcePanelState extends State<_SourcePanel> {
             ],
           ),
         ),
-        const SizedBox(height: PiumaSpace.s12),
+        const SizedBox(height: PiumaSpace.s12 - PiumaSegments.room),
         Container(
           height: height,
           decoration: BoxDecoration(

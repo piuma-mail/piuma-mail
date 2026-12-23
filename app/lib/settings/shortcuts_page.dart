@@ -22,7 +22,7 @@ class ShortcutsPage extends StatelessWidget {
     final line = l.shortcutsLine('\u0000').split('\u0000');
     final body = TextStyle(
       fontFamily: PiumaFonts.sans,
-      fontSize: 14,
+      fontSize: PiumaFontSize.medium,
       color: c.muted,
     );
     return Column(
@@ -114,7 +114,7 @@ class _Row extends StatelessWidget {
               label,
               style: TextStyle(
                 fontFamily: PiumaFonts.sans,
-                fontSize: 14,
+                fontSize: PiumaFontSize.medium,
                 color: c.fg,
               ),
             ),

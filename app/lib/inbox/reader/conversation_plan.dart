@@ -12,11 +12,7 @@ extension _ConversationPlan on _ReaderState {
   /// "09:42", "Yesterday 17:20", "Oct 2": when, in a closed message.
   String _shortWhen(AppLocalizations l, DateTime t, String locale) {
     final now = widget.now();
-    final days = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).difference(DateTime(t.year, t.month, t.day)).inDays;
+    final days = civilDaysBetween(t, now);
     final time = DateFormat.Hm(locale).format(t);
     if (days == 0) return time;
     if (days == 1) return l.yesterdayAt(time);

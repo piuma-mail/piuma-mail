@@ -3858,6 +3858,17 @@ class AppLocalizationsFr extends AppLocalizations {
   String get syncNotMe => 'Ce n’est pas moi';
 
   @override
+  String get syncAskWrong =>
+      'Ces chiffres ne correspondent pas. Vérifiez-les sur l’autre appareil et saisissez-les à nouveau.';
+
+  @override
+  String get syncAskWaiting => 'Approuvé. En attente de l’autre appareil…';
+
+  @override
+  String get syncAskNotJoined =>
+      'L’autre appareil ne s’est pas associé. Si les chiffres étaient faux, recommencez depuis celui-ci.';
+
+  @override
   String get syncApprove => 'Approuver';
 
   @override
@@ -3883,6 +3894,9 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get pairAlready => 'J’utilise déjà Piuma sur un autre appareil';
+
+  @override
+  String get pairAlreadyShort => 'J’utilise déjà Piuma';
 
   @override
   String get pairAlreadyOn =>
@@ -5319,6 +5333,15 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get translateRemove => 'Retirer';
+
+  @override
+  String get translatePairsFailed =>
+      'Impossible de lire les langues téléchargées pour la traduction.';
+
+  @override
+  String translateRemoveFailed(String pair) {
+    return 'Impossible de supprimer $pair. Réessayez.';
+  }
 
   @override
   String translateRemovePair(String pair) {
@@ -6981,6 +7004,13 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get deviceHeading => 'Cet appareil';
+
+  @override
+  String get deviceLead => 'La place de Piuma sur cet appareil.';
+
+  @override
+  String get settingNotSaved =>
+      'Ce changement n’a pas été enregistré : tout est revenu comme avant. Réessayez.';
 
   @override
   String get defaultMailTitle =>

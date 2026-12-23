@@ -1,0 +1,333 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:piuma_mail/mail/demo_source.dart';
+import 'package:piuma_mail/mail/mail_source.dart';
+import 'package:piuma_mail/mail/translator.dart';
+import 'package:piuma_mail/l10n/app_localizations.dart';
+import 'package:piuma_mail/main.dart';
+import 'package:piuma_mail/settings/saving.dart';
+import 'package:piuma_mail/settings/settings_screen.dart';
+import 'package:piuma_mail/widgets/switch.dart';
+
+final _now = DateTime(2026, 10, 15, 10, 30);
+
+const _notSaved =
+    'That change wasn’t saved, so it’s back as it was. Try again.';
+
+/// A store that can't be written to while [broken].
+class _Broken extends DemoMailSource {
+  _Broken() : super(now: _now);
+  bool broken = true;
+
+  Future<void> _write(Future<void> Function() save) async {
+    if (broken) throw StateError('disk full');
+    await save();
+  }
+
+  @override
+  Future<void> setPrivacySettings(PrivacySettings settings) =>
+      _write(() => super.setPrivacySettings(settings));
+  @override
+  Future<void> setTrusted(String email, bool trusted) =>
+      _write(() => super.setTrusted(email, trusted));
+  @override
+  Future<void> setNotifySettings(NotifySettings settings) =>
+      _write(() => super.setNotifySettings(settings));
+  @override
+  Future<void> setFeatureSettings(FeatureSettings settings) =>
+      _write(() => super.setFeatureSettings(settings));
+  @override
+  Future<void> setArchiveReadNewsletters(bool on) =>
+      _write(() => super.setArchiveReadNewsletters(on));
+  @override
+  Future<void> setUnopenedNewsletters(bool on) =>
+      _write(() => super.setUnopenedNewsletters(on));
+  @override
+  Future<void> setCheckConflicts(bool on) =>
+      _write(() => super.setCheckConflicts(on));
+  @override
+  Future<void> setFindDates(bool on) => _write(() => super.setFindDates(on));
+  @override
+  Future<void> setCalendarAvailability(int id, bool on) =>
+      _write(() => super.setCalendarAvailability(id, on));
+  @override
+  Future<void> setReplyAsWritten(bool on) =>
+      _write(() => super.setReplyAsWritten(on));
+  @override
+  Future<void> saveDesktopSettings(DesktopSettings settings) =>
+      _write(() => super.saveDesktopSettings(settings));
+}
+
+/// Pairs that can't be read, or removed.
+class _Pairs extends TranslateEngine {
+  bool unreadable = false, stuck = false;
+  final pairs = [const DownloadedPair('de', 'en', 24 << 20)];
+
+  @override
+  Future<PairStatus> status(String from, String to) async => PairStatus.ready;
+  @override
+  Future<List<DownloadedPair>> downloaded() async =>
+      unreadable ? throw StateError('unreadable') : List.of(pairs);
+  @override
+  Future<void> remove(DownloadedPair pair) async =>
+      stuck ? throw StateError('in use') : pairs.remove(pair);
+  @override
+  Future<List<String>> translate(
+    List<String> texts, {
+    required String from,
+    required String to,
+    ValueChanged<double>? progress,
+  }) async => texts;
+}
+
+Future<_Broken> _show(
+  WidgetTester tester,
+  SettingsSection section, {
+  Size size = const Size(1440, 900),
+  VoidCallback? onBack,
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final source = _Broken();
+  await tester.pumpWidget(
+    PiumaApp(
+      home: (_, _) => SettingsScreen(
+        source: source,
+        onBack: onBack ?? () {},
+        onAddAccount: () {},
+        section: section,
+        now: () => _now,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return source;
+}
+
+Finder _switch(String label) =>
+    find.byWidgetPredicate((w) => w is PiumaSwitch && w.label == label);
+
+bool _on(WidgetTester tester, String label) =>
+    tester.widget<PiumaSwitch>(_switch(label)).value;
+
+Future<void> _turn(WidgetTester tester, String label) async {
+  await tester.ensureVisible(_switch(label));
+  await tester.pumpAndSettle();
+  await tester.tap(_switch(label));
+  await tester.pump();
+}
+
+/// The notice at the foot goes, for the next one.
+Future<void> _forget(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 5));
+  await tester.pumpAndSettle();
+  expect(find.byType(SnackBar), findsNothing);
+}
+
+void main() {
+  setUpAll(() => initializeDateFormatting('en'));
+
+  for (final (name, size) in [
+    ('desktop', const Size(1440, 900)),
+    ('phone', const Size(390, 844)),
+  ]) {
+    group('a change that isn’t saved, on the $name,', () {
+      final cases = {
+        SettingsSection.privacy: ['Block remote images', 'Website icons'],
+        SettingsSection.notifications: ['Weekends, all day'],
+        SettingsSection.reading: ['In short'],
+        SettingsSection.groups: ['Always reply from the address they wrote to'],
+      };
+      for (final MapEntry(key: section, value: labels) in cases.entries) {
+        testWidgets('goes back and says so: ${section.name}', (tester) async {
+          final source = await _show(tester, section, size: size);
+          for (final label in labels) {
+            final before = _on(tester, label);
+            await _turn(tester, label);
+            await tester.pumpAndSettle();
+            expect(_on(tester, label), before, reason: label);
+            expect(find.text(_notSaved), findsOneWidget, reason: label);
+            await _forget(tester);
+
+            source.broken = false;
+            await _turn(tester, label);
+            await tester.pumpAndSettle();
+            expect(_on(tester, label), !before, reason: label);
+            expect(find.byType(SnackBar), findsNothing);
+            source.broken = true;
+          }
+        });
+      }
+    });
+  }
+
+  testWidgets('organizing and calendars go back too', (tester) async {
+    for (final section in [
+      SettingsSection.organizing,
+      SettingsSection.calendars,
+    ]) {
+      await tester.pumpWidget(const SizedBox());
+      await _show(tester, section);
+      final labels = {
+        for (final s in tester.widgetList<PiumaSwitch>(
+          find.byType(PiumaSwitch),
+        ))
+          s.label: s.value,
+      };
+      expect(labels.length, greaterThan(3));
+      for (final MapEntry(key: label, value: before) in labels.entries) {
+        if (_switch(label).evaluate().length != 1) continue;
+        await _turn(tester, label);
+        await tester.pumpAndSettle();
+        expect(_on(tester, label), before, reason: label);
+        expect(find.text(_notSaved), findsOneWidget, reason: label);
+        await _forget(tester);
+      }
+    }
+  });
+
+  testWidgets('two quick changes end as they were kept', (tester) async {
+    final source = await _show(tester, SettingsSection.privacy);
+    final images = _on(tester, 'Block remote images');
+    final icons = _on(tester, 'Website icons');
+    // The first fails while the second, which holds both, is kept.
+    await tester.ensureVisible(_switch('Website icons'));
+    await tester.pumpAndSettle();
+    tester.widget<PiumaSwitch>(_switch('Block remote images')).onChanged!(
+      !images,
+    );
+    source.broken = false;
+    await tester.pump();
+    tester.widget<PiumaSwitch>(_switch('Website icons')).onChanged!(!icons);
+    await tester.pumpAndSettle();
+    final kept = await source.privacySettings();
+    expect(kept.websiteIcons, !icons);
+    expect(_on(tester, 'Website icons'), kept.websiteIcons);
+    expect(_on(tester, 'Block remote images'), kept.blockImages);
+    await _forget(tester);
+  });
+
+  group('downloaded languages', () {
+    late _Pairs engine;
+    setUp(() => Translator.engine = engine = _Pairs());
+    tearDown(() => Translator.engine = const NoTranslation());
+
+    testWidgets('that can’t be read say so, and are asked for again', (
+      tester,
+    ) async {
+      engine.unreadable = true;
+      await _show(tester, SettingsSection.reading);
+      final failed = find.text(
+        'Couldn’t read the languages downloaded for translation.',
+      );
+      await tester.scrollUntilVisible(
+        failed,
+        300,
+        scrollable: find.byType(Scrollable).last,
+      );
+      engine.unreadable = false;
+      await tester.ensureVisible(find.text('Try again'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(failed, findsNothing);
+      expect(find.text('German → English'), findsOneWidget);
+    });
+
+    testWidgets('one that can’t be removed comes back', (tester) async {
+      engine.stuck = true;
+      await _show(tester, SettingsSection.reading);
+      final remove = find.text('Remove');
+      await tester.scrollUntilVisible(
+        remove,
+        300,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(find.text('German → English'), findsOneWidget);
+      expect(
+        find.text('Couldn’t remove German → English. Try again.'),
+        findsOneWidget,
+      );
+      await _forget(tester);
+      engine.stuck = false;
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(find.text('German → English'), findsNothing);
+    });
+  });
+
+  testWidgets('a save that ends after a later one failed is what shows', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(),
+      ),
+    );
+    final context = tester.element(find.byType(Scaffold));
+    final setting = SavedSetting(0);
+    final saves = <int, Completer<void>>{};
+    Future<void> change(int to) => setting.change(
+      context,
+      to,
+      setState: (f) => f(),
+      save: (v) => (saves[v] = Completer<void>()).future,
+    );
+    final one = change(1), two = change(2);
+    expect(setting.value, 2);
+    saves[2]!.completeError(StateError('disk full'));
+    await two;
+    expect(setting.value, 0);
+    saves[1]!.complete();
+    await one;
+    expect(setting.value, 1);
+    await tester.pumpAndSettle(const Duration(seconds: 5));
+  });
+
+  group('Esc in Settings on the desktop', () {
+    // The first page: the accounts.
+    final first = find.textContaining('Color shows where each email');
+
+    Future<void> esc(WidgetTester tester) async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('goes to the first page, then closes', (tester) async {
+      var closed = 0;
+      await _show(tester, SettingsSection.accounts, onBack: () => closed++);
+      await tester.tap(find.text('Privacy & security'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PrivacyPage), findsOneWidget);
+      await esc(tester);
+      expect(closed, 0);
+      expect(find.byType(PrivacyPage), findsNothing);
+      expect(first, findsOneWidget);
+      await esc(tester);
+      expect(closed, 1);
+    });
+
+    testWidgets('leaves an account’s details one page at a time', (
+      tester,
+    ) async {
+      var closed = 0;
+      await _show(tester, SettingsSection.accounts, onBack: () => closed++);
+      await tester.tap(find.bySemanticsLabel(RegExp('matteo@studio.it')).first);
+      await tester.pumpAndSettle();
+      expect(first, findsNothing);
+      await esc(tester);
+      expect((closed, first.evaluate().length), (0, 1));
+      await esc(tester);
+      expect(closed, 1);
+    });
+  });
+}

@@ -139,6 +139,8 @@ void main() {
         hasToggledState: true,
         isToggled: false,
         hasTapAction: true,
+        isFocusable: true,
+        hasFocusAction: true,
         isButton: true,
         hasEnabledState: true,
         isEnabled: true,

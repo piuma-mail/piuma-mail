@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../inbox/civil_date.dart';
 import '../design/icons.dart';
 import '../design/motion.dart';
 import '../design/theme.dart';
@@ -24,11 +25,7 @@ DateTime remindTime(RemindChoice choice, DateTime now) => switch (choice) {
   RemindChoice.nextWeek => sendLaterTimes(now)[2],
 };
 
-int _days(DateTime t, DateTime now) => DateTime(
-  t.year,
-  t.month,
-  t.day,
-).difference(DateTime(now.year, now.month, now.day)).inDays;
+int _days(DateTime t, DateTime now) => civilDaysBetween(now, t);
 
 /// What the chip says: "Remind me", or once picked "Remind me in 3 days",
 /// "Remind me tomorrow", "Remind me on Oct 30".

@@ -1059,7 +1059,7 @@ class _PrivacySheetState extends State<PrivacySheet> {
                     l.privacySheetSubtitle,
                     style: TextStyle(
                       fontFamily: PiumaFonts.sans,
-                      fontSize: 14,
+                      fontSize: PiumaFontSize.medium,
                       height: 1.35,
                       color: c.muted,
                     ),
@@ -1105,7 +1105,7 @@ class _PrivacySheetState extends State<PrivacySheet> {
                                 name,
                                 style: TextStyle(
                                   fontFamily: PiumaFonts.sans,
-                                  fontSize: 14,
+                                  fontSize: PiumaFontSize.medium,
                                   height: 1.3,
                                   fontWeight: FontWeight.w500,
                                   color: c.fg,
@@ -1169,35 +1169,42 @@ class _PrivacySheetState extends State<PrivacySheet> {
         ],
         const SizedBox(height: PiumaSpace.s16),
         Container(
-          padding: const EdgeInsets.only(top: PiumaSpace.s12),
+          padding: const EdgeInsets.only(
+            top: PiumaSpace.s12 - PiumaSwitch.room,
+          ),
           decoration: BoxDecoration(
             border: Border(top: BorderSide(color: c.line)),
           ),
           child: Row(
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      l.alwaysBlockImages,
-                      style: TextStyle(
-                        fontFamily: PiumaFonts.sans,
-                        fontSize: 15,
-                        height: 1.3,
-                        color: c.fg,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: PiumaSwitch.room,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l.alwaysBlockImages,
+                        style: TextStyle(
+                          fontFamily: PiumaFonts.sans,
+                          fontSize: 15,
+                          height: 1.3,
+                          color: c.fg,
+                        ),
                       ),
-                    ),
-                    Text(
-                      l.alwaysBlockImagesHint,
-                      style: TextStyle(
-                        fontFamily: PiumaFonts.sans,
-                        fontSize: 12,
-                        height: 1.3,
-                        color: c.muted,
+                      Text(
+                        l.alwaysBlockImagesHint,
+                        style: TextStyle(
+                          fontFamily: PiumaFonts.sans,
+                          fontSize: 12,
+                          height: 1.3,
+                          color: c.muted,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               PiumaSwitch(

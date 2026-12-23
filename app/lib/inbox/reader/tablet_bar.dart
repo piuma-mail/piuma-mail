@@ -123,7 +123,10 @@ class _TabletBar extends StatelessWidget {
             ),
           ),
           leadingIcon: PiumaIconView(icon, size: 18, color: c.fg),
-          child: Text(label, style: TextStyle(fontSize: 16, color: c.fg)),
+          child: Text(
+            label,
+            style: TextStyle(fontSize: PiumaFontSize.large, color: c.fg),
+          ),
         );
     // Reply leads, filled; in Waiting, Write again takes its place.
     final (lead, leadLabel, leadIcon) = onWriteAgain != null
@@ -183,7 +186,7 @@ class _TabletBar extends StatelessWidget {
               padding: const WidgetStatePropertyAll(EdgeInsets.all(4)),
               shape: WidgetStatePropertyAll(
                 RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(PiumaRadius.group),
                   side: BorderSide(color: c.line),
                 ),
               ),

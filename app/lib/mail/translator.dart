@@ -31,7 +31,8 @@ abstract class TranslateEngine {
   /// "Getting German–Italian · 28 MB"; null when the system shows its own.
   Future<int?> downloadSize(String from, String to) async => null;
 
-  /// The language pairs downloaded on this device, for Settings.
+  /// The language pairs downloaded on this device, for Settings; throws
+  /// when they can't be read.
   Future<List<DownloadedPair>> downloaded() async => const [];
 
   /// Deletes a downloaded pair; it downloads again when used.
@@ -288,15 +289,11 @@ class MozillaTranslation extends TranslateEngine {
 
   @override
   Future<List<DownloadedPair>> downloaded() async {
-    try {
-      return [
-        for (final p in await engine.translatePairs())
-          if (p.name.split('-') case [final from, final to])
-            DownloadedPair(from, to, p.bytes.toInt()),
-      ];
-    } catch (_) {
-      return const [];
-    }
+    return [
+      for (final p in await engine.translatePairs())
+        if (p.name.split('-') case [final from, final to])
+          DownloadedPair(from, to, p.bytes.toInt()),
+    ];
   }
 
   @override

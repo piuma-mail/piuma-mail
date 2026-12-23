@@ -210,9 +210,14 @@ class DemoMailSource extends MailSource {
   }
 
   /// A new phone asks to be linked, for tests and the first look.
-  void askToPair({String name = 'Pixel 8'}) {
+  void askToPair({String name = 'Pixel 8', String? id}) {
     _pairAsks.value = [
-      PairAsk(id: 'ask-$name', name: name, kind: SyncDeviceKind.phone, at: now),
+      PairAsk(
+        id: id ?? 'ask-$name',
+        name: name,
+        kind: SyncDeviceKind.phone,
+        at: now,
+      ),
       ..._pairAsks.value,
     ];
   }
@@ -287,8 +292,38 @@ class DemoMailSource extends MailSource {
   @override
   ValueListenable<List<PairAsk>> get pairAsks => _pairAsks;
 
+  /// The digits the new device shows, for tests: others are refused.
+  /// Null takes any.
+  String? pairDigits;
+
+  /// The device approved links itself, as one shown the right digits
+  /// does; off, it never comes, for tests.
+  bool joinsOnceApproved = true;
+
   @override
   Future<void> approveDevice(String id, String code) async {
+    if (pairDigits != null && code != pairDigits) {
+      throw const SyncFailure(SyncProblem.wrongCode);
+    }
+    final ask = _pairAsks.value.where((a) => a.id == id).firstOrNull;
+    if (ask != null && joinsOnceApproved) joinSpaceAs(ask);
+    _dropAsk(id);
+  }
+
+  /// The device that asked is in the space now.
+  void joinSpaceAs(PairAsk ask) {
+    _sync = SyncState(
+      home: _sync.home,
+      syncedAt: _sync.syncedAt,
+      devices: [
+        ..._sync.devices,
+        SyncDevice(id: ask.id, name: ask.name, kind: ask.kind, lastSeen: now),
+      ],
+    );
+    _changes.add(null);
+  }
+
+  void _dropAsk(String id) {
     _pairAsks.value = [
       for (final a in _pairAsks.value)
         if (a.id != id) a,
@@ -296,7 +331,7 @@ class DemoMailSource extends MailSource {
   }
 
   @override
-  Future<void> refuseDevice(String id) => approveDevice(id, '');
+  Future<void> refuseDevice(String id) async => _dropAsk(id);
 
   /// The first mailbox signed in to holds a space, as on `PairPhone`.
   final bool spaceToFind;

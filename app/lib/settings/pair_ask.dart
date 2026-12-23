@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -65,6 +67,18 @@ class _PairAskPanelState extends State<PairAskPanel> {
   bool _approving = false;
   String? _error;
 
+  /// Approved: the digits are only proved right once the new device is in
+  /// the space, so the panel stays until it is.
+  bool _waiting = false;
+
+  /// It should have come by now.
+  bool _late = false;
+  Set<String> _known = const {};
+
+  /// How often, and for how long, it looks for the new device.
+  static const _look = Duration(seconds: 3);
+  static const _looks = 7;
+
   @override
   void initState() {
     super.initState();
@@ -79,7 +93,42 @@ class _PairAskPanelState extends State<PairAskPanel> {
     super.dispose();
   }
 
+  bool get _joined =>
+      widget.source.syncState().devices.any((d) => !_known.contains(d.id));
+
+  /// The new device asked again: these digits were not its own.
+  bool get _askedAgain => widget.source.pairAsks.value.any(
+    (a) => a.id != widget.ask.id && a.name == widget.ask.name,
+  );
+
+  void _leave() {
+    final route = ModalRoute.of(context);
+    if (route == null || route.isCurrent) {
+      Navigator.of(context).pop();
+    } else if (route.isActive) {
+      // Its next request opened over this one.
+      Navigator.of(context).removeRoute(route);
+    }
+  }
+
+  Future<void> _awaitDevice() async {
+    setState(() => _waiting = true);
+    for (var i = 0; i < _looks; i++) {
+      await Future<void>.delayed(_look);
+      if (!mounted) return;
+      try {
+        await widget.source.syncNow();
+      } catch (_) {
+        // Offline for a moment: it looks again.
+      }
+      if (!mounted) return;
+      if (_joined || _askedAgain) return _leave();
+    }
+    setState(() => _late = true);
+  }
+
   Future<void> _answer(bool approve) async {
+    _known = {for (final d in widget.source.syncState().devices) d.id};
     setState(() {
       _busy = true;
       _approving = approve;
@@ -91,7 +140,9 @@ class _PairAskPanelState extends State<PairAskPanel> {
       } else {
         await widget.source.refuseDevice(widget.ask.id);
       }
-      if (mounted) Navigator.of(context).pop();
+      if (!mounted) return;
+      if (!approve || _joined) return _leave();
+      unawaited(_awaitDevice());
     } catch (e) {
       if (!mounted) return;
       final l = AppLocalizations.of(context);
@@ -99,9 +150,15 @@ class _PairAskPanelState extends State<PairAskPanel> {
         _busy = false;
         _error = switch (e) {
           SyncFailure(problem: SyncProblem.expired) => l.syncFailExpired,
+          SyncFailure(problem: SyncProblem.wrongCode) => l.syncAskWrong,
           _ => l.syncFailOther,
         };
       });
+      if (e case SyncFailure(problem: SyncProblem.wrongCode)) {
+        // Ready for the right ones.
+        _code.clear();
+        _focus.requestFocus();
+      }
     }
   }
 
@@ -172,99 +229,123 @@ class _PairAskPanelState extends State<PairAskPanel> {
             ],
           ),
           const SizedBox(height: 18),
-          Text(
-            l.syncAskCode(ask.kind.name),
-            style: PiumaType.body.copyWith(color: c.fg),
-          ),
-          const SizedBox(height: 10),
-          // Six boxes over one hidden field, which takes the typing.
-          Stack(
-            children: [
-              Positioned.fill(
-                child: Opacity(
-                  opacity: 0,
-                  child: TextField(
-                    controller: _code,
-                    focusNode: _focus,
-                    autofocus: true,
-                    keyboardType: TextInputType.number,
-                    autofillHints: const [AutofillHints.oneTimeCode],
-                    showCursor: false,
-                    enableInteractiveSelection: false,
-                    maxLength: 6,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(
-                      counterText: '',
-                      border: InputBorder.none,
-                      labelText: l.syncAskDigits,
-                    ),
-                    onSubmitted: (_) {
-                      if (full && !_busy) _answer(true);
-                    },
-                  ),
-                ),
-              ),
-              IgnorePointer(
-                child: ExcludeSemantics(
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < 6; i++) ...[
-                        if (i > 0) const SizedBox(width: 8),
-                        AnimatedContainer(
-                          duration: instant ? Duration.zero : PiumaMotion.press,
-                          curve: PiumaMotion.curve,
-                          width: 46,
-                          height: 56,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color:
-                                  _focus.hasFocus &&
-                                      i == digits.length.clamp(0, 5)
-                                  ? c.accent
-                                  : c.line,
-                            ),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            i < digits.length ? digits[i] : '',
-                            style: TextStyle(
-                              fontFamily: PiumaFonts.mono,
-                              fontSize: 24,
-                              color: c.fg,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (_error case final e?) ...[
-            const SizedBox(height: 10),
+          if (_waiting) ...[
             Semantics(
               liveRegion: true,
               child: Text(
-                e,
-                style: PiumaType.body.copyWith(fontSize: 13, color: c.danger),
+                _late ? l.syncAskNotJoined : l.syncAskWaiting,
+                style: PiumaType.body.copyWith(color: c.fg),
               ),
             ),
-          ],
-          const SizedBox(height: 18),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              _NotMe(onTap: _busy ? null : () => _answer(false)),
-              const SizedBox(width: 8),
-              PiumaButton(
-                label: _busy && _approving ? l.syncApproving : l.syncApprove,
+            const SizedBox(height: 18),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: PiumaButton(
+                label: MaterialLocalizations.of(context).closeButtonLabel,
+                kind: PiumaButtonKind.secondary,
                 size: phone ? PiumaButtonSize.touch : PiumaButtonSize.standard,
-                onPressed: full && !_busy ? () => _answer(true) : null,
+                onPressed: _leave,
+              ),
+            ),
+          ] else ...[
+            Text(
+              l.syncAskCode(ask.kind.name),
+              style: PiumaType.body.copyWith(color: c.fg),
+            ),
+            const SizedBox(height: 10),
+            // Six boxes over one hidden field, which takes the typing.
+            Stack(
+              children: [
+                Positioned.fill(
+                  child: Opacity(
+                    opacity: 0,
+                    child: TextField(
+                      controller: _code,
+                      focusNode: _focus,
+                      autofocus: true,
+                      keyboardType: TextInputType.number,
+                      autofillHints: const [AutofillHints.oneTimeCode],
+                      showCursor: false,
+                      enableInteractiveSelection: false,
+                      maxLength: 6,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: InputDecoration(
+                        counterText: '',
+                        border: InputBorder.none,
+                        labelText: l.syncAskDigits,
+                      ),
+                      onSubmitted: (_) {
+                        if (full && !_busy) _answer(true);
+                      },
+                    ),
+                  ),
+                ),
+                IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < 6; i++) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          AnimatedContainer(
+                            duration: instant
+                                ? Duration.zero
+                                : PiumaMotion.press,
+                            curve: PiumaMotion.curve,
+                            width: 46,
+                            height: 56,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color:
+                                    _focus.hasFocus &&
+                                        i == digits.length.clamp(0, 5)
+                                    ? c.accent
+                                    : c.line,
+                              ),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              i < digits.length ? digits[i] : '',
+                              style: TextStyle(
+                                fontFamily: PiumaFonts.mono,
+                                fontSize: 24,
+                                color: c.fg,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_error case final e?) ...[
+              const SizedBox(height: 10),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  e,
+                  style: PiumaType.body.copyWith(fontSize: 13, color: c.danger),
+                ),
               ),
             ],
-          ),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                _NotMe(onTap: _busy ? null : () => _answer(false)),
+                const SizedBox(width: 8),
+                PiumaButton(
+                  label: _busy && _approving ? l.syncApproving : l.syncApprove,
+                  size: phone
+                      ? PiumaButtonSize.touch
+                      : PiumaButtonSize.standard,
+                  onPressed: full && !_busy ? () => _answer(true) : null,
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

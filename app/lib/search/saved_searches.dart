@@ -307,7 +307,10 @@ class _SavedRowState extends State<_SavedRow> {
                     s.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14, color: c.fg),
+                    style: TextStyle(
+                      fontSize: PiumaFontSize.medium,
+                      color: c.fg,
+                    ),
                   ),
                 ),
               ],

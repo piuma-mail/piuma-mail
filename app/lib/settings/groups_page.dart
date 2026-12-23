@@ -9,6 +9,7 @@ import '../mail/mail_source.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/switch.dart';
+import 'saving.dart';
 import 'settings_screen.dart' show SettingsHeader;
 import '../widgets/bidi.dart';
 
@@ -65,6 +66,16 @@ class _GroupsPageState extends State<GroupsPage> {
       _aliases = aliases;
       _hints = hints;
     });
+  }
+
+  Future<void> _setReplyAsWritten(bool on) async {
+    setState(() => _replyAsWritten = on);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setReplyAsWritten(on),
+    );
+    if (saved || !mounted || _replyAsWritten != on) return;
+    setState(() => _replyAsWritten = !on);
   }
 
   Future<void> _save(MailGroup g) async {
@@ -239,48 +250,53 @@ class _GroupsPageState extends State<GroupsPage> {
         ],
         const SizedBox(height: 24),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          padding: const EdgeInsets.symmetric(
+            horizontal: 18,
+            vertical: 14 - PiumaSwitch.room,
+          ),
           decoration: BoxDecoration(
             color: c.bg,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(PiumaRadius.group),
           ),
           child: Row(
             children: [
               PiumaIconView(PiumaIcon.reply, size: 18, color: c.muted),
               const SizedBox(width: 16),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      l.groupReplyAsWritten,
-                      style: PiumaType.body.copyWith(
-                        fontWeight: FontWeight.w500,
-                        color: c.fg,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: PiumaSwitch.room,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l.groupReplyAsWritten,
+                        style: PiumaType.body.copyWith(
+                          fontWeight: FontWeight.w500,
+                          color: c.fg,
+                        ),
                       ),
-                    ),
-                    Text(
-                      !_replyAsWritten
-                          ? l.groupReplyOff
-                          : example != null
-                          ? l.groupReplyOn(bidiArg(context, example))
-                          : l.groupReplyOnAny,
-                      style: PiumaType.body.copyWith(
-                        fontSize: 13,
-                        color: c.muted,
+                      Text(
+                        !_replyAsWritten
+                            ? l.groupReplyOff
+                            : example != null
+                            ? l.groupReplyOn(bidiArg(context, example))
+                            : l.groupReplyOnAny,
+                        style: PiumaType.body.copyWith(
+                          fontSize: 13,
+                          color: c.muted,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(width: 16),
               PiumaSwitch(
                 value: _replyAsWritten,
                 label: l.groupReplyAsWritten,
-                onChanged: (on) {
-                  setState(() => _replyAsWritten = on);
-                  widget.source.setReplyAsWritten(on);
-                },
+                onChanged: _setReplyAsWritten,
               ),
             ],
           ),
@@ -553,7 +569,7 @@ class _GroupCardState extends State<_GroupCard> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PiumaType.body.copyWith(
-                              fontSize: 14,
+                              fontSize: PiumaFontSize.medium,
                               color: c.fg,
                             ),
                           ),
@@ -576,26 +592,32 @@ class _GroupCardState extends State<_GroupCard> {
       ValueChanged<bool> changed, {
       bool top = false,
     }) => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 16,
+        vertical: 12 - PiumaSwitch.room,
+      ),
       decoration: BoxDecoration(
         border: top ? Border(top: BorderSide(color: c.line)) : null,
       ),
       child: Row(
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: PiumaType.body.copyWith(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                    color: c.fg,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: PiumaSwitch.room),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: PiumaType.body.copyWith(
+                      fontSize: PiumaFontSize.medium,
+                      fontWeight: FontWeight.w500,
+                      color: c.fg,
+                    ),
                   ),
-                ),
-                Text(note, style: small),
-              ],
+                  Text(note, style: small),
+                ],
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -625,7 +647,10 @@ class _GroupCardState extends State<_GroupCard> {
                     autofocus: widget.fresh,
                     onSubmitted: (_) => _rename(),
                     onTapOutside: (_) => _rename(),
-                    style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+                    style: PiumaType.body.copyWith(
+                      fontSize: PiumaFontSize.medium,
+                      color: c.fg,
+                    ),
                     cursorColor: c.accent,
                     decoration: InputDecoration(
                       isDense: true,
@@ -763,7 +788,7 @@ class _GroupCardState extends State<_GroupCard> {
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: c.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(PiumaRadius.group),
         border: Border.all(color: widget.open ? c.track : c.line),
       ),
       child: Column(
@@ -822,7 +847,7 @@ class _AddressChip extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: PiumaType.body.copyWith(
-                    fontSize: 14,
+                    fontSize: PiumaFontSize.medium,
                     height: 1.25,
                     color: c.fg,
                   ),
@@ -904,7 +929,10 @@ class _DashedButton extends StatelessWidget {
               ExcludeSemantics(
                 child: Text(
                   label,
-                  style: PiumaType.body.copyWith(fontSize: 14, color: c.muted),
+                  style: PiumaType.body.copyWith(
+                    fontSize: PiumaFontSize.medium,
+                    color: c.muted,
+                  ),
                 ),
               ),
             ],
@@ -1019,7 +1047,7 @@ class _OutlineButton extends StatelessWidget {
               child: Text(
                 label,
                 style: PiumaType.body.copyWith(
-                  fontSize: 14,
+                  fontSize: PiumaFontSize.medium,
                   fontWeight: FontWeight.w500,
                   color: c.fg,
                 ),
@@ -1100,7 +1128,7 @@ class _ChoiceRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PiumaType.body.copyWith(
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         fontWeight: selected
                             ? FontWeight.w600
                             : FontWeight.w400,
@@ -1235,13 +1263,16 @@ class _AddAddressState extends State<_AddAddress> {
                     onChanged: (_) {
                       if (_failed) setState(() => _failed = false);
                     },
-                    style: PiumaType.body.copyWith(fontSize: 14, color: c.fg),
+                    style: PiumaType.body.copyWith(
+                      fontSize: PiumaFontSize.medium,
+                      color: c.fg,
+                    ),
                     cursorColor: c.accent,
                     decoration: InputDecoration(
                       isDense: true,
                       hintText: l.groupNewAliasHint,
                       hintStyle: PiumaType.body.copyWith(
-                        fontSize: 14,
+                        fontSize: PiumaFontSize.medium,
                         color: c.muted,
                       ),
                       filled: true,
