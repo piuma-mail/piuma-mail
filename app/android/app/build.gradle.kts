@@ -50,7 +50,10 @@ plugins {
 
 android {
     namespace = "mail.piuma.piuma_mail"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications 23 and the androidx.core it brings need
+    // 37; Flutter 3.47's default is 36. targetSdk stays Flutter's, so the
+    // app behaves as before. Back to Flutter's value once that is 37.
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
