@@ -3,6 +3,17 @@ import 'package:flutter/painting.dart' show Color;
 /// Where a connected calendar comes from.
 enum CalendarKind { calDav, ics }
 
+/// Why the last read of a source failed.
+enum CalendarProblem {
+  /// The server refused the sign-in, or its password can't be read.
+  signIn,
+
+  /// A calendar on a server the sign-in isn't trusted with: not read.
+  untrusted,
+  unreachable,
+  other,
+}
+
 /// One calendar of a connected source.
 class MailCalendar {
   const MailCalendar({
@@ -44,6 +55,8 @@ class CalendarSource {
     this.accountId,
     this.calendars = const [],
     this.updatesEvery,
+    this.server = '',
+    this.problem,
   });
 
   final int id;
@@ -62,6 +75,13 @@ class CalendarSource {
   /// For a feed, how often it is read again.
   final Duration? updatesEvery;
 
+  /// The server's host, as "caldav.example.com".
+  final String server;
+
+  /// Why the last read failed; null after one that worked. What was read
+  /// before stays.
+  final CalendarProblem? problem;
+
   CalendarSource copyWith({List<MailCalendar>? calendars}) => CalendarSource(
     id: id,
     kind: kind,
@@ -70,6 +90,8 @@ class CalendarSource {
     accountId: accountId,
     calendars: calendars ?? this.calendars,
     updatesEvery: updatesEvery,
+    server: server,
+    problem: problem,
   );
 }
 

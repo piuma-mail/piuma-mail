@@ -2671,6 +2671,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get calFailed => 'No se pudo conectar. Inténtalo de nuevo.';
 
   @override
+  String get calUntrusted =>
+      'No se leyó un calendario de otro servidor, para proteger tu contraseña';
+
+  @override
   String get calTypeCalDav => 'CalDAV';
 
   @override

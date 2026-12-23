@@ -8,8 +8,8 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `add_invite`, `dav`, `default_calendar`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `read_source`, `record_refresh`, `refresh_source`, `server_name`, `source_info`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `add_invite`, `dav`, `default_calendar`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `problem_code`, `problem_of`, `read_source`, `record_refresh`, `refresh_source`, `server_name`, `source_info`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// Every connected calendar, by where it comes from.
 List<CalendarSourceInfo> calendarSources() =>
@@ -229,6 +229,20 @@ class CalendarPrefs {
           findDates == other.findDates;
 }
 
+/// Why the last read of a source failed.
+enum CalendarProblem {
+  /// The server refused the sign-in, or its password can't be read.
+  signIn,
+
+  /// A calendar is on a server the sign-in is not trusted with: it is
+  /// not read.
+  untrusted,
+
+  /// The server can't be reached, or answered with an error.
+  unreachable,
+  other,
+}
+
 class CalendarSourceInfo {
   final PlatformInt64 id;
   final CalendarKind kind;
@@ -244,6 +258,13 @@ class CalendarSourceInfo {
   /// For a feed, how often it is read again, in seconds.
   final PlatformInt64? updatesEvery;
 
+  /// The server's host, as "caldav.example.com".
+  final String server;
+
+  /// Why the last read failed; None after one that worked. What was
+  /// read before stays.
+  final CalendarProblem? problem;
+
   const CalendarSourceInfo({
     required this.id,
     required this.kind,
@@ -252,6 +273,8 @@ class CalendarSourceInfo {
     this.accountId,
     required this.calendars,
     this.updatesEvery,
+    required this.server,
+    this.problem,
   });
 
   @override
@@ -262,7 +285,9 @@ class CalendarSourceInfo {
       detail.hashCode ^
       accountId.hashCode ^
       calendars.hashCode ^
-      updatesEvery.hashCode;
+      updatesEvery.hashCode ^
+      server.hashCode ^
+      problem.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -275,7 +300,9 @@ class CalendarSourceInfo {
           detail == other.detail &&
           accountId == other.accountId &&
           calendars == other.calendars &&
-          updatesEvery == other.updatesEvery;
+          updatesEvery == other.updatesEvery &&
+          server == other.server &&
+          problem == other.problem;
 }
 
 /// An email account whose provider offers a calendar too.

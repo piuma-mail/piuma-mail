@@ -11905,6 +11905,20 @@ impl SseDecode for crate::api::calendars::CalendarPrefs {
     }
 }
 
+impl SseDecode for crate::api::calendars::CalendarProblem {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::calendars::CalendarProblem::SignIn,
+            1 => crate::api::calendars::CalendarProblem::Untrusted,
+            2 => crate::api::calendars::CalendarProblem::Unreachable,
+            3 => crate::api::calendars::CalendarProblem::Other,
+            _ => unreachable!("Invalid variant for CalendarProblem: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::calendars::CalendarSourceInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -11916,6 +11930,9 @@ impl SseDecode for crate::api::calendars::CalendarSourceInfo {
         let mut var_calendars =
             <Vec<crate::api::calendars::CalendarInfo>>::sse_decode(deserializer);
         let mut var_updatesEvery = <Option<i64>>::sse_decode(deserializer);
+        let mut var_server = <String>::sse_decode(deserializer);
+        let mut var_problem =
+            <Option<crate::api::calendars::CalendarProblem>>::sse_decode(deserializer);
         return crate::api::calendars::CalendarSourceInfo {
             id: var_id,
             kind: var_kind,
@@ -11924,6 +11941,8 @@ impl SseDecode for crate::api::calendars::CalendarSourceInfo {
             account_id: var_accountId,
             calendars: var_calendars,
             updates_every: var_updatesEvery,
+            server: var_server,
+            problem: var_problem,
         };
     }
 }
@@ -14037,6 +14056,19 @@ impl SseDecode for Option<bool> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<bool>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::calendars::CalendarProblem> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::calendars::CalendarProblem>::sse_decode(
+                deserializer,
+            ));
         } else {
             return None;
         }
@@ -16812,6 +16844,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::calendars::CalendarPrefs>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::calendars::CalendarProblem {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::SignIn => 0.into_dart(),
+            Self::Untrusted => 1.into_dart(),
+            Self::Unreachable => 2.into_dart(),
+            Self::Other => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::calendars::CalendarProblem
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::calendars::CalendarProblem>
+    for crate::api::calendars::CalendarProblem
+{
+    fn into_into_dart(self) -> crate::api::calendars::CalendarProblem {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::calendars::CalendarSourceInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -16822,6 +16877,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::calendars::CalendarSourceInfo
             self.account_id.into_into_dart().into_dart(),
             self.calendars.into_into_dart().into_dart(),
             self.updates_every.into_into_dart().into_dart(),
+            self.server.into_into_dart().into_dart(),
+            self.problem.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -20561,6 +20618,24 @@ impl SseEncode for crate::api::calendars::CalendarPrefs {
     }
 }
 
+impl SseEncode for crate::api::calendars::CalendarProblem {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::calendars::CalendarProblem::SignIn => 0,
+                crate::api::calendars::CalendarProblem::Untrusted => 1,
+                crate::api::calendars::CalendarProblem::Unreachable => 2,
+                crate::api::calendars::CalendarProblem::Other => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::calendars::CalendarSourceInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -20571,6 +20646,8 @@ impl SseEncode for crate::api::calendars::CalendarSourceInfo {
         <Option<i64>>::sse_encode(self.account_id, serializer);
         <Vec<crate::api::calendars::CalendarInfo>>::sse_encode(self.calendars, serializer);
         <Option<i64>>::sse_encode(self.updates_every, serializer);
+        <String>::sse_encode(self.server, serializer);
+        <Option<crate::api::calendars::CalendarProblem>>::sse_encode(self.problem, serializer);
     }
 }
 
@@ -22199,6 +22276,16 @@ impl SseEncode for Option<bool> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <bool>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::calendars::CalendarProblem> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::calendars::CalendarProblem>::sse_encode(value, serializer);
         }
     }
 }

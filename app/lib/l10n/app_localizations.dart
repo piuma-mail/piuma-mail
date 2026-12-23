@@ -4162,6 +4162,12 @@ abstract class AppLocalizations {
   /// **'Couldn’t connect. Try again.'**
   String get calFailed;
 
+  /// Settings › Calendars, under a source: its last read left out a calendar on a server the sign-in is not trusted with.
+  ///
+  /// In en, this message translates to:
+  /// **'A calendar on another server wasn’t read, to keep your password safe'**
+  String get calUntrusted;
+
   /// No description provided for @calTypeCalDav.
   ///
   /// In en, this message translates to:

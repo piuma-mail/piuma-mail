@@ -962,6 +962,8 @@
   "calWrongPassword": "Wrong user name or password.",
   "calUnreachable": "No calendar found there. Check the address.",
   "calFailed": "Couldn’t connect. Try again.",
+  "calUntrusted": "A calendar on another server wasn’t read, to keep your password safe",
+  "@calUntrusted": {"description": "Settings › Calendars, under a source: its last read left out a calendar on a server the sign-in is not trusted with."},
   "calTypeCalDav": "CalDAV",
   "calTypeIcs": ".ics URL, read-only",
   "calFromAccount": "from the email account",

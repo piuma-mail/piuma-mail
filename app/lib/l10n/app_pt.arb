@@ -675,6 +675,7 @@
   "calWrongPassword": "Nome de usuário ou senha incorretos.",
   "calUnreachable": "Nenhum calendário encontrado ali. Verifique o endereço.",
   "calFailed": "Não foi possível conectar. Tente de novo.",
+  "calUntrusted": "Uma agenda em outro servidor não foi lida, para proteger sua senha",
   "calTypeCalDav": "CalDAV",
   "calTypeIcs": "URL .ics, somente leitura",
   "calFromAccount": "da conta de e-mail",

@@ -17,6 +17,7 @@ Future<DemoMailSource> _pump(
   bool phone = false,
   List<CalendarSuggestion> suggestions = const [],
   bool synced = false,
+  List<CalendarSource>? sources,
 }) async {
   tester.view.physicalSize = phone
       ? const Size(390, 844)
@@ -24,6 +25,7 @@ Future<DemoMailSource> _pump(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   final source = DemoMailSource(now: _now)..suggestions = suggestions;
+  if (sources != null) source.connectedCalendars = sources;
   if (synced) await source.turnOnSync(source.accounts.first.id);
   await tester.pumpWidget(
     PiumaApp(
@@ -44,6 +46,38 @@ Future<DemoMailSource> _pump(
   }
   return source;
 }
+
+/// Sources whose last read failed, each its own way.
+const _failed = [
+  CalendarSource(
+    id: 1,
+    kind: CalendarKind.calDav,
+    name: 'iCloud',
+    detail: 'teo@icloud.com',
+    server: 'caldav.icloud.com',
+    problem: CalendarProblem.signIn,
+    calendars: [MailCalendar(id: 11, name: 'Personal')],
+  ),
+  CalendarSource(
+    id: 2,
+    kind: CalendarKind.calDav,
+    name: 'dav.studio.it',
+    detail: 'teo',
+    server: 'dav.studio.it',
+    problem: CalendarProblem.untrusted,
+    calendars: [MailCalendar(id: 21, name: 'Work')],
+  ),
+  CalendarSource(
+    id: 3,
+    kind: CalendarKind.ics,
+    name: 'Holidays',
+    detail: 'https://calendars.example.org/h.ics',
+    updatesEvery: Duration(days: 1),
+    server: 'calendars.example.org',
+    problem: CalendarProblem.unreachable,
+    calendars: [MailCalendar(id: 31, name: 'Holidays', readOnly: true)],
+  ),
+];
 
 Finder _inPage(Finder f) =>
     find.descendant(of: find.byType(CalendarsPage), matching: f);
@@ -77,6 +111,37 @@ void main() {
     await tester.pumpAndSettle();
     final family = (await source.calendarSources()).first.calendars[1];
     expect(family.availability, isFalse);
+  });
+
+  for (final phone in [false, true]) {
+    final where = phone ? 'phone' : 'desktop';
+    testWidgets('a source that was not read says why ($where)', (tester) async {
+      final source = await _pump(tester, phone: phone, sources: _failed);
+      for (final said in [
+        'Can’t sign in to caldav.icloud.com',
+        'A calendar on another server wasn’t read, to keep your password safe',
+        'Can’t reach calendars.example.org',
+      ]) {
+        expect(_inPage(find.text(said)), findsOneWidget);
+      }
+      // What was read before stays, and its switch keeps the problem said.
+      await tester.tap(find.bySemanticsLabel('Show availability for Personal'));
+      await tester.pumpAndSettle();
+      expect(
+        (await source.calendarSources()).first.calendars.first.availability,
+        isFalse,
+      );
+      expect(
+        _inPage(find.text('Can’t sign in to caldav.icloud.com')),
+        findsOneWidget,
+      );
+    });
+  }
+
+  testWidgets('sources read fine say nothing', (tester) async {
+    await _pump(tester);
+    expect(_inPage(find.textContaining('Can’t')), findsNothing);
+    expect(_inPage(find.textContaining('wasn’t read')), findsNothing);
   });
 
   testWidgets('a feed says how often it is read', (tester) async {
@@ -253,6 +318,19 @@ void main() {
         matchesGoldenFile('goldens/calendars_$name.png'),
       );
     }, tags: ['golden']);
+
+    for (final phone in [false, true]) {
+      final file = '${phone ? 'phone_' : ''}calendars_failed_$name';
+      testWidgets('$file golden', (tester) async {
+        await _softShadows(() async {
+          await _pump(tester, dark: dark, phone: phone, sources: _failed);
+          await expectLater(
+            find.byType(MaterialApp),
+            matchesGoldenFile('goldens/$file.png'),
+          );
+        });
+      }, tags: ['golden']);
+    }
 
     testWidgets('phone calendars golden $name', (tester) async {
       await _softShadows(() async {

@@ -2672,6 +2672,10 @@ class AppLocalizationsPt extends AppLocalizations {
   String get calFailed => 'Não foi possível conectar. Tente de novo.';
 
   @override
+  String get calUntrusted =>
+      'Uma agenda em outro servidor não foi lida, para proteger sua senha';
+
+  @override
   String get calTypeCalDav => 'CalDAV';
 
   @override

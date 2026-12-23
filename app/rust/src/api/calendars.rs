@@ -32,6 +32,19 @@ pub enum CalendarKind {
     Ics,
 }
 
+/// Why the last read of a source failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarProblem {
+    /// The server refused the sign-in, or its password can't be read.
+    SignIn,
+    /// A calendar is on a server the sign-in is not trusted with: it is
+    /// not read.
+    Untrusted,
+    /// The server can't be reached, or answered with an error.
+    Unreachable,
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct CalendarInfo {
     pub id: i64,
@@ -55,6 +68,11 @@ pub struct CalendarSourceInfo {
     pub calendars: Vec<CalendarInfo>,
     /// For a feed, how often it is read again, in seconds.
     pub updates_every: Option<i64>,
+    /// The server's host, as "caldav.example.com".
+    pub server: String,
+    /// Why the last read failed; None after one that worked. What was
+    /// read before stays.
+    pub problem: Option<CalendarProblem>,
 }
 
 /// An email account whose provider offers a calendar too.
@@ -108,10 +126,33 @@ impl From<CalendarError> for EngineError {
         let kind = match &e {
             CalendarError::WrongPassword => ErrorKind::WrongPassword,
             CalendarError::Certificate(r) => return super::engine::certificate_error(r),
-            CalendarError::NotFound(_) | CalendarError::Connect { .. } => ErrorKind::Unreachable,
+            CalendarError::Untrusted(_) => ErrorKind::Untrusted,
+            CalendarError::NotFound(_)
+            | CalendarError::Connect { .. }
+            | CalendarError::Status { .. } => ErrorKind::Unreachable,
             _ => ErrorKind::Other,
         };
         EngineError::new(kind, e.to_string())
+    }
+}
+
+/// What a failed read is kept as, in the source's `error`.
+fn problem_code(e: &EngineError) -> &'static str {
+    match e.kind {
+        ErrorKind::WrongPassword | ErrorKind::Keychain | ErrorKind::NoKeyring => "sign-in",
+        ErrorKind::Untrusted => "untrusted",
+        ErrorKind::Unreachable | ErrorKind::Certificate => "unreachable",
+        _ => "other",
+    }
+}
+
+/// Other too for what versions before kept: the error's own words.
+fn problem_of(code: &str) -> CalendarProblem {
+    match code {
+        "sign-in" => CalendarProblem::SignIn,
+        "untrusted" => CalendarProblem::Untrusted,
+        "unreachable" => CalendarProblem::Unreachable,
+        _ => CalendarProblem::Other,
     }
 }
 
@@ -131,6 +172,8 @@ fn info(source: &CalendarSource, calendars: &[CalendarRow]) -> CalendarSourceInf
         },
         account_id: source.account.map(|a| a.0),
         updates_every: (source.kind == "ics").then(|| fresh_for(source)),
+        server: calendar::host(&source.url).unwrap_or_default(),
+        problem: source.error.as_deref().map(problem_of),
         calendars: calendars
             .iter()
             .filter(|c| c.source == source.id)
@@ -406,8 +449,15 @@ async fn refresh_source(id: i64) -> Result<(), EngineError> {
 
 /// Keeps how the last read of a source went.
 fn record_refresh(id: i64, error: Option<&EngineError>) {
+    if let Some(e) = error {
+        piuma_core::feedback::log(
+            piuma_core::feedback::Level::Warn,
+            "calendars",
+            &format!("calendar source {id}: can't read it ({})", e.detail),
+        );
+    }
     if let Ok(store) = store() {
-        let _ = store.set_calendar_error(id, error.map(|e| e.detail.as_str()), now_secs());
+        let _ = store.set_calendar_error(id, error.map(problem_code), now_secs());
     }
 }
 
@@ -467,8 +517,10 @@ async fn read_source(id: i64) -> Result<(), EngineError> {
         let events = dav.events(&c.url, now - BEHIND, now + AHEAD).await?;
         store()?.set_calendar_events(c.id, &events)?;
     }
-    store()?.set_calendar_synced(id, now)?;
+    // Up to date only once its list was read too: else it is read again
+    // at the next chance, not after [FRESH].
     listed?;
+    store()?.set_calendar_synced(id, now)?;
     // Said, not silently left out.
     match untrusted.into_iter().next() {
         Some(url) => Err(CalendarError::Untrusted(url).into()),
@@ -708,6 +760,89 @@ mod tests {
                 "https://elsewhere.example.net/1/work/",
             ]
         );
+    }
+
+    /// A CalDAV server on this computer whose home answers every request
+    /// with `status` and lists no calendars.
+    fn empty_home(status: u16) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/home/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                // The whole request first (its body ends the propfind).
+                let (mut request, mut chunk) = (Vec::new(), [0u8; 4096]);
+                while !String::from_utf8_lossy(&request).contains("</d:propfind>") {
+                    match stream.read(&mut chunk) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&chunk[..n]),
+                        _ => break,
+                    }
+                }
+                let body = r#"<d:multistatus xmlns:d="DAV:"/>"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn a_source_is_up_to_date_only_once_its_list_was_read() {
+        std::env::set_var("PIUMA_TEST_MEMORY_KEYCHAIN", "1");
+        super::super::engine::open_engine(":memory:".into()).unwrap();
+        // Neither source has a calendar; reading it says when it was read
+        // and what went wrong.
+        let read = |status: u16| {
+            let id = store()
+                .unwrap()
+                .add_calendar_source("caldav", "Empty", &empty_home(status), "alex", None)
+                .unwrap();
+            credentials::save_key(&credentials::calendar_key(id), "secret").unwrap();
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(refresh_source(id));
+            let source = store()
+                .unwrap()
+                .calendar_sources()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap();
+            let info = source_info(id).unwrap();
+            assert_eq!(info.server, "127.0.0.1");
+            (result.is_ok(), source.synced.is_some(), info.problem)
+        };
+        assert_eq!(read(207), (true, true, None));
+        assert_eq!(
+            read(500),
+            (false, false, Some(CalendarProblem::Unreachable))
+        );
+        assert_eq!(read(401), (false, false, Some(CalendarProblem::SignIn)));
+    }
+
+    #[test]
+    fn why_a_source_was_not_read_is_kept_as_a_code() {
+        let kept = |e: EngineError| problem_of(problem_code(&e));
+        assert_eq!(
+            kept(CalendarError::Untrusted("https://elsewhere.example.net/".into()).into()),
+            CalendarProblem::Untrusted
+        );
+        assert_eq!(
+            kept(CalendarError::Protocol("not XML".into()).into()),
+            CalendarProblem::Other
+        );
+        assert_eq!(
+            kept(EngineError::new(ErrorKind::Keychain, "locked")),
+            CalendarProblem::SignIn
+        );
+        // Kept by a version before, in the error's own words.
+        assert_eq!(problem_of("can't reach https://x/"), CalendarProblem::Other);
     }
 
     #[test]

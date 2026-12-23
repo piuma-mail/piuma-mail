@@ -2677,6 +2677,10 @@ class AppLocalizationsDe extends AppLocalizations {
   String get calFailed => 'Verbindung nicht möglich. Versuche es erneut.';
 
   @override
+  String get calUntrusted =>
+      'Ein Kalender auf einem anderen Server wurde nicht gelesen, um dein Passwort zu schützen';
+
+  @override
   String get calTypeCalDav => 'CalDAV';
 
   @override

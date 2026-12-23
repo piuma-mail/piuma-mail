@@ -11927,6 +11927,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CalendarProblem dco_decode_box_autoadd_calendar_problem(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_calendar_problem(raw);
+  }
+
+  @protected
   ComposeSettings dco_decode_box_autoadd_compose_settings(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_compose_settings(raw);
@@ -12249,11 +12255,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CalendarProblem dco_decode_calendar_problem(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return CalendarProblem.values[raw as int];
+  }
+
+  @protected
   CalendarSourceInfo dco_decode_calendar_source_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return CalendarSourceInfo(
       id: dco_decode_i_64(arr[0]),
       kind: dco_decode_calendar_kind(arr[1]),
@@ -12262,6 +12274,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       accountId: dco_decode_opt_box_autoadd_i_64(arr[4]),
       calendars: dco_decode_list_calendar_info(arr[5]),
       updatesEvery: dco_decode_opt_box_autoadd_i_64(arr[6]),
+      server: dco_decode_String(arr[7]),
+      problem: dco_decode_opt_box_autoadd_calendar_problem(arr[8]),
     );
   }
 
@@ -13584,6 +13598,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool? dco_decode_opt_box_autoadd_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_bool(raw);
+  }
+
+  @protected
+  CalendarProblem? dco_decode_opt_box_autoadd_calendar_problem(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_calendar_problem(raw);
   }
 
   @protected
@@ -15190,6 +15210,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CalendarProblem sse_decode_box_autoadd_calendar_problem(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_calendar_problem(deserializer));
+  }
+
+  @protected
   ComposeSettings sse_decode_box_autoadd_compose_settings(
     SseDeserializer deserializer,
   ) {
@@ -15582,6 +15610,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  CalendarProblem sse_decode_calendar_problem(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return CalendarProblem.values[inner];
+  }
+
+  @protected
   CalendarSourceInfo sse_decode_calendar_source_info(
     SseDeserializer deserializer,
   ) {
@@ -15593,6 +15628,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_accountId = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_calendars = sse_decode_list_calendar_info(deserializer);
     var var_updatesEvery = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_server = sse_decode_String(deserializer);
+    var var_problem = sse_decode_opt_box_autoadd_calendar_problem(deserializer);
     return CalendarSourceInfo(
       id: var_id,
       kind: var_kind,
@@ -15601,6 +15638,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       accountId: var_accountId,
       calendars: var_calendars,
       updatesEvery: var_updatesEvery,
+      server: var_server,
+      problem: var_problem,
     );
   }
 
@@ -17451,6 +17490,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_bool(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  CalendarProblem? sse_decode_opt_box_autoadd_calendar_problem(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_calendar_problem(deserializer));
     } else {
       return null;
     }
@@ -19336,6 +19388,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_calendar_problem(
+    CalendarProblem self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_calendar_problem(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_compose_settings(
     ComposeSettings self,
     SseSerializer serializer,
@@ -19772,6 +19833,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_calendar_problem(
+    CalendarProblem self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_calendar_source_info(
     CalendarSourceInfo self,
     SseSerializer serializer,
@@ -19784,6 +19854,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_i_64(self.accountId, serializer);
     sse_encode_list_calendar_info(self.calendars, serializer);
     sse_encode_opt_box_autoadd_i_64(self.updatesEvery, serializer);
+    sse_encode_String(self.server, serializer);
+    sse_encode_opt_box_autoadd_calendar_problem(self.problem, serializer);
   }
 
   @protected
@@ -21336,6 +21408,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bool(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_calendar_problem(
+    CalendarProblem? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_calendar_problem(self, serializer);
     }
   }
 
