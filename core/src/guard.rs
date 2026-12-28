@@ -195,6 +195,7 @@ mod tests {
             log_name("core/src/store/changes.rs"),
             "core/src/store/changes.rs"
         );
+        assert_eq!(log_name("core/src/safe_http.rs"), "core/src/safe_http.rs");
         assert_eq!(
             log_name(r"app\rust\src\engine\errors.rs"),
             "app/rust/src/engine/errors.rs"

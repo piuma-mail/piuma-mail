@@ -64,6 +64,9 @@ final _lastReadable = Expando<Map<Object, Readable>>();
 final _lastOriginal = Expando<Map<(Object, bool), Future<OriginalDoc>>>();
 
 class _MessageViewState extends State<MessageView> {
+  /// The images of this message, within its own download limit.
+  RemoteImages get _images => widget.images.of(imageBudgetKey(widget.row));
+
   void _remember(Object key, Readable r) {
     final known = _lastReadable[widget.source] ??= <Object, Readable>{};
     known
@@ -202,7 +205,7 @@ class _MessageViewState extends State<MessageView> {
     if (urls.isEmpty) return;
     setState(() => _imagesLoading = true);
     Future.wait([
-      for (final u in urls) widget.images.get(u).then((_) {}, onError: (_) {}),
+      for (final u in urls) _images.get(u).then((_) {}, onError: (_) {}),
     ]).then((_) {
       if (mounted) setState(() => _imagesLoading = false);
     });
@@ -539,7 +542,7 @@ class _MessageViewState extends State<MessageView> {
                 readable: quote < shown.blocks.length
                     ? shown.copyWith(blocks: shown.blocks.sublist(0, quote))
                     : shown,
-                images: widget.images,
+                images: _images,
                 showRemote: remote,
                 article: widget.article,
                 dateChip: !widget.source.features.value.foundDates

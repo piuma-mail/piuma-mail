@@ -2747,8 +2747,10 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   /// saved file's path.
   Future<String> saveText(String name, String text);
 
-  /// A remote image, once the person allowed it.
-  Future<Uint8List> fetchImage(String url);
+  /// A remote image, once the person allowed it. [message] names the
+  /// message it is in ([imageBudgetKey], or any name for one outside the
+  /// mailbox): the images of one message share a download limit.
+  Future<Uint8List> fetchImage(String url, {String? message});
 
   /// Always load a sender's images, or stop.
   Future<void> setTrusted(String email, bool trusted);
@@ -3832,3 +3834,8 @@ class AccountStorage {
   /// the cache gives back.
   final int cachedBytes;
 }
+
+/// How [MailSource.fetchImage] names the message [row]: the engine names
+/// it so too, for the original's images to share the same limit.
+String imageBudgetKey(MailRow row) =>
+    '${row.accountId}/${row.mailbox}/${row.uid}';

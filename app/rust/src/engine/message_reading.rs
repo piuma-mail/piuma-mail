@@ -7,6 +7,7 @@ use super::connections::{bulk_reader, engine, reader, store};
 use super::invitations::invite_info;
 use super::now_secs;
 use super::preferences::{privacy_settings, switch, VERIFIED_SENDER};
+use super::sender_pictures::{image_budget_key, IMAGE_BUDGETS};
 use crate::api::engine::{
     AttachmentInfo, BlockKind, BodyBlock, BodyImage, EngineError, ErrorKind, FileRisk,
     OriginalMessage, ReadableMessage, SenderWarning, SenderWarningKind, StoppedTracker,
@@ -105,9 +106,12 @@ pub(crate) async fn message_original(
             }
         }
         if !remote.is_empty() && loaded.left() > 0 {
+            // Together within the reading view's per-message limit too:
+            // past it, the rest stay placeholders.
+            let budget = IMAGE_BUDGETS.of(&image_budget_key(account_id, &mailbox, uid));
             loaded = engine()?
                 .runtime
-                .spawn(original::load_remote(remote, loaded))
+                .spawn(original::load_remote_within(remote, loaded, budget))
                 .await
                 .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
         }

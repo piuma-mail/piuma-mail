@@ -701,4 +701,26 @@ mod tests {
         }
         assert_eq!(file_risk("invoice.pdf.webloc"), Some(FileRisk::Disguised));
     }
+
+    #[test]
+    fn svg_thumbnails_never_read_external_file_paths() {
+        let dir = std::env::temp_dir().join(format!("piuma-files-svg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let leaf = dir.join("leaf.svg");
+        std::fs::write(
+            &leaf,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="#C8102E"/></svg>"##,
+        )
+        .unwrap();
+        let outer = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><image href="{}" width="20" height="20"/></svg>"#,
+            leaf.display()
+        );
+        let img = svg(outer.as_bytes()).unwrap().to_rgba8();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            img.get_pixel(img.width() / 2, img.height() / 2).0,
+            [255, 255, 255, 255]
+        );
+    }
 }

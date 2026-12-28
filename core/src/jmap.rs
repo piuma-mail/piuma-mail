@@ -188,9 +188,13 @@ fn discovery_may_go_to(asked: &url::Url, to: &url::Url) -> bool {
 /// [`discovery_may_go_to`] allows. Without a login, a JMAP server answers
 /// 401, or the session itself.
 pub async fn discover_at(url: &str) -> Option<String> {
+    if !credentials_may_go_to(url) {
+        return None;
+    }
     let asked = url::Url::parse(url).ok()?;
     let http = crate::tls::http_client()
         .timeout(Duration::from_secs(8))
+        .referer(false)
         .redirect(redirect_policy(move |to| discovery_may_go_to(&asked, to)))
         .build()
         .ok()?;

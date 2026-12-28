@@ -1086,9 +1086,13 @@ pub async fn save_attachment(
     message_reading::save_attachment(account_id, mailbox, uid, part_id, name, folder).await
 }
 
-/// A remote image, once the person allowed it.
-pub async fn fetch_image(url: String) -> Result<Vec<u8>, EngineError> {
-    sender_pictures::fetch_image(url).await
+/// A remote image, once the person allowed it. [message] names the
+/// message it is in ("account/mailbox/uid", or any other name for one
+/// outside the mailbox): the images of one message share a total
+/// (`piuma_core::images::MAX_TOTAL_BYTES`). Without it, the image shares
+/// one total with every other unnamed one.
+pub async fn fetch_image(url: String, message: Option<String>) -> Result<Vec<u8>, EngineError> {
+    sender_pictures::fetch_image(url, message).await
 }
 
 /// The picture of a company sender (`PicturesToApprove`): its brand logo,

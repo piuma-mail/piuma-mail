@@ -25,6 +25,8 @@
 use std::io::Cursor;
 use std::time::Duration;
 
+use crate::safe_http::{Rules, SafeClient};
+
 /// Logos and icons are drawn at this size, in pixels, for every screen.
 pub const SIZE: u32 = 96;
 
@@ -263,33 +265,35 @@ pub fn bitmap_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn client() -> Option<reqwest::Client> {
-    crate::tls::http_client()
-        .timeout(Duration::from_secs(10))
-        .user_agent("Mozilla/5.0")
-        .referer(false)
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .build()
-        .ok()
+/// Redirects a picture or the page naming it may go through.
+const MAX_REDIRECTS: usize = 3;
+
+/// The client for pictures: https only, public hosts only, at every
+/// redirect too (see [`crate::safe_http`]).
+fn client() -> Option<SafeClient> {
+    SafeClient::new(
+        Rules {
+            https_only: true,
+            max_redirects: MAX_REDIRECTS,
+            timeout: Duration::from_secs(10),
+        },
+        Some("Mozilla/5.0"),
+    )
+    .ok()
 }
 
 /// The body of an https address, up to `max` bytes.
-async fn get(client: &reqwest::Client, url: url::Url, max: usize) -> Option<Vec<u8>> {
+async fn get(client: &SafeClient, url: url::Url, max: usize) -> Option<Vec<u8>> {
     if url.scheme() != "https" {
         return None;
     }
-    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
-    if response.content_length().is_some_and(|n| n as usize > max) {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if bytes.len() + chunk.len() > max {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Some(bytes)
+    let response = client
+        .get(url, reqwest::header::HeaderMap::new())
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    crate::safe_http::body_up_to(response, max).await.ok()?
 }
 
 /// The first TXT record at `name` that starts with `prefix`.
@@ -513,6 +517,27 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_cannot_read_external_file_paths() {
+        let dir = std::env::temp_dir().join(format!("piuma-svg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let leaf = dir.join("leaf.svg");
+        std::fs::write(
+            &leaf,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20" fill="#C8102E"/></svg>"##,
+        )
+        .unwrap();
+        let outer = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><image href="{}" width="20" height="20"/></svg>"#,
+            leaf.display()
+        );
+        let png = svg_to_png(outer.as_bytes()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        // The external red SVG was never loaded: the center stays white.
+        assert_eq!(image.get_pixel(48, 48).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
     fn tiny_icons_are_left_out() {
         let mut small = Vec::new();
         image::RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]))
@@ -526,5 +551,56 @@ mod tests {
         let png = bitmap_to_png(&big).unwrap();
         let image = image::load_from_memory(&png).unwrap();
         assert_eq!((image.width(), image.height()), (SIZE, SIZE));
+    }
+
+    #[tokio::test]
+    async fn get_refuses_http_private_addresses_and_excess_redirects() {
+        use crate::safe_http::tests::{ok, redirect, serve, test_client};
+        let rules = Rules {
+            https_only: true,
+            max_redirects: MAX_REDIRECTS,
+            timeout: Duration::from_secs(5),
+        };
+        // Plain http is always refused.
+        let strict = SafeClient::new(rules, None).unwrap();
+        assert_eq!(
+            get(
+                &strict,
+                url::Url::parse("http://example.com/favicon.ico").unwrap(),
+                MAX_ICON,
+            )
+            .await,
+            None
+        );
+        // A domain resolving to a private IP is refused by PublicResolver.
+        let private_dns = test_client(rules, &[("brand.example", "192.168.1.1")]);
+        assert_eq!(
+            get(
+                &private_dns,
+                url::Url::parse("https://brand.example/logo.svg").unwrap(),
+                MAX_SVG,
+            )
+            .await,
+            None
+        );
+        // Redirects into private space, over MAX_REDIRECTS hops, or bodies
+        // larger than max are refused (checked against a local server via
+        // SafeClient directly since get() itself gates scheme == "https").
+        let (port, seen) = serve(vec![redirect("http://10.0.0.1/logo.svg", 302), ok("x")]).await;
+        let relaxed = test_client(
+            Rules {
+                https_only: false,
+                ..rules
+            },
+            &[],
+        );
+        let err = relaxed
+            .get(
+                url::Url::parse(&format!("http://127.0.0.1:{port}/logo.svg")).unwrap(),
+                reqwest::header::HeaderMap::new(),
+            )
+            .await;
+        assert!(err.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

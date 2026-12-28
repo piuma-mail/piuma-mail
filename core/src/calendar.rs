@@ -12,7 +12,6 @@ use crate::dav::{
     child, children, ensure_slash, href_in, join, last_segment, ok_prop, parse, Auth, Dav,
     DavError, Service, Start, DAV,
 };
-use crate::http_body::BodyError;
 use crate::invite::{self, Invite};
 
 const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
@@ -489,11 +488,27 @@ pub struct ExpandedFeed {
     pub refresh: Option<i64>,
 }
 
-/// The most an .ics feed may weigh: many years of a busy calendar.
-const FEED_MAX: usize = 10 * 1024 * 1024;
+/// Redirects a calendar feed may follow.
+const MAX_FEED_REDIRECTS: usize = 5;
 
-/// Reads an .ics feed; one larger than [`FEED_MAX`] is refused.
+/// Whole-fetch time limit for an .ics feed, redirects included.
+const FEED_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Biggest .ics feed we accept: many years of a busy calendar.
+const MAX_FEED_BYTES: usize = 10 * 1024 * 1024;
+
+/// Reads an .ics feed; one larger than [`MAX_FEED_BYTES`] is refused.
 /// Expanding recurring events uses [`feed_in`] over a caller-chosen window.
+///
+/// The initial address is one the person entered themselves, so self-hosted
+/// calendars on their own LAN stay reachable. Any login embedded in the URL
+/// is stripped upfront and sent as `Authorization: Basic` only while the
+/// origin is unchanged. Redirects are bounded (at most
+/// [`MAX_FEED_REDIRECTS`] hops within [`FEED_TIMEOUT`]), never downgrade
+/// `https` to `http`, refuse credentials supplied by a redirect target, and
+/// hand off every further hop to [`crate::safe_http::SafeClient`] unless the
+/// peer is known to be in a genuine local/private LAN range
+/// ([`crate::safe_http::is_local_lan`]).
 pub async fn feed(url: &str) -> Result<Feed> {
     let text = fetch_feed_text(url).await?;
     Ok(Feed {
@@ -519,28 +534,208 @@ pub async fn feed_in(url: &str, from: i64, to: i64) -> Result<ExpandedFeed> {
 
 async fn fetch_feed_text(url: &str) -> Result<String> {
     let url = feed_url(url);
-    let http = crate::tls::http_client()
-        .timeout(Duration::from_secs(30))
+    let parsed =
+        Url::parse(&url).map_err(|_| CalendarError::Protocol("not an http(s) address".into()))?;
+    let lan_client = crate::tls::http_client()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .timeout(FEED_TIMEOUT)
         .build()
         .map_err(|e| CalendarError::Protocol(e.to_string()))?;
-    let response = http
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| CalendarError::from(crate::dav::connect(&url, e)))?;
+    feed_with(
+        parsed,
+        &lan_client,
+        |rules| crate::safe_http::SafeClient::new(rules, None),
+        false,
+        MAX_FEED_BYTES,
+    )
+    .await
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extracts `user:pass` from `url` as a Basic `Authorization` header and
+/// strips userinfo from `url` so subsequent relative joins and errors never
+/// carry credentials.
+fn take_url_auth(url: &mut Url) -> Option<reqwest::header::HeaderValue> {
+    if url.username().is_empty() && url.password().is_none() {
+        return None;
+    }
+    use base64::Engine;
+    let user = percent_decode(url.username());
+    let pass = url.password().map(percent_decode).unwrap_or_default();
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+    reqwest::header::HeaderValue::from_str(&format!("Basic {encoded}")).ok()
+}
+
+fn check_feed_url(url: &Url, previous: Option<&Url>) -> Result<()> {
+    let shown = crate::safe_http::redact_url(url);
+    match url.scheme() {
+        "https" => {}
+        "http" if previous.is_some_and(|p| p.scheme() == "https") => {
+            return Err(CalendarError::Protocol(format!(
+                "redirect refused: https to http ({shown})"
+            )));
+        }
+        "http" => {}
+        _ => {
+            return Err(CalendarError::Protocol("not an http(s) address".into()));
+        }
+    }
+    if previous.is_some() && (!url.username().is_empty() || url.password().is_some()) {
+        return Err(CalendarError::Protocol(format!(
+            "redirect refused: credentials in address ({shown})"
+        )));
+    }
+    Ok(())
+}
+
+async fn feed_with(
+    mut url: Url,
+    lan_client: &reqwest::Client,
+    make_safe: impl Fn(
+        crate::safe_http::Rules,
+    ) -> std::result::Result<
+        crate::safe_http::SafeClient,
+        crate::safe_http::FetchError,
+    >,
+    start_public: bool,
+    max_bytes: usize,
+) -> Result<String> {
+    use std::time::Instant;
+
+    check_feed_url(&url, None)?;
+    let auth_header = take_url_auth(&mut url);
+    let auth_origin = url.origin();
+    let deadline = Instant::now() + FEED_TIMEOUT;
+    let mut hops = 0usize;
+    let response = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(CalendarError::Connect {
+                url: crate::safe_http::redact_url(&url),
+                detail: "timed out".into(),
+            });
+        }
+        let mut req = lan_client.get(url.clone()).timeout(left);
+        if let Some(auth) = &auth_header {
+            if url.origin() == auth_origin {
+                req = req.header(reqwest::header::AUTHORIZATION, auth.clone());
+            }
+        }
+        let response = req.send().await.map_err(|e| {
+            CalendarError::from(crate::dav::connect(&crate::safe_http::redact_url(&url), e))
+        })?;
+        // Stay on the LAN client only when the peer is genuinely in a local
+        // or private LAN range; fail closed (hand off to SafeClient) when
+        // remote_addr() is absent or in public/VPN/metadata/NAT64 ranges.
+        let stay_lan = !start_public
+            && response
+                .remote_addr()
+                .is_some_and(|a| crate::safe_http::is_local_lan(a.ip()));
+        if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            break response;
+        }
+        let Some(next) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|l| l.to_str().ok())
+            .and_then(|l| url.join(l).ok())
+        else {
+            break response;
+        };
+        if hops == MAX_FEED_REDIRECTS {
+            return Err(CalendarError::Protocol(format!(
+                "more than {MAX_FEED_REDIRECTS} redirects"
+            )));
+        }
+        hops += 1;
+        check_feed_url(&next, Some(&url))?;
+        if !stay_lan {
+            // Once a non-LAN server answered (or peer IP is unknown), every
+            // subsequent redirect hop must stay on public internet addresses.
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(CalendarError::Connect {
+                    url: crate::safe_http::redact_url(&next),
+                    detail: "timed out".into(),
+                });
+            }
+            let safe = make_safe(crate::safe_http::Rules {
+                https_only: url.scheme() == "https",
+                max_redirects: MAX_FEED_REDIRECTS - hops,
+                timeout: left,
+            })
+            .map_err(|e| CalendarError::Protocol(e.to_string()))?;
+            let mut headers = reqwest::header::HeaderMap::new();
+            if let Some(auth) = &auth_header {
+                if next.origin() == auth_origin {
+                    headers.insert(reqwest::header::AUTHORIZATION, auth.clone());
+                }
+            }
+            url = next;
+            break safe.get(url.clone(), headers).await.map_err(|e| match e {
+                crate::safe_http::FetchError::Network(err) => CalendarError::from(
+                    crate::dav::connect(&crate::safe_http::redact_url(&url), err),
+                ),
+                crate::safe_http::FetchError::TimedOut => CalendarError::Connect {
+                    url: crate::safe_http::redact_url(&url),
+                    detail: "timed out".into(),
+                },
+                other => CalendarError::Protocol(other.to_string()),
+            })?;
+        }
+        url = next;
+    };
     let status = response.status();
     if !status.is_success() {
         return Err(CalendarError::Status {
-            url,
+            url: crate::safe_http::redact_url(&url),
             status: status.as_u16(),
         });
     }
-    let text = crate::http_body::text_capped(response, FEED_MAX)
+    let bytes = crate::safe_http::body_up_to(response, max_bytes)
         .await
         .map_err(|e| match e {
-            BodyError::Network(e) => CalendarError::from(crate::dav::connect(&url, e)),
-            e @ BodyError::TooLarge(_) => CalendarError::Protocol(e.to_string()),
+            crate::safe_http::FetchError::Network(err) => CalendarError::from(crate::dav::connect(
+                &crate::safe_http::redact_url(&url),
+                err,
+            )),
+            crate::safe_http::FetchError::TimedOut => CalendarError::Connect {
+                url: crate::safe_http::redact_url(&url),
+                detail: "timed out".into(),
+            },
+            other => CalendarError::Protocol(other.to_string()),
+        })?
+        .ok_or_else(|| {
+            CalendarError::Protocol(format!("calendar feed is larger than {max_bytes} bytes"))
         })?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     if !text.contains("BEGIN:VCALENDAR") {
         return Err(CalendarError::Protocol("not an .ics calendar".into()));
     }
@@ -910,8 +1105,8 @@ END:VCALENDAR
         let start = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Work\r\n";
         let sized = |len: usize| format!("{start}{}", "x".repeat(len - start.len()));
         let (base, _) = server(vec![
-            ("GET", "/fits.ics", 200, sized(FEED_MAX)),
-            ("GET", "/over.ics", 200, sized(FEED_MAX + 1)),
+            ("GET", "/fits.ics", 200, sized(MAX_FEED_BYTES)),
+            ("GET", "/over.ics", 200, sized(MAX_FEED_BYTES + 1)),
         ])
         .await;
         let fits = feed(&format!("{base}/fits.ics")).await.unwrap();
@@ -1263,5 +1458,256 @@ END:VCALENDAR
         assert!(offers_calendar("Teo@iCloud.com"));
         assert!(!offers_calendar("matteo@posta.it"));
         assert_eq!(utc(0), "19700101T000000Z");
+    }
+
+    const SAMPLE_ICS: &str =
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Holidays\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn feed_redirects_never_downgrade_or_carry_credentials() {
+        let https = Url::parse("https://cal.example/a.ics").unwrap();
+        let http = Url::parse("http://cal.example/a.ics").unwrap();
+        let file = Url::parse("file:///etc/passwd").unwrap();
+        let creds = Url::parse("https://u:p@cal.example/a.ics").unwrap();
+        assert!(check_feed_url(&https, None).is_ok());
+        assert!(check_feed_url(&http, None).is_ok());
+        assert!(check_feed_url(&file, None).is_err());
+        assert!(check_feed_url(&https, Some(&http)).is_ok());
+        assert!(check_feed_url(&http, Some(&https)).is_err());
+        assert!(check_feed_url(&file, Some(&https)).is_err());
+        assert!(check_feed_url(&creds, Some(&https)).is_err());
+    }
+
+    #[tokio::test]
+    async fn feed_allows_lan_redirects_but_caps_hops_and_size() {
+        use crate::safe_http::tests::{ok, redirect, serve};
+        // A LAN/loopback feed works and follows a relative redirect.
+        let (port, seen) = serve(vec![redirect("/cal.ics", 302), ok(SAMPLE_ICS)]).await;
+        let got = feed(&format!("http://127.0.0.1:{port}/start.ics"))
+            .await
+            .unwrap();
+        assert_eq!(got.name.as_deref(), Some("Holidays"));
+        assert_eq!(seen.lock().unwrap().len(), 2);
+
+        // More than MAX_FEED_REDIRECTS hops is refused.
+        let mut hops = vec![redirect("/next", 302); MAX_FEED_REDIRECTS + 1];
+        hops.push(ok(SAMPLE_ICS));
+        let (port, _) = serve(hops).await;
+        let err = feed(&format!("http://127.0.0.1:{port}/start.ics"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CalendarError::Protocol(_)), "{err:?}");
+
+        // A body larger than the cap is refused.
+        let (port, _) = serve(vec![ok(SAMPLE_ICS)]).await;
+        let lan_client = crate::tls::http_client()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .build()
+            .unwrap();
+        let err = feed_with(
+            Url::parse(&format!("http://127.0.0.1:{port}/cal.ics")).unwrap(),
+            &lan_client,
+            |r| crate::safe_http::SafeClient::new(r, None),
+            false,
+            10,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, CalendarError::Protocol(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn public_feed_redirect_cannot_reach_local_network() {
+        use crate::safe_http::tests::{ok, redirect, serve};
+        // When a public feed redirects into the local network, SafeClient
+        // blocks it before connecting.
+        let (target_port, target_seen) = serve(vec![ok(SAMPLE_ICS)]).await;
+        let (port, _) = serve(vec![redirect(
+            &format!("http://127.0.0.1:{target_port}/secret.ics"),
+            302,
+        )])
+        .await;
+        let lan_client = crate::tls::http_client()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .build()
+            .unwrap();
+        let err = feed_with(
+            Url::parse(&format!("http://127.0.0.1:{port}/public.ics")).unwrap(),
+            &lan_client,
+            |r| crate::safe_http::SafeClient::new(r, None),
+            true,
+            MAX_FEED_BYTES,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, CalendarError::Protocol(_)), "{err:?}");
+        assert!(target_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn feed_url_credentials_stay_same_origin_and_never_leak_in_errors() {
+        use crate::safe_http::tests::{ok, redirect, serve_logging};
+        // Basic YWxpY2U6aHVudGVyMg== is "alice:hunter2".
+        let expected_auth = "authorization: Basic YWxpY2U6aHVudGVyMg==";
+
+        // 1. Relative same-origin redirect keeps Basic auth.
+        let (port, _, full) = serve_logging(vec![redirect("/cal.ics", 302), ok(SAMPLE_ICS)]).await;
+        let got = feed(&format!("http://alice:hunter2@127.0.0.1:{port}/start.ics"))
+            .await
+            .unwrap();
+        assert_eq!(got.name.as_deref(), Some("Holidays"));
+        {
+            let reqs = full.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(
+                reqs.iter().all(|r| r
+                    .to_ascii_lowercase()
+                    .contains(&expected_auth.to_ascii_lowercase())),
+                "{reqs:?}"
+            );
+        }
+
+        // 2. Absolute same-origin redirect keeps Basic auth.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let same_port = listener.local_addr().unwrap().port();
+        let abs_reqs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let abs_reqs_bg = abs_reqs.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let answers = [
+                redirect(&format!("http://127.0.0.1:{same_port}/next.ics"), 302),
+                ok(SAMPLE_ICS),
+            ];
+            for answer in answers {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                abs_reqs_bg
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = socket.write_all(answer.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let got = feed(&format!(
+            "http://alice:hunter2@127.0.0.1:{same_port}/start.ics"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(got.name.as_deref(), Some("Holidays"));
+        {
+            let reqs = abs_reqs.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(
+                reqs.iter().all(|r| r
+                    .to_ascii_lowercase()
+                    .contains(&expected_auth.to_ascii_lowercase())),
+                "{reqs:?}"
+            );
+        }
+
+        // 3. Cross-origin redirect drops Basic auth.
+        let (other_port, _, other_full) = serve_logging(vec![ok(SAMPLE_ICS)]).await;
+        let (port, _, first_full) = serve_logging(vec![redirect(
+            &format!("http://127.0.0.1:{other_port}/public.ics"),
+            302,
+        )])
+        .await;
+        let got = feed(&format!("http://alice:hunter2@127.0.0.1:{port}/start.ics"))
+            .await
+            .unwrap();
+        assert_eq!(got.name.as_deref(), Some("Holidays"));
+        assert!(first_full.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains(&expected_auth.to_ascii_lowercase()));
+        assert!(!other_full.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains("authorization:"));
+
+        // 4. Redirect Location supplying credentials is refused, and error
+        // output never leaks credentials.
+        let (port, _, _) = serve_logging(vec![redirect(
+            "http://evil:topsecret@127.0.0.1/cal.ics",
+            302,
+        )])
+        .await;
+        let err = feed(&format!("http://alice:hunter2@127.0.0.1:{port}/start.ics"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("evil"), "{err}");
+        assert!(!err.contains("topsecret"), "{err}");
+        assert!(!err.contains("alice"), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
+
+        // 5. Status error on an authenticated URL never leaks credentials.
+        let (port, _, _) = serve_logging(vec![
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+        ])
+        .await;
+        let err = feed(&format!(
+            "http://alice:hunter2@127.0.0.1:{port}/missing.ics"
+        ))
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(!err.contains("alice"), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn feed_decodes_iso_8859_1_lossily() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            // ISO-8859-1 0xE9 ('é') inside X-WR-CALNAME.
+            let mut body = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Caf".to_vec();
+            body.push(0xE9);
+            body.extend_from_slice(b"\r\nEND:VCALENDAR\r\n");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/calendar; charset=iso-8859-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+            let _ = socket.shutdown().await;
+        });
+        let got = feed(&format!("http://127.0.0.1:{port}/latin1.ics"))
+            .await
+            .unwrap();
+        assert!(got.name.as_deref().unwrap_or("").starts_with("Caf"));
+    }
+
+    #[test]
+    fn feed_percent_decode_preserves_special_chars_and_utf8() {
+        use base64::Engine;
+        assert_eq!(percent_decode("a&b%26c+d%25e%C3%A9"), "a&b&c+d%eé");
+        let mut url =
+            Url::parse("https://a&b%26+u%25%C3%A9:p&q%26+r%25%C3%A9@cal.example/cal.ics").unwrap();
+        let auth = take_url_auth(&mut url).unwrap();
+        assert_eq!(url.as_str(), "https://cal.example/cal.ics");
+        let expected = base64::engine::general_purpose::STANDARD.encode("a&b&+u%é:p&q&+r%é");
+        assert_eq!(auth.to_str().unwrap(), format!("Basic {expected}"));
+    }
+
+    #[tokio::test]
+    async fn feed_unsupported_scheme_error_omits_raw_url() {
+        // Missing scheme makes Url::parse treat "alice:" as the scheme and
+        // "hunter2@host/cal.ics" as the path; neither may appear in the error.
+        let err = feed("alice:hunter2@host/cal.ics")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("alice"), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
     }
 }

@@ -1,6 +1,6 @@
 //! Reading a domain's autoconfig file over HTTP, from a server inside the test.
 
-use piuma_core::autoconfig::{from_url, Source};
+use piuma_core::autoconfig::{from_url, from_url_for_tests, Source};
 use piuma_core::Security;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -34,7 +34,7 @@ async fn http_server(status: &'static str, body: impl Into<String>) -> u16 {
 #[tokio::test]
 async fn reads_a_published_config() {
     let port = http_server("200 OK", XML).await;
-    let s = from_url(
+    let s = from_url_for_tests(
         &format!("http://127.0.0.1:{port}/mail/config-v1.1.xml"),
         "matteo@studio.it",
     )
@@ -50,16 +50,26 @@ async fn reads_a_published_config() {
 async fn a_missing_file_finds_nothing() {
     let port = http_server("404 Not Found", "").await;
     let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
+    assert_eq!(from_url_for_tests(&url, "matteo@studio.it").await, None);
+}
+
+#[tokio::test]
+async fn refuses_loopback_by_default() {
+    let port = http_server("200 OK", XML).await;
+    let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
     assert_eq!(from_url(&url, "matteo@studio.it").await, None);
 }
 
 #[tokio::test]
 async fn a_file_too_large_finds_nothing() {
-    // Valid either way: only its size, past half a megabyte, tells.
+    // Valid either way: only its size, past 256 KiB, tells.
     let padded = |len: usize| format!("{XML}{}", " ".repeat(len - XML.len()));
-    for (len, found) in [(512 * 1024, true), (512 * 1024 + 1, false)] {
+    for (len, found) in [(256 * 1024, true), (256 * 1024 + 1, false)] {
         let port = http_server("200 OK", padded(len)).await;
         let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
-        assert_eq!(from_url(&url, "matteo@studio.it").await.is_some(), found);
+        assert_eq!(
+            from_url_for_tests(&url, "matteo@studio.it").await.is_some(),
+            found
+        );
     }
 }

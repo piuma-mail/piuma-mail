@@ -3442,7 +3442,7 @@ class DemoMailSource extends MailSource {
   }
 
   @override
-  Future<Uint8List> fetchImage(String url) async {
+  Future<Uint8List> fetchImage(String url, {String? message}) async {
     fetched.add(url);
     await Future<void>.delayed(const Duration(milliseconds: 600));
     final bytes = demoImages[url];

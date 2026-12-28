@@ -450,7 +450,10 @@ abstract class RustLibApi extends BaseApi {
     required List<FeedbackAttachment> attachments,
   });
 
-  Future<Uint8List> crateApiEngineFetchImage({required String url});
+  Future<Uint8List> crateApiEngineFetchImage({
+    required String url,
+    String? message,
+  });
 
   FolderContents crateApiMailboxFolderContents({
     required PlatformInt64 accountId,
@@ -4104,12 +4107,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Uint8List> crateApiEngineFetchImage({required String url}) {
+  Future<Uint8List> crateApiEngineFetchImage({
+    required String url,
+    String? message,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(url, serializer);
+          sse_encode_opt_String(message, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4122,14 +4129,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_engine_error,
         ),
         constMeta: kCrateApiEngineFetchImageConstMeta,
-        argValues: [url],
+        argValues: [url, message],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiEngineFetchImageConstMeta =>
-      const TaskConstMeta(debugName: "fetch_image", argNames: ["url"]);
+  TaskConstMeta get kCrateApiEngineFetchImageConstMeta => const TaskConstMeta(
+    debugName: "fetch_image",
+    argNames: ["url", "message"],
+  );
 
   @override
   FolderContents crateApiMailboxFolderContents({

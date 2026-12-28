@@ -131,12 +131,31 @@ impl Loaded {
 /// once, a few at a time, until they are all there, no more fit or time is
 /// up. One that fails stays a placeholder.
 pub async fn load_remote(urls: Vec<String>, loaded: Loaded) -> Loaded {
+    load_remote_within(
+        urls,
+        loaded,
+        std::sync::Arc::new(images::Budget::new(PICTURES_MAX)),
+    )
+    .await
+}
+
+/// Like [`load_remote`], with what it downloads also drawn from `budget`,
+/// shared with the reading view's images of the same message.
+pub async fn load_remote_within(
+    urls: Vec<String>,
+    loaded: Loaded,
+    budget: std::sync::Arc<images::Budget>,
+) -> Loaded {
+    if loaded.left() == 0 || budget.remaining() == 0 {
+        return loaded;
+    }
     let Ok(client) = images::client() else {
         return loaded;
     };
     load_with(urls, loaded, REMOTE_TIME, |url, max| {
         let client = client.clone();
-        async move { images::fetch_with(&client, &url, max).await.ok() }
+        let budget = budget.clone();
+        async move { images::fetch_with(&client, &url, max, &budget).await.ok() }
     })
     .await
 }

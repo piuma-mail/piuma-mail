@@ -31,7 +31,6 @@ pub mod groups;
 pub mod guard;
 #[cfg(test)]
 mod hostile_tests;
-mod http_body;
 pub mod images;
 pub mod imap;
 pub mod impostor;
@@ -57,6 +56,7 @@ pub mod reading;
 pub mod release_feed;
 pub mod remote;
 pub mod rich;
+pub mod safe_http;
 pub mod search;
 pub mod sender_auth;
 pub mod settings_file;

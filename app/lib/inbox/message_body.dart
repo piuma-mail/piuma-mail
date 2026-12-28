@@ -22,9 +22,16 @@ import '../widgets/switch.dart';
 /// Remote images already asked for, shared by every message so going back
 /// to one doesn't ask the server again.
 class RemoteImages {
-  RemoteImages(this.source);
+  RemoteImages(this.source, {this.message});
 
   final MailSource source;
+
+  /// The message the images are in, for its download limit
+  /// ([MailSource.fetchImage]).
+  final String? message;
+
+  /// The same, for the images of [message].
+  RemoteImages of(String message) => RemoteImages(source, message: message);
 
   static const _max = 120;
   static final _cache = <String, Future<Uint8List>>{};
@@ -32,7 +39,7 @@ class RemoteImages {
   Future<Uint8List> get(String url) {
     final hit = _cache.remove(url);
     if (hit != null) return _cache[url] = hit;
-    final future = source.fetchImage(url);
+    final future = source.fetchImage(url, message: message);
     _cache[url] = future;
     future.catchError((Object _) {
       _cache.remove(url);

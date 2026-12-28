@@ -41,6 +41,13 @@ class EmlReader extends StatefulWidget {
 }
 
 class _EmlReaderState extends State<EmlReader> {
+  /// Files opened so far, each its own message for its images' limit.
+  static var _opened = 0;
+
+  late final _images = RemoteImages(
+    widget.source,
+    message: 'file:${_opened++}',
+  );
   bool _showRemote = false;
   final _saving = <int>{};
 
@@ -282,7 +289,7 @@ class _EmlReaderState extends State<EmlReader> {
                           ask: true,
                           child: MessageBody(
                             readable: r,
-                            images: RemoteImages(widget.source),
+                            images: _images,
                             showRemote: _showRemote,
                           ),
                         ),

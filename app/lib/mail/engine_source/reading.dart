@@ -191,7 +191,8 @@ mixin _EngineReading on MailSource {
   }
 
   @override
-  Future<Uint8List> fetchImage(String url) => engine.fetchImage(url: url);
+  Future<Uint8List> fetchImage(String url, {String? message}) =>
+      engine.fetchImage(url: url, message: message);
 
   @override
   Future<OriginalDoc> original(MailRow row, {required bool loadImages}) async {

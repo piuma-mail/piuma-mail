@@ -442,9 +442,13 @@ Future<String> saveAttachment({
   folder: folder,
 );
 
-/// A remote image, once the person allowed it.
-Future<Uint8List> fetchImage({required String url}) =>
-    RustLib.instance.api.crateApiEngineFetchImage(url: url);
+/// A remote image, once the person allowed it. [message] names the
+/// message it is in ("account/mailbox/uid", or any other name for one
+/// outside the mailbox): the images of one message share a total
+/// (`piuma_core::images::MAX_TOTAL_BYTES`). Without it, the image shares
+/// one total with every other unnamed one.
+Future<Uint8List> fetchImage({required String url, String? message}) =>
+    RustLib.instance.api.crateApiEngineFetchImage(url: url, message: message);
 
 /// The picture of a company sender (`PicturesToApprove`): its brand logo,
 /// or its website's icon, as a square PNG; none for people at mail

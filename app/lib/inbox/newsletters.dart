@@ -1159,7 +1159,10 @@ class _NewsletterPictureState extends State<NewsletterPicture> {
   Future<Uint8List?> _load() async {
     final url = await widget.source.newsletterCover(widget.row);
     if (url == null) return null;
-    final bytes = await RemoteImages(widget.source).get(url);
+    final bytes = await RemoteImages(
+      widget.source,
+      message: imageBudgetKey(widget.row),
+    ).get(url);
     return bytes.isEmpty ? null : bytes;
   }
 

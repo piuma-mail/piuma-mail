@@ -9,10 +9,28 @@ use super::now_secs;
 use super::preferences::{switch, SENDER_PICTURES, WEBSITE_ICONS};
 use crate::api::engine::{EngineError, ErrorKind};
 
-pub(crate) async fn fetch_image(url: String) -> Result<Vec<u8>, EngineError> {
+/// What the remote images of each message may still download, the
+/// reading view's ([`fetch_image`]) and the original's together.
+pub(super) static IMAGE_BUDGETS: images::Budgets = images::Budgets::new();
+
+/// The [`IMAGE_BUDGETS`] entry of images [`fetch_image`] is given no
+/// message for: no message key ([`image_budget_key`], "file:…") looks like it.
+const UNNAMED_IMAGES: &str = "(no message)";
+
+/// The message a [`IMAGE_BUDGETS`] entry is for, as the app names it in
+/// [`fetch_image`] too: "account/mailbox/uid".
+pub(super) fn image_budget_key(account_id: i64, mailbox: &str, uid: u32) -> String {
+    format!("{account_id}/{mailbox}/{uid}")
+}
+
+pub(crate) async fn fetch_image(
+    url: String,
+    message: Option<String>,
+) -> Result<Vec<u8>, EngineError> {
+    let budget = IMAGE_BUDGETS.of(message.as_deref().unwrap_or(UNNAMED_IMAGES));
     engine()?
         .runtime
-        .spawn(async move { images::fetch(&url).await })
+        .spawn(async move { images::fetch_within(&url, &budget).await })
         .await
         .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?
         .map_err(|e| EngineError::new(ErrorKind::Unreachable, e.to_string()))

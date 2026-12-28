@@ -53,6 +53,67 @@ warn when the text and the target differ (`reading::suspicious` in `core/src/rea
 first; sender authentication results (SPF, DKIM, DMARC) are shown (`core/src/sender_auth.rs`).
 On-device AI only sees messages after the user turns it on, and its output is never executed.
 
+### Requests a message makes the app send
+
+Three things send a web request to an address a sender of mail chose: remote images once the user
+loads them (`core/src/images.rs`), sender pictures, the BIMI logo and the site icon, looked up without
+a click once a message whose DMARC check passed is opened (`core/src/pictures.rs`), and the RFC 8058
+one-click unsubscribe POST after a tap (`core/src/newsletter.rs`). Account autoconfig lookups
+(`core/src/autoconfig.rs`) use the same client. A sender or untrusted domain must not be able to aim
+them at the user's own network (router, NAS, printer, a local development server, cloud metadata at
+169.254.169.254, a VPN or Tailscale range): blind request forgery with the device as the client.
+
+All four go through one client, `core/src/safe_http.rs`:
+
+- It resolves names itself, through reqwest's resolver hook, and drops every address that is not
+  public: loopback, private (RFC 1918), shared (100.64.0.0/10), link-local (169.254.0.0/16,
+  fe80::/10), unique local (fc00::/7), multicast, unspecified, documentation, benchmarking and the
+  other reserved ranges, and IPv6 forms that carry one of those inside (IPv4-mapped, IPv4-compatible,
+  NAT64, 6to4). The local-use NAT64 range (64:ff9b:1::/48) is refused whole: the IPv4 address can sit
+  at several places in it, so a private one could hide behind a public-looking end. The connection
+  goes to the addresses that check returned, with no second lookup, so a name cannot answer
+  differently for the check and the connection (DNS rebinding). An IP address written in a URL never
+  reaches the resolver and is checked on its own; the address a response came from is checked again.
+  A resolver rather than a custom connector keeps reqwest's own TLS and HTTP/2 handling, with
+  certificates checked as everywhere else (`core/src/tls.rs`).
+- Redirects are never followed by reqwest. Images, pictures and autoconfig follow them in the client
+  (301, 302, 303, 307 and 308 only), at most 5 for an image or autoconfig and 3 for a picture, with
+  the scheme and the address checked again at every hop: pictures are https only, and nothing goes
+  from https down to http. Credentials headers are dropped when a redirect leaves the origin. The
+  time limit covers the whole fetch, every redirect included.
+- The one-click POST follows no redirect at all: RFC 8058 says the sender's server must not answer
+  with one, and following a 307 or 308 would carry the POST to another host. A redirect is reported
+  as a failure.
+- No proxy from the environment, no cookies, no referrer; the size and time limits of each feature
+  stay (autoconfig XML capped at 256 KiB), and the remote images of one message share a total of
+  48 MiB: the reading view's and the original's together, kept by the engine per message for
+  10 minutes after its first image (a file opened from outside the mailbox counts as one message).
+- SVG rendering for sender pictures (`core/src/pictures.rs`) and attachment thumbnails
+  (`core/src/files.rs`) disables external string `<image href>` resolution and sets no resource
+  directory (`usvg`), so an untrusted SVG cannot read local file paths or trigger Windows UNC SMB
+  requests.
+
+Subscribed `.ics` calendar feeds (`core/src/calendar.rs`) are entered by the user and may live on a
+self-hosted LAN server, so the initial host is not limited to public addresses (note that a feed's
+own hostname can later resolve to a LAN address; redirects are what is guarded). Feeds ignore proxy
+settings from the environment, extract any URL login into a same-origin `Authorization: Basic`
+header (dropped on cross-origin redirects and redacted from errors), cap redirects at 5 hops within
+30 s, never downgrade `https` to `http`, refuse credentials injected by a redirect target, cap the
+body at 10 MiB, and hand off every further redirect to `core/src/safe_http.rs` unless the peer is
+known to be in a genuine local/private LAN range (`127/8`, RFC 1918, `::1`, ULA `fc00::/7`,
+link-local `fe80::/10`; absent peer addresses, VPN/CGNAT, cloud metadata, NAT64 and public hosts all
+fail closed to `safe_http`).
+
+JMAP discovery (`core/src/jmap.rs`, `discover_at`) runs only during account setup for the email
+domain the user typed, stays HTTPS-only on the initial request and every redirect (up to 10 hops,
+only to the address's own domain, its subdomains, or a known provider), and allows self-hosted
+HTTPS JMAP servers on the user's LAN.
+
+Tests can let loopback through and answer names themselves, for servers on 127.0.0.1; that switch is
+compiled only into test builds. Images, newsletters, icons, and autoconfig endpoints hosted on a
+private address on the user's local network are not loaded (manual server setup still works for LAN
+mail servers).
+
 ### Mail servers → engine
 
 Servers are trusted with the mailbox they hold, nothing more. TLS with the platform's certificate

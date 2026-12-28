@@ -159,8 +159,18 @@ pub fn mailto(link: &str) -> Option<UnsubscribeMail> {
 pub enum UnsubscribeError {
     #[error("not an https address")]
     BadAddress,
-    #[error("network: {0}")]
-    Network(#[from] reqwest::Error),
+    /// The server answered with a redirect, which RFC 8058 forbids: the
+    /// app doesn't follow it, and can't tell whether the list was left.
+    #[error("the unsubscribe address answered with a redirect")]
+    Redirected,
+    #[error("{0}")]
+    Fetch(#[from] crate::safe_http::FetchError),
+}
+
+impl From<reqwest::Error> for UnsubscribeError {
+    fn from(e: reqwest::Error) -> Self {
+        UnsubscribeError::Fetch(e.into())
+    }
 }
 
 /// Whether a list can be left with one request, nothing shown: its
@@ -193,24 +203,46 @@ pub fn public_https(link: &str) -> bool {
 }
 
 /// Leaves a list with one POST, as RFC 8058 says: no cookies, no page.
+///
+/// Through [`crate::safe_http`]: https only, and only to a public address,
+/// whatever the name resolves to. A redirect is never followed: RFC 8058
+/// says the sender's server must not answer with one ("redirected POST
+/// actions have historically not worked reliably"), and following it would
+/// let a sender bounce the POST to another host. It is reported as
+/// [`UnsubscribeError::Redirected`].
 pub async fn one_click(link: &str) -> Result<(), UnsubscribeError> {
-    let url = reqwest::Url::parse(link).map_err(|_| UnsubscribeError::BadAddress)?;
     if !public_https(link) {
         return Err(UnsubscribeError::BadAddress);
     }
-    crate::tls::http_client()
-        .timeout(Duration::from_secs(20))
-        .referer(false)
-        .build()?
-        .post(url)
-        .header(
-            reqwest::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body("List-Unsubscribe=One-Click")
-        .send()
-        .await?
-        .error_for_status()?;
+    let url = reqwest::Url::parse(link).map_err(|_| UnsubscribeError::BadAddress)?;
+    let client = crate::safe_http::SafeClient::new(one_click_rules(), None)?;
+    post_one_click(&client, url).await
+}
+
+fn one_click_rules() -> crate::safe_http::Rules {
+    crate::safe_http::Rules {
+        https_only: true,
+        max_redirects: 0,
+        timeout: Duration::from_secs(20),
+    }
+}
+
+async fn post_one_click(
+    client: &crate::safe_http::SafeClient,
+    url: reqwest::Url,
+) -> Result<(), UnsubscribeError> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::CONTENT_TYPE,
+        reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let response = client
+        .post(url, headers, "List-Unsubscribe=One-Click")
+        .await?;
+    if response.status().is_redirection() {
+        return Err(UnsubscribeError::Redirected);
+    }
+    response.error_for_status()?;
     Ok(())
 }
 
@@ -323,5 +355,47 @@ mod tests {
             one_click("http://shop.it/u").await,
             Err(UnsubscribeError::BadAddress)
         ));
+    }
+
+    #[tokio::test]
+    async fn one_click_refuses_names_of_the_local_network() {
+        // A public-looking name that resolves to a private address: the
+        // POST never leaves.
+        let client = crate::safe_http::tests::test_client(
+            one_click_rules(),
+            &[("shop.example", "192.168.1.1")],
+        );
+        let got = post_one_click(&client, "https://shop.example/u".parse().unwrap()).await;
+        assert!(
+            matches!(
+                got,
+                Err(UnsubscribeError::Fetch(
+                    crate::safe_http::FetchError::Refused(_)
+                ))
+            ),
+            "{got:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn one_click_is_never_redirected() {
+        // A 307 keeps the method and body: following it would POST into
+        // the local network. The server on 127.0.0.1 stands for the
+        // sender's (plain http, so the rules here allow it).
+        use crate::safe_http::tests::{ok, redirect, serve, test_client};
+        let (port, seen) = serve(vec![redirect("http://10.0.0.1/reset", 307), ok("")]).await;
+        let rules = crate::safe_http::Rules {
+            https_only: false,
+            ..one_click_rules()
+        };
+        let client = test_client(rules, &[]);
+        let url = format!("http://127.0.0.1:{port}/u").parse().unwrap();
+        let got = post_one_click(&client, url).await;
+        assert!(matches!(got, Err(UnsubscribeError::Redirected)), "{got:?}");
+        assert_eq!(seen.lock().unwrap().as_slice(), ["POST /u HTTP/1.1"]);
+        // A server that does as RFC 8058 says.
+        let (port, _) = serve(vec![ok("")]).await;
+        let url = format!("http://127.0.0.1:{port}/u").parse().unwrap();
+        post_one_click(&client, url).await.unwrap();
     }
 }

@@ -290,24 +290,60 @@ async fn mx_hosts(domain: &str) -> Vec<String> {
     mx.into_iter().map(|(_, host)| host).collect()
 }
 
-/// The most an autoconfig file may weigh; real ones take a few kilobytes.
-const CONFIG_MAX: usize = 512 * 1024;
+/// Biggest autoconfig XML document we accept (a typical one is a few KiB).
+const MAX_AUTOCONFIG_BYTES: usize = 256 * 1024;
 
-/// Reads a Thunderbird autoconfig file from `url`; None for one larger
-/// than [`CONFIG_MAX`].
+/// Redirects an autoconfig lookup may follow.
+const MAX_REDIRECTS: usize = 5;
+
+const AUTOCONFIG_RULES: crate::safe_http::Rules = crate::safe_http::Rules {
+    https_only: false,
+    max_redirects: MAX_REDIRECTS,
+    timeout: Duration::from_secs(6),
+};
+
+/// Reads a Thunderbird autoconfig file from `url` through [`crate::safe_http`]:
+/// public hosts only, at most 5 redirects, never from https down to http,
+/// capped at [`MAX_AUTOCONFIG_BYTES`].
 pub async fn from_url(url: &str, email: &str) -> Option<Settings> {
-    let client = crate::tls::http_client()
-        .timeout(Duration::from_secs(6))
-        .user_agent(concat!("PiumaMail/", env!("CARGO_PKG_VERSION")))
-        .build()
+    let client = crate::safe_http::SafeClient::new(
+        AUTOCONFIG_RULES,
+        Some(concat!("PiumaMail/", env!("CARGO_PKG_VERSION"))),
+    )
+    .ok()?;
+    from_url_with(&client, url, email).await
+}
+
+/// Like [`from_url`], but allows loopback addresses for integration tests
+/// talking to a local mock server. Built only when testing.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn from_url_for_tests(url: &str, email: &str) -> Option<Settings> {
+    let client = crate::safe_http::SafeClient::new_allowing_loopback_for_tests(
+        AUTOCONFIG_RULES,
+        Some(concat!("PiumaMail/", env!("CARGO_PKG_VERSION"))),
+    )
+    .ok()?;
+    from_url_with(&client, url, email).await
+}
+
+async fn from_url_with(
+    client: &crate::safe_http::SafeClient,
+    url: &str,
+    email: &str,
+) -> Option<Settings> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let response = client
+        .get(parsed, reqwest::header::HeaderMap::new())
+        .await
         .ok()?;
-    let response = client.get(url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let xml = crate::http_body::text_capped(response, CONFIG_MAX)
+    let bytes = crate::safe_http::body_up_to(response, MAX_AUTOCONFIG_BYTES)
         .await
-        .ok()?;
+        .ok()??;
+    let xml = String::from_utf8_lossy(&bytes);
     parse(&xml, email, Source::Published)
 }
 
@@ -577,5 +613,109 @@ mod tests {
         assert_eq!(by_mx("mx.pec.aruba.it"), None);
         assert_eq!(by_mx("mx.notaruba.it"), None);
         assert_eq!(by_mx("mail.studio.it"), None);
+    }
+
+    #[tokio::test]
+    async fn from_url_reads_xml_and_follows_bounded_redirects() {
+        use crate::safe_http::tests::{ok, redirect, serve, test_client};
+        let (port, seen) = serve(vec![redirect("/config.xml", 302), ok(XML)]).await;
+        let client = test_client(AUTOCONFIG_RULES, &[]);
+        let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
+        let s = from_url_with(&client, &url, "matteo@studio.it")
+            .await
+            .unwrap();
+        assert_eq!(s.imap, server("imap.studio.it", 993, Security::Tls));
+        assert_eq!(s.smtp, server("smtp.studio.it", 587, Security::StartTls));
+        assert_eq!(s.source, Source::Published);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn from_url_refuses_private_addresses_and_private_redirects() {
+        use crate::safe_http::tests::{ok, redirect, serve, test_client};
+        // Direct literal private / loopback / metadata addresses are refused
+        // before any request is sent.
+        assert_eq!(
+            from_url("http://127.0.0.1/mail/config-v1.1.xml", "a@studio.it").await,
+            None
+        );
+        assert_eq!(
+            from_url("https://169.254.169.254/latest/meta-data/", "a@studio.it").await,
+            None
+        );
+        // A domain resolving to a private IP is refused by PublicResolver.
+        let client = test_client(AUTOCONFIG_RULES, &[("autoconfig.studio.it", "192.168.1.1")]);
+        assert_eq!(
+            from_url_with(
+                &client,
+                "http://autoconfig.studio.it/mail/config-v1.1.xml",
+                "a@studio.it",
+            )
+            .await,
+            None
+        );
+        // A redirect to a private address stops before reaching it.
+        let (port, seen) = serve(vec![
+            redirect("http://10.0.0.1/mail/config-v1.1.xml", 302),
+            ok(XML),
+        ])
+        .await;
+        let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
+        assert_eq!(from_url_with(&client, &url, "a@studio.it").await, None);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn from_url_refuses_excess_redirects_and_oversized_bodies() {
+        use crate::safe_http::tests::{ok, redirect, serve, test_client};
+        let mut hops = vec![redirect("/next", 302); MAX_REDIRECTS + 1];
+        hops.push(ok(XML));
+        let (port, _) = serve(hops).await;
+        let client = test_client(AUTOCONFIG_RULES, &[]);
+        let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
+        assert_eq!(from_url_with(&client, &url, "a@studio.it").await, None);
+
+        let huge = "x".repeat(MAX_AUTOCONFIG_BYTES + 1);
+        let (port, _) = serve(vec![ok(&huge)]).await;
+        let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
+        assert_eq!(from_url_with(&client, &url, "a@studio.it").await, None);
+    }
+
+    #[tokio::test]
+    async fn from_url_decodes_iso_8859_1_lossily() {
+        use crate::safe_http::tests::test_client;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let mut body = XML
+                .replace(
+                    "<domain>studio.it</domain>",
+                    "<domain>studio.it</domain><displayName>Caf\0</displayName>",
+                )
+                .into_bytes();
+            // Replace placeholder NUL with ISO-8859-1 0xE9 ('é').
+            for b in &mut body {
+                if *b == 0 {
+                    *b = 0xE9;
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=iso-8859-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+            let _ = socket.shutdown().await;
+        });
+        let client = test_client(AUTOCONFIG_RULES, &[]);
+        let url = format!("http://127.0.0.1:{port}/mail/config-v1.1.xml");
+        let s = from_url_with(&client, &url, "matteo@studio.it")
+            .await
+            .unwrap();
+        assert_eq!(s.imap, server("imap.studio.it", 993, Security::Tls));
     }
 }

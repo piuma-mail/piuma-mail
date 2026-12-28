@@ -8,7 +8,7 @@ import 'engine.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `add_invite`, `dav`, `default_calendar`, `disconnect`, `fetch_window`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `problem_code`, `problem_of`, `read_source`, `record_refresh`, `refresh_source`, `server_name`, `source_info`, `uncertain_key`
+// These functions are ignored because they are not marked as `pub`: `add_invite`, `cal_uncertain_key`, `dav`, `default_calendar`, `disconnect`, `fetch_window`, `finish`, `fnv`, `found_dates`, `fresh_for`, `info`, `keep_untrusted`, `mail_host`, `password`, `problem_code`, `problem_of`, `read_source`, `record_refresh`, `refresh_source`, `rrule_version_key`, `server_name`, `source_info`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// Every connected calendar, by where it comes from.
@@ -85,8 +85,9 @@ void rememberCalendarPassword({
 
 /// Reads again the sources not read in the last minutes. Errors are left
 /// for the next time: what was read before still counts.
-/// Also forces a one-time re-expansion of pre-upgrade `.ics` feeds so they
-/// don't wait up to a week to pick up recurrence expansion.
+/// Also forces a one-time per-source re-expansion of pre-upgrade `.ics` feeds
+/// so healthy feeds pick up recurrence expansion promptly even if another feed
+/// is temporarily unreachable.
 Future<void> refreshCalendars() =>
     RustLib.instance.api.crateApiCalendarsRefreshCalendars();
 
