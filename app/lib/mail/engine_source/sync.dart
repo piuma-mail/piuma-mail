@@ -25,10 +25,13 @@ mixin _EngineSync on _EngineState {
   // devices' changes (local edits still push within 3 seconds via
   // `_dirtyTimer`), pairing requests polled every 15 seconds ONLY while
   // the Devices & sync page is open, and every 3 seconds while "Link a
-  // new device" is showing.
+  // new device" is showing. Opening that page runs a round at once, and
+  // one a minute follows while it stays open: a device linked or unlinked
+  // elsewhere shows there soon.
   static const _roundEvery = Duration(minutes: 10);
   static const _pairEvery = Duration(seconds: 3);
   static const _askEvery = Duration(seconds: 15);
+  static const _asksPerRound = 4;
   static const _retryIdentityEvery = Duration(seconds: 30);
   final _pairAsks = ValueNotifier<List<PairAsk>>(const []);
   Timer? _roundTimer,
@@ -119,7 +122,7 @@ mixin _EngineSync on _EngineState {
 
   void _startAskTimer() {
     _askTimer?.cancel();
-    _askTimer = Timer.periodic(_askEvery, (_) {
+    _askTimer = Timer.periodic(_askEvery, (timer) {
       if (_disposed) return;
       final inFront =
           SchedulerBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -129,7 +132,12 @@ mixin _EngineSync on _EngineState {
           !_rounding &&
           !_asking &&
           syncState().on) {
-        _lookForAsks().ignore();
+        // A round brings the requests too.
+        if (_spaceStarted && timer.tick % _asksPerRound == 0) {
+          _round().ignore();
+        } else {
+          _lookForAsks().ignore();
+        }
       }
     });
   }
@@ -196,6 +204,10 @@ mixin _EngineSync on _EngineState {
       if (r.took || r.unlinked || r.identityLost || changed) {
         _reloadAccounts();
         _changes.add(null);
+      } else if (_syncPageOpen) {
+        // `took` leaves out the devices and the time of the last sync,
+        // which Devices & sync shows.
+        _changes.add(null);
       }
     } catch (_) {
       // Offline, wrong password, or keychain failure: the engine persisted
@@ -239,7 +251,11 @@ mixin _EngineSync on _EngineState {
     if (_pairTimer == null) {
       _startAskTimer();
       if (!_rounding && !_asking && syncState().on) {
-        _lookForAsks().ignore();
+        if (_spaceStarted) {
+          _round().ignore();
+        } else {
+          _lookForAsks().ignore();
+        }
       }
     }
   }
