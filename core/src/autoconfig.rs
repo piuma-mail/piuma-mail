@@ -346,12 +346,7 @@ const PRESETS: &[Preset] = &[
         "imapmail.libero.it",
         "smtp.libero.it",
     ),
-    Preset::tls(
-        &["virgilio.it"],
-        &[],
-        "in.virgilio.it",
-        "out.virgilio.it",
-    ),
+    Preset::tls(&["virgilio.it"], &[], "in.virgilio.it", "out.virgilio.it"),
     // TIM answers only on the older ports.
     Preset::starttls(&["tim.it"], "imap.tim.it", "smtp.tim.it"),
     Preset::starttls(&["alice.it", "tin.it"], "in.alice.it", "out.alice.it"),
@@ -361,12 +356,7 @@ const PRESETS: &[Preset] = &[
         "imap.fastwebnet.it",
         "smtp.fastwebnet.it",
     ),
-    Preset::tls(
-        &["tiscali.it"],
-        &[],
-        "imap.tiscali.it",
-        "smtp.tiscali.it",
-    ),
+    Preset::tls(&["tiscali.it"], &[], "imap.tiscali.it", "smtp.tiscali.it"),
     Preset::tls(&["email.it"], &[], "in.email.it", "out.email.it"),
     Preset::tls(
         &["aruba.it"],
@@ -476,12 +466,7 @@ const PRESETS: &[Preset] = &[
         "mail.privateemail.com",
         "mail.privateemail.com",
     ),
-    Preset::tls(
-        &[],
-        &["mail.gandi.net"],
-        "mail.gandi.net",
-        "mail.gandi.net",
-    ),
+    Preset::tls(&[], &["mail.gandi.net"], "mail.gandi.net", "mail.gandi.net"),
     Preset::tls(
         &[],
         &["mta-gw.infomaniak.ch"],
@@ -509,12 +494,7 @@ const PRESETS: &[Preset] = &[
         "imap.dreamhost.com",
         "smtp.dreamhost.com",
     ),
-    Preset::tls(
-        &[],
-        &["migadu.com"],
-        "imap.migadu.com",
-        "smtp.migadu.com",
-    ),
+    Preset::tls(&[], &["migadu.com"], "imap.migadu.com", "smtp.migadu.com"),
     Preset::tls(
         &[],
         &["mailserver.purelymail.com"],
@@ -909,9 +889,10 @@ async fn guess(domain: &str) -> Option<Found> {
             domain.to_owned(),
         ]
     };
+    let (imap, smtp) = (names("imap"), names("smtp"));
     let (imap, smtp) = tokio::join!(
-        probe_all(&names("imap"), 993, 143, Protocol::Imap),
-        probe_all(&names("smtp"), 465, 587, Protocol::Smtp),
+        probe_all(&imap, 993, 143, Protocol::Imap),
+        probe_all(&smtp, 465, 587, Protocol::Smtp),
     );
     choose(imap, smtp)
 }
@@ -1279,7 +1260,10 @@ mod tests {
     #[test]
     fn some_providers_take_only_the_name_as_login() {
         assert_eq!(known("giulia@free.fr").unwrap().username, "giulia");
-        assert_eq!(known("giulia@orange.fr").unwrap().username, "giulia@orange.fr");
+        assert_eq!(
+            known("giulia@orange.fr").unwrap().username,
+            "giulia@orange.fr"
+        );
         // TIM doesn't answer on 993 and 465.
         let tim = known("giulia@alice.it").unwrap();
         assert_eq!(tim.imap, server("in.alice.it", 143, Security::StartTls));
