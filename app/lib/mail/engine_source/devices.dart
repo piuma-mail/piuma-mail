@@ -19,6 +19,8 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
       engine.ErrorKind.keychain => SyncProblem.keychain,
       engine.ErrorKind.noKeyring => SyncProblem.noKeyring,
       engine.ErrorKind.notLinked => SyncProblem.notLinked,
+      engine.ErrorKind.certificate => SyncProblem.certificate,
+      engine.ErrorKind.insecureConnection => SyncProblem.insecure,
       _ => SyncProblem.other,
     },
     _ => SyncProblem.other,
@@ -34,6 +36,8 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
     'outdated' => SyncProblem.outdated,
     'conflict' => SyncProblem.conflict,
     'not_linked' => SyncProblem.notLinked,
+    'certificate' => SyncProblem.certificate,
+    'insecure' => SyncProblem.insecure,
     final s? when s.isNotEmpty => SyncProblem.other,
     _ => null,
   };

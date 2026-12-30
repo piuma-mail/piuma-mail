@@ -8250,6 +8250,21 @@ class AppLocalizationsDe extends AppLocalizations {
       'Auf diesem Gerät läuft kein System-Schlüsselbund, daher kann die Synchronisierung ihren Schlüssel nicht speichern.';
 
   @override
+  String syncFailNoSpace(String email) {
+    return 'Dein Sync-Bereich ist nicht mehr in $email. Schalte die Synchronisierung hier aus und wieder ein, um einen neuen anzulegen.';
+  }
+
+  @override
+  String syncFailCertificate(String email) {
+    return 'Das Zertifikat des Mailservers von $email ist ungültig. Prüfe die Servereinstellungen des Kontos.';
+  }
+
+  @override
+  String syncFailInsecure(String email) {
+    return 'Es konnte keine sichere Verbindung zum Mailserver von $email hergestellt werden. Prüfe die Servereinstellungen des Kontos.';
+  }
+
+  @override
   String get syncErrorTitle => 'Synchronisierung gerade nicht möglich';
 
   @override

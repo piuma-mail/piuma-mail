@@ -103,6 +103,9 @@ class _SyncPageState extends State<SyncPage> {
       SyncProblem.taken => l.syncFailTaken,
       SyncProblem.rollback => l.syncFailRollback,
       SyncProblem.outdated => l.syncFailOutdated,
+      SyncProblem.noSpace => l.syncFailNoSpace(bidiArg(context, email)),
+      SyncProblem.certificate => l.syncFailCertificate(bidiArg(context, email)),
+      SyncProblem.insecure => l.syncFailInsecure(bidiArg(context, email)),
       _ => l.syncFailOther,
     };
   }

@@ -2332,6 +2332,12 @@ enum SyncProblem {
 
   /// This device is no longer linked.
   notLinked,
+
+  /// The mail server's certificate was refused.
+  certificate,
+
+  /// No secure connection to the mail server could be made.
+  insecure,
   other,
 }
 

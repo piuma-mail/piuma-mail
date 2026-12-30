@@ -8257,6 +8257,21 @@ class AppLocalizationsFr extends AppLocalizations {
       'Aucun trousseau système n’est actif sur cet appareil, la synchronisation ne peut donc pas enregistrer sa clé.';
 
   @override
+  String syncFailNoSpace(String email) {
+    return 'Votre espace de synchronisation n’est plus dans $email. Désactivez la synchronisation ici, puis réactivez-la pour en créer un nouveau.';
+  }
+
+  @override
+  String syncFailCertificate(String email) {
+    return 'Le certificat du serveur de messagerie de $email n’est pas valide. Vérifiez les réglages du serveur du compte.';
+  }
+
+  @override
+  String syncFailInsecure(String email) {
+    return 'Impossible d’ouvrir une connexion sécurisée avec le serveur de messagerie de $email. Vérifiez les réglages du serveur du compte.';
+  }
+
+  @override
   String get syncErrorTitle => 'Synchronisation impossible pour le moment';
 
   @override

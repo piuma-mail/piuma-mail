@@ -8182,6 +8182,21 @@ class AppLocalizationsEn extends AppLocalizations {
       'No system keyring is running on this device, so sync can’t store its key.';
 
   @override
+  String syncFailNoSpace(String email) {
+    return 'Your sync space is no longer in $email. Turn sync off here, then on again to create a new one.';
+  }
+
+  @override
+  String syncFailCertificate(String email) {
+    return 'The certificate of $email’s mail server isn’t valid. Check the account’s server settings.';
+  }
+
+  @override
+  String syncFailInsecure(String email) {
+    return 'Couldn’t open a secure connection to $email’s mail server. Check the account’s server settings.';
+  }
+
+  @override
   String get syncErrorTitle => 'Couldn’t sync right now';
 
   @override
