@@ -11854,6 +11854,24 @@ abstract class AppLocalizations {
   /// **'No system keyring is running on this device, so sync can’t store its key.'**
   String get syncFailNoKeyring;
 
+  /// No description provided for @syncFailNoSpace.
+  ///
+  /// In en, this message translates to:
+  /// **'Your sync space is no longer in {email}. Turn sync off here, then on again to create a new one.'**
+  String syncFailNoSpace(String email);
+
+  /// No description provided for @syncFailCertificate.
+  ///
+  /// In en, this message translates to:
+  /// **'The certificate of {email}’s mail server isn’t valid. Check the account’s server settings.'**
+  String syncFailCertificate(String email);
+
+  /// No description provided for @syncFailInsecure.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t open a secure connection to {email}’s mail server. Check the account’s server settings.'**
+  String syncFailInsecure(String email);
+
   /// No description provided for @syncErrorTitle.
   ///
   /// In en, this message translates to:

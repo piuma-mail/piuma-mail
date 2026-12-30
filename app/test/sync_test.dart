@@ -1117,6 +1117,28 @@ void _reliabilityTests() {
     },
   );
 
+  for (final (problem, text) in const [
+    (SyncProblem.noSpace, 'Your sync space is no longer in'),
+    (SyncProblem.certificate, 'mail server isn’t valid'),
+    (SyncProblem.insecure, 'Couldn’t open a secure connection'),
+  ]) {
+    testWidgets('a round that fails for $problem says why', (tester) async {
+      final source = _ReliabilitySource(
+        now: _now,
+        synced: true,
+        customState: SyncState(
+          home: 'matteo@posta.it',
+          syncedAt: _now.subtract(const Duration(days: 39)),
+          lastError: problem,
+          lastErrorAt: _now,
+        ),
+      );
+      await _settings(tester, demo: source);
+      expect(find.textContaining(text), findsWidgets);
+      expect(find.textContaining('Something went wrong'), findsNothing);
+    });
+  }
+
   testWidgets(
     'offline error, clock skew, lost identity, and keychain unavailable show truthful status',
     (tester) async {

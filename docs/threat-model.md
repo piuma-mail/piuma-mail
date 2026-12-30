@@ -121,6 +121,12 @@ check (`core/src/tls.rs`; Mozilla's roots on Android); plain connections only wh
 Server answers are parsed with limits; a server cannot make the engine read or write outside the app's
 folder. Autoconfig answers only fill in a form the user confirms.
 
+What account setup finds (`core/src/autoconfig.rs`) is where the password goes, while DNS answers, plain
+HTTP and a website can be forged. They only choose between servers of the address's own domain and those
+of providers built into the app. A server elsewhere is taken only from an autoconfig file read over https,
+and only when the domain's MX is run by the same company. The plain HTTP request never carries the
+person's address (it asks for `postmaster@<domain>`).
+
 Address books (CardDAV, `core/src/carddav.rs`) are read from the user's own server, read only, with
 the account's credentials sent only over https and only to servers trusted for them (`core/src/dav.rs`).
 Calendars (CalDAV, `core/src/calendar.rs`) follow the same rules, with one exception: a calendar

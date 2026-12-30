@@ -8231,6 +8231,21 @@ class AppLocalizationsPt extends AppLocalizations {
       'Nenhum chaveiro do sistema está em execução neste dispositivo, então a sincronização não pode guardar sua chave.';
 
   @override
+  String syncFailNoSpace(String email) {
+    return 'Seu espaço de sincronização não está mais em $email. Desative a sincronização aqui e ative-a de novo para criar um novo.';
+  }
+
+  @override
+  String syncFailCertificate(String email) {
+    return 'O certificado do servidor de e-mail de $email não é válido. Verifique as configurações do servidor da conta.';
+  }
+
+  @override
+  String syncFailInsecure(String email) {
+    return 'Não foi possível abrir uma conexão segura com o servidor de e-mail de $email. Verifique as configurações do servidor da conta.';
+  }
+
+  @override
   String get syncErrorTitle => 'Não foi possível sincronizar agora';
 
   @override

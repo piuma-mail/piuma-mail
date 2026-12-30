@@ -8248,6 +8248,21 @@ class AppLocalizationsIt extends AppLocalizations {
       'Nessun portachiavi di sistema in esecuzione su questo dispositivo, quindi la sincronizzazione non può salvare la sua chiave.';
 
   @override
+  String syncFailNoSpace(String email) {
+    return 'Il tuo spazio di sincronizzazione non è più in $email. Disattiva qui la sincronizzazione e riattivala per crearne uno nuovo.';
+  }
+
+  @override
+  String syncFailCertificate(String email) {
+    return 'Il certificato del server di posta di $email non è valido. Controlla le impostazioni del server dell’account.';
+  }
+
+  @override
+  String syncFailInsecure(String email) {
+    return 'Impossibile aprire una connessione sicura con il server di posta di $email. Controlla le impostazioni del server dell’account.';
+  }
+
+  @override
   String get syncErrorTitle => 'Impossibile sincronizzare ora';
 
   @override

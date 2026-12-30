@@ -640,6 +640,53 @@ async fn open_checked_with_notes(
     Ok((opened, notes))
 }
 
+/// The space as this linked device last took or wrote it, to write again
+/// when the folder holds none at all: someone emptied or deleted it from
+/// another app, or the server lost it. Nothing there is overwritten, and it
+/// is sealed only for the devices this one trusts. A space its last device
+/// deleted has no linked device left to put it back; one that was moved
+/// leaves a note.
+///
+/// None when this device has no copy of its own it can open.
+fn put_back(local: &Local, me: &Me) -> Option<Opened> {
+    let trust = local.trust.clone();
+    if !trust.verified() {
+        return None;
+    }
+    let state = trust.state();
+    if state.members.get(&me.device.id) != Some(&Member::of(&device(me))) {
+        return None;
+    }
+    let sealed = SealedSpace::from_bytes(&unb64(&local.last_copy)?).ok()?;
+    let mut space = Opener::Me(me).open(&sealed).ok()?;
+    // Sealed for anyone gone since: a new key.
+    let rotate = sealed.readers().any(|r| !state.members.contains_key(r))
+        || Some(space.content.recovery_sign()) != state.recovery;
+    space
+        .content
+        .devices
+        .retain(|d| state.members.contains_key(&d.id));
+    space.content.log = trust.log.clone();
+    log(
+        Level::Warn,
+        "space",
+        "the mailbox holds no sync space any more: writing this device's copy again",
+    );
+    Some(Opened {
+        space,
+        ids: Vec::new(),
+        refused: 0,
+        members: state.members,
+        trust,
+        rotate,
+        sealed: Some(sealed),
+        joining: false,
+        left: Vec::new(),
+        convert: false,
+        rewrite: true,
+    })
+}
+
 async fn open_checked(t: &mut impl Transport, me: &Me, local: &Local) -> Result<Opened> {
     Ok(open_checked_with_notes(t, me, local).await?.0)
 }
@@ -1008,7 +1055,9 @@ async fn settle(
 ///
 /// When the folder holds only copies this device refuses (older ones put
 /// back, or copies from an unlinked device), it records the refusal and
-/// returns [SyncError::Rollback] without overwriting the folder.
+/// returns [SyncError::Rollback] without overwriting the folder. When the
+/// folder holds no copy at all, this device's own is written again
+/// ([put_back]).
 pub async fn round(
     t: &mut impl Transport,
     store: &Mutex<Store>,
@@ -1033,10 +1082,11 @@ pub async fn round(
         }
         Err(SyncError::Space(SpaceError::Newer)) => return Ok(Round::Newer),
         Err(SyncError::NoSpace) => {
-            return moved_to(t)
-                .await?
-                .map(Round::Moved)
-                .ok_or(SyncError::NoSpace)
+            let notes = t.notes().await?;
+            if let Some(to) = moved_to(&notes) {
+                return Ok(Round::Moved(to));
+            }
+            (put_back(&local, me).ok_or(SyncError::NoSpace)?, notes)
         }
         Err(SyncError::Rollback) => {
             // Never overwrite the space with an old cached copy when the
@@ -1264,15 +1314,11 @@ pub async fn create(
 }
 
 /// Where the space went when it left this mailbox, if it did.
-async fn moved_to(t: &mut impl Transport) -> Result<Option<String>> {
-    Ok(t.notes()
-        .await?
-        .into_iter()
-        .rev()
-        .find_map(|(_, n)| match n {
-            Note::Moved(email) => Some(email),
-            _ => None,
-        }))
+fn moved_to(notes: &[(String, Note)]) -> Option<String> {
+    notes.iter().rev().find_map(|(_, n)| match n {
+        Note::Moved(email) => Some(email.clone()),
+        _ => None,
+    })
 }
 
 /// Moves the space from one mailbox to another: the same space, key and

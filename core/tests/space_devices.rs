@@ -3149,3 +3149,84 @@ async fn slow_clock_with_server_time_does_not_rewrite_forever() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_emptied_folder_gets_the_space_back_and_everyone_goes_on() {
+    let (a, b, c) = (dev("Workstation"), dev("Pixel"), dev("Mac"));
+    for d in [&a, &b, &c] {
+        d.add(HOME);
+    }
+    let (mut t, recovery) = space(&[&a, &b]).await;
+    b.set("appearance.theme", "dark");
+    b.round(&mut t).await;
+    // Someone deletes the folder from another app.
+    let all: Vec<String> = t.snapshot().into_iter().map(|(id, _)| id).collect();
+    t.remove(&all).await.unwrap();
+    // The Pixel changes something, and its round writes the space again.
+    b.set("list.order", "oldest");
+    let report = b.round(&mut t).await;
+    assert!(report.pushed);
+    assert_eq!(report.refused, 0);
+    assert_eq!(spaces(&t).len(), 1);
+    // The other device goes on with it, and nobody links again.
+    a.round(&mut t).await;
+    assert_eq!(a.get("appearance.theme").as_deref(), Some("dark"));
+    assert_eq!(a.get("list.order").as_deref(), Some("oldest"));
+    // And the same recovery phrase opens it on a new one.
+    space_sync::recover(
+        &mut t,
+        &recovery.phrase(),
+        &c.store,
+        c.secrets(),
+        &c.me,
+        Some(HOME),
+    )
+    .await
+    .unwrap();
+    assert_eq!(c.get("appearance.theme").as_deref(), Some("dark"));
+}
+
+#[tokio::test]
+async fn two_devices_putting_the_space_back_at_once_lose_nothing() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    a.set("appearance.theme", "dark");
+    b.set("list.order", "oldest");
+    // Each finds the folder empty before the other wrote.
+    let (mut one, mut two) = (Memory::new(), Memory::new());
+    a.round(&mut one).await;
+    b.round(&mut two).await;
+    let old: Vec<String> = t.snapshot().into_iter().map(|(id, _)| id).collect();
+    t.remove(&old).await.unwrap();
+    for (_, note) in one.snapshot().into_iter().chain(two.snapshot()) {
+        t.put(&note).await.unwrap();
+    }
+    a.round(&mut t).await;
+    b.round(&mut t).await;
+    a.round(&mut t).await;
+    for d in [&a, &b] {
+        assert_eq!(d.get("appearance.theme").as_deref(), Some("dark"));
+        assert_eq!(d.get("list.order").as_deref(), Some("oldest"));
+    }
+    assert_eq!(spaces(&t).len(), 1);
+}
+
+#[tokio::test]
+async fn an_emptied_folder_gets_nothing_from_a_device_without_a_copy() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    let mut local = b.store.lock().unwrap().space_local().unwrap();
+    local.last_copy.clear();
+    b.store.lock().unwrap().set_space_local(&local).unwrap();
+    let all: Vec<String> = t.snapshot().into_iter().map(|(id, _)| id).collect();
+    t.remove(&all).await.unwrap();
+    let round = space_sync::round(&mut t, &b.store, b.secrets(), &b.me, Some(HOME)).await;
+    assert!(matches!(round, Err(SyncError::NoSpace)), "{round:?}");
+    assert!(t.snapshot().is_empty());
+}

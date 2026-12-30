@@ -8,6 +8,7 @@
 - Settings › This device gathers what belongs to the device you are using.
 - Every control can be reached and used from the keyboard, with a visible focus ring.
 - Calendars say why a source couldn't be read.
+- Adding an account finds the right servers for many more providers and for domains of your own, also when the domain only points to its host.
 
 ## Writing and sending
 
@@ -22,6 +23,8 @@
 - Sync can be turned off while offline, and says so when the last round failed.
 - Blocked, muted and trusted senders now sync between devices.
 - Much less traffic to your mail server when nothing changed.
+- If the sync space disappears from its mailbox, a linked device puts it back by itself.
+- When syncing fails because of the server's certificate or connection, Piuma says so.
 
 ## Reading and lists
 

@@ -338,6 +338,8 @@ fn error_tag(kind: ErrorKind) -> &'static str {
         ErrorKind::Outdated => "outdated",
         ErrorKind::Conflict => "conflict",
         ErrorKind::NotLinked => "not_linked",
+        ErrorKind::Certificate => "certificate",
+        ErrorKind::InsecureConnection => "insecure",
         _ => "other",
     }
 }
