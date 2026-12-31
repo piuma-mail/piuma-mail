@@ -54,7 +54,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: workspace
+          shared-key: workspace-v2
           save-if: ${{ github.actor != 'dependabot[bot]' }}
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
@@ -93,7 +93,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: workspace
+          shared-key: workspace-v2
           save-if: false
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
@@ -153,7 +153,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: workspace
+          shared-key: workspace-v2
           save-if: false
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
@@ -226,7 +226,7 @@ jobs:
       - if: matrix.shard == 1
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: workspace
+          shared-key: workspace-v2
           save-if: false
       - if: matrix.shard == 1
         name: Install system dependencies
@@ -363,6 +363,7 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.47.7
+          cache: ${{ runner.os == 'Windows' }}
       # Flutter publishes no Windows ARM64 SDK archive (flutter-action finds
       # none): the local action clones the release tag and installs Rust.
       - if: runner.arch == 'ARM64' && runner.os == 'Windows'
