@@ -54,8 +54,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: workspace
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: workspace-v2
+          save-if: ${{ github.actor != 'dependabot[bot]' }}
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
         with:
@@ -93,7 +93,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: workspace-v2
+          save-if: false
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
         with:
@@ -125,7 +126,12 @@ jobs:
       - name: Tests against the server
         env:
           PIUMA_TEST_IMAP: 127.0.0.1:31143
-        run: cargo test -p piuma-core --tests
+        run: >-
+          cargo test -p piuma-core
+          --test imap_server
+          --test space_server
+          --test smtp_server
+          --test network_change
       - name: Server log
         if: failure()
         run: docker logs dovecot 2>/dev/null || cat "$RUNNER_TEMP/dovecot.out" || true
@@ -147,7 +153,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: workspace-v2
+          save-if: false
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
         with:
@@ -172,8 +179,8 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/radicale.out" || true
 
-  app:
-    name: Flutter app
+  app-check:
+    name: Flutter format & analyze
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
     defaults:
@@ -187,33 +194,105 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.47.7
-      # The engine's library, so the tests that call into it (links_test's
-      # UTS #46) run instead of skipping: with CI=true they fail without it.
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed lib test
+      - run: flutter analyze
+
+  app-test:
+    name: Flutter tests (${{ matrix.shard }}/4)
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+      # Shard 1 runs every test that loads libpiuma_bridge (UTS #46 in
+      # links_test, engine e2e tests): only shard 1 needs Rust and libdbus.
+      - if: matrix.shard == 1
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: matrix.shard == 1
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: workspace
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install system dependencies
+          shared-key: workspace-v2
+          save-if: false
+      - if: matrix.shard == 1
+        name: Install system dependencies
         uses: ./.github/actions/apt-install
         with:
           packages: libdbus-1-dev
       - run: flutter pub get
-      - run: dart format --output=none --set-exit-if-changed lib test
-      - run: flutter analyze
-      - name: Build the engine's library
+      - if: matrix.shard == 1
+        name: Build the engine's library
         working-directory: .
         run: cargo build -p piuma_bridge
-      - run: flutter test
+      - name: Run shard ${{ matrix.shard }}/4
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -eu
+          mapfile -t all_tests < <(find test -name '*_test.dart' | sort)
+          ffi_tests=()
+          other_tests=()
+          for f in "${all_tests[@]}"; do
+            if grep -q 'libpiuma_bridge' "$f"; then
+              ffi_tests+=("$f")
+            else
+              other_tests+=("$f")
+            fi
+          done
+          shard_tests=()
+          if [ "$SHARD" = 1 ]; then
+            shard_tests+=("${ffi_tests[@]}")
+          fi
+          # Shard 1 also builds piuma_bridge (~50s), so give it 1/10 of the
+          # non-FFI tests and 3/10 to each of shards 2..4 so all four finish
+          # together.
+          for i in "${!other_tests[@]}"; do
+            bucket=$(( i % 10 ))
+            case "$SHARD" in
+              1) if [ "$bucket" -eq 0 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
+              2) if [ "$bucket" -ge 1 ] && [ "$bucket" -le 3 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
+              3) if [ "$bucket" -ge 4 ] && [ "$bucket" -le 6 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
+              4) if [ "$bucket" -ge 7 ] && [ "$bucket" -le 9 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
+            esac
+          done
+          echo "Running ${#shard_tests[@]} test files in shard $SHARD/4"
+          flutter test -j 4 "${shard_tests[@]}"
       - name: Screenshots of failed tests
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: golden-failures
+          name: golden-failures-${{ matrix.shard }}
           path: app/test/failures/
           retention-days: 3
+
+  # Fixed status check name for branch protection (aggregates format, analyze
+  # and the sharded Flutter test matrix).
+  app:
+    name: Flutter app
+    needs: [app-check, app-test]
+    if: always() && (github.event_name == 'workflow_dispatch' || !github.event.repository.private)
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHECK: ${{ needs.app-check.result }}
+          TEST: ${{ needs.app-test.result }}
+        run: |
+          echo "Format & analyze: $CHECK, tests: $TEST"
+          [ "$CHECK" = success ] && [ "$TEST" = success ]
 
   # The builds to run: every one on main, on schedule and by hand; on a
   # pull request those of the platforms it touches.
@@ -241,7 +320,7 @@ jobs:
             {"target": "windows", "platform": "windows", "os": "windows-11-arm", "name": "windows-arm64"},
             {"target": "macos", "platform": "macos", "os": "macos-latest"},
             {"target": "ios", "platform": "ios", "os": "macos-latest", "flags": "--no-codesign"},
-            {"target": "apk", "platform": "android", "os": "ubuntu-latest"}
+            {"target": "apk", "platform": "android", "os": "ubuntu-latest", "flags": "--target-platform android-arm64"}
           ]'
           if [ "$EVENT" = pull_request ]; then
             files=$(git diff --name-only "$BASE...$HEAD")
@@ -260,11 +339,12 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # Release-mode builds, as the "Release" workflow makes them (R8 and
-  # ProGuard on Android, release compilers elsewhere). macOS minutes count
-  # 10x, Windows 2x: pull requests build only what they touch.
+  # ProGuard on Android, release compilers elsewhere). Starts as soon as
+  # `changes` finishes (~10s) in parallel with the test jobs; `builds`
+  # still gates on app, core, changes and build all succeeding.
   build:
     name: Build ${{ matrix.name || matrix.target }}
-    needs: [app, core, changes]
+    needs: [changes]
     if: needs.changes.outputs.matrix != '{"include":[]}'
     strategy:
       fail-fast: false
@@ -277,18 +357,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Do not cache the Flutter SDK (~5.6 GB across platforms eats over half
+      # of the 10 GB repo cache budget and is slower than downloading on
+      # Windows/macOS); keep the cache budget for compiled Rust dependencies.
       - if: runner.arch != 'ARM64' || runner.os != 'Windows'
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: 3.47.7
-          cache: true
+          cache: ${{ runner.os == 'Windows' }}
       # Flutter publishes no Windows ARM64 SDK archive (flutter-action finds
       # none): the local action clones the release tag and installs Rust.
       - if: runner.arch == 'ARM64' && runner.os == 'Windows'
         uses: ./.github/actions/windows-arm64-tools
         with:
           flutter-version: 3.47.7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build-${{ matrix.target == 'apk' && 'apk-arm64' || matrix.name || matrix.target }}
+          save-if: ${{ github.actor != 'dependabot[bot]' }}
       - if: matrix.target == 'linux'
         uses: ./.github/actions/apt-install
         with:
@@ -298,6 +385,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - if: matrix.target == 'apk'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+            ~/.gradle/wrapper
+          key: gradle-v2-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-v2-
       # A release build on CI must be signed with a real key: a one-off.
       - if: matrix.target == 'apk'
         uses: ./.github/actions/android-throwaway-key
@@ -305,6 +400,9 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           FLAGS: ${{ matrix.flags }}
+          # Direct cargokit into the workspace target dir so Swatinem/rust-cache
+          # caches and restores compiled release dependencies across runs.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         shell: bash
         # shellcheck disable=SC2086 # FLAGS is empty or one flag
         run: flutter build "$TARGET" --release $FLAGS
@@ -313,7 +411,7 @@ jobs:
       - if: matrix.target == 'apk'
         name: APK native libraries
         shell: bash
-        run: sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk libpiuma_bridge.so
+        run: PIUMA_APK_ABIS=arm64-v8a sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk libpiuma_bridge.so
 
   # One fixed name for branch protection: the builds' names depend on the
   # matrix, and a pull request may run none of them.

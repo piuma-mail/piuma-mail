@@ -243,6 +243,10 @@ jobs:
         uses: ./.github/actions/windows-arm64-tools
         with:
           flutter-version: 3.47.7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ matrix.arch == 'arm64' && 'build-windows-arm64' || 'build-windows' }}
+          save-if: false
       # A fork's own report relay (variable PIUMA_REPORT_RELAY), read by
       # the engine at compile time. Only when set: an empty value would turn
       # in-app reports off, and the project's relay stays the default.
@@ -268,6 +272,7 @@ jobs:
           PIUMA_UPDATE_URL: ${{ needs.gate.outputs.feed }}
           BUILD: ${{ needs.gate.outputs.build }}
           ARCH: ${{ matrix.arch }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: powershell -File tools/windows-release.ps1 -Arch $env:ARCH -Stage build -Build $env:BUILD
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -439,11 +444,21 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.47.7
-          cache: true
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build-apk-arm64
+          save-if: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+            ~/.gradle/wrapper
+          key: gradle-v2-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-v2-
       # Built with a one-off key; android-sign re-signs with the real one.
       - uses: ./.github/actions/android-throwaway-key
       # A fork's own report relay (variable PIUMA_REPORT_RELAY), read by
@@ -471,6 +486,7 @@ jobs:
         env:
           BUILD: ${{ needs.gate.outputs.build }}
           FEED: ${{ needs.gate.outputs.feed }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           flutter build apk --release --target-platform android-arm64 \
             --build-name 0.1.0 --build-number "$BUILD" \
@@ -575,10 +591,13 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.47.7
-          cache: true
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
         with:
           toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build-linux
+          save-if: false
       - uses: ./.github/actions/apt-install
         with:
           packages: ninja-build libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev
@@ -607,6 +626,7 @@ jobs:
         env:
           BUILD: ${{ needs.gate.outputs.build }}
           FEED: ${{ needs.gate.outputs.feed }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           flutter build linux --release --build-name 0.1.0 --build-number "$BUILD" \
             --dart-define=PIUMA_BUILD="$BUILD" --dart-define=PIUMA_UPDATE_URL="$FEED" \
@@ -646,11 +666,14 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.47.7
-          cache: true
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
         with:
           toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build-macos
+          save-if: false
       # A fork's own report relay (variable PIUMA_REPORT_RELAY), read by
       # the engine at compile time. Only when set: an empty value would turn
       # in-app reports off, and the project's relay stays the default.
@@ -676,6 +699,7 @@ jobs:
         env:
           BUILD: ${{ needs.gate.outputs.build }}
           FEED: ${{ needs.gate.outputs.feed }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           flutter build macos --release --build-name 0.1.0 --build-number "$BUILD" \
             --dart-define=PIUMA_BUILD="$BUILD" --dart-define=PIUMA_UPDATE_URL="$FEED" \

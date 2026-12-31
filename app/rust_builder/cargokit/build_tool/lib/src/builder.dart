@@ -154,6 +154,9 @@ class RustBuilder {
   Future<String> build() async {
     final extraArgs = _buildOptions?.flags ?? [];
     final manifestPath = path.join(environment.manifestDir, 'Cargo.toml');
+    final envTargetDir = (Platform.environment['CARGO_TARGET_DIR'] ?? '').trim();
+    final cargoTargetDir =
+        envTargetDir.isNotEmpty ? envTargetDir : environment.targetTempDir;
     runCommand(
       'rustup',
       [
@@ -175,12 +178,12 @@ class RustBuilder {
                 ? '.${environment.glibcVersion!}'
                 : ""),
         '--target-dir',
-        environment.targetTempDir,
+        cargoTargetDir,
       ],
       environment: await _buildEnvironment(),
     );
     return path.join(
-      environment.targetTempDir,
+      cargoTargetDir,
       target.rust,
       environment.configuration.rustName,
     );
