@@ -319,7 +319,7 @@ jobs:
             {"target": "windows", "platform": "windows", "os": "windows-11-arm", "name": "windows-arm64"},
             {"target": "macos", "platform": "macos", "os": "macos-latest"},
             {"target": "ios", "platform": "ios", "os": "macos-latest", "flags": "--no-codesign"},
-            {"target": "apk", "platform": "android", "os": "ubuntu-latest"}
+            {"target": "apk", "platform": "android", "os": "ubuntu-latest", "flags": "--target-platform android-arm64"}
           ]'
           if [ "$EVENT" = pull_request ]; then
             files=$(git diff --name-only "$BASE...$HEAD")
@@ -387,10 +387,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2/files-2.1
             ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: gradle-
+          key: gradle-v2-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-v2-
       # A release build on CI must be signed with a real key: a one-off.
       - if: matrix.target == 'apk'
         uses: ./.github/actions/android-throwaway-key
@@ -409,7 +409,7 @@ jobs:
       - if: matrix.target == 'apk'
         name: APK native libraries
         shell: bash
-        run: sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk libpiuma_bridge.so
+        run: PIUMA_APK_ABIS=arm64-v8a sh ../tools/check-apk-abis.sh build/app/outputs/flutter-apk/app-release.apk libpiuma_bridge.so
 
   # One fixed name for branch protection: the builds' names depend on the
   # matrix, and a pull request may run none of them.

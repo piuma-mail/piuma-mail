@@ -91,7 +91,6 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.47.7
-          cache: true
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-10-16
         with:
@@ -100,8 +99,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ios-testflight
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: build-ios
+          save-if: false
 
       - name: Report relay
         env:
@@ -125,6 +124,7 @@ jobs:
         env:
           BUILD: ${{ steps.version.outputs.build }}
           VERSION: ${{ steps.version.outputs.version }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
           set -eu
           xcodebuild -version
