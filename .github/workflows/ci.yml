@@ -257,15 +257,16 @@ jobs:
           if [ "$SHARD" = 1 ]; then
             shard_tests+=("${ffi_tests[@]}")
           fi
-          # Shard 1 also builds piuma_bridge, so give it 1/7 of the non-FFI
-          # tests and 2/7 to each of shards 2..4 so all four finish together.
+          # Shard 1 also builds piuma_bridge (~50s), so give it 1/10 of the
+          # non-FFI tests and 3/10 to each of shards 2..4 so all four finish
+          # together.
           for i in "${!other_tests[@]}"; do
-            bucket=$(( i % 7 ))
+            bucket=$(( i % 10 ))
             case "$SHARD" in
               1) if [ "$bucket" -eq 0 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
-              2) if [ "$bucket" -eq 1 ] || [ "$bucket" -eq 2 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
-              3) if [ "$bucket" -eq 3 ] || [ "$bucket" -eq 4 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
-              4) if [ "$bucket" -eq 5 ] || [ "$bucket" -eq 6 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
+              2) if [ "$bucket" -ge 1 ] && [ "$bucket" -le 3 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
+              3) if [ "$bucket" -ge 4 ] && [ "$bucket" -le 6 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
+              4) if [ "$bucket" -ge 7 ] && [ "$bucket" -le 9 ]; then shard_tests+=("${other_tests[$i]}"); fi ;;
             esac
           done
           echo "Running ${#shard_tests[@]} test files in shard $SHARD/4"
@@ -338,11 +339,12 @@ jobs:
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # Release-mode builds, as the "Release" workflow makes them (R8 and
-  # ProGuard on Android, release compilers elsewhere). macOS minutes count
-  # 10x, Windows 2x: pull requests build only what they touch.
+  # ProGuard on Android, release compilers elsewhere). Starts as soon as
+  # `changes` finishes (~10s) in parallel with the test jobs; `builds`
+  # still gates on app, core, changes and build all succeeding.
   build:
     name: Build ${{ matrix.name || matrix.target }}
-    needs: [app, core, changes]
+    needs: [changes]
     if: needs.changes.outputs.matrix != '{"include":[]}'
     strategy:
       fail-fast: false
@@ -372,7 +374,7 @@ jobs:
           flutter-version: 3.47.7
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: build-${{ matrix.name || matrix.target }}
+          shared-key: build-${{ matrix.target == 'apk' && 'apk-arm64' || matrix.name || matrix.target }}
           save-if: ${{ github.actor != 'dependabot[bot]' }}
       - if: matrix.target == 'linux'
         uses: ./.github/actions/apt-install
