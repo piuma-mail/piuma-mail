@@ -930,7 +930,10 @@ impl Store {
                 let wanted = won.contains(&(spec.table.to_owned(), gid.clone()))
                     || !local.here.contains(&key)
                     || local.catchup.contains(&key)
-                    || local.shown.contains_key(&key);
+                    // A label's name told apart was set above.
+                    || local.shown.get(&key).is_some_and(|cols| {
+                        spec.table != "label" || cols.keys().any(|c| c != "name")
+                    });
                 if !wanted {
                     continue;
                 }

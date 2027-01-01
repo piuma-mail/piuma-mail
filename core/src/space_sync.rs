@@ -283,6 +283,10 @@ struct Opened {
     /// Of those, the ones that hold nothing the newest lacks: they can go
     /// without writing another.
     stale: Ids,
+    /// The lowest generation of those that hold something it lacks (its own,
+    /// without any): what this device goes on trusting from until they are
+    /// written as one.
+    floor: u64,
     /// Some stored copy must be replaced by a new one: it holds something
     /// the newest lacks, or isn't one to take.
     replace: bool,
@@ -404,6 +408,7 @@ fn open_copies(
                             space,
                             ids,
                             stale: Ids::new(),
+                            floor: 0,
                             replace: true,
                             unlinked: Vec::new(),
                             phrased: false,
@@ -575,6 +580,21 @@ fn open_copies(
         let (ca, cb) = (ca.expect("taken"), cb.expect("taken"));
         (ca.content.generation, &sa.signer).cmp(&(cb.content.generation, &sb.signer))
     });
+    // The copy this device had already taken, still there beside a newer one,
+    // says nothing new: whether the key must change is asked of the others,
+    // or devices that see each other's old copies would change it for ever.
+    let known = own.filter(|_| linked).map(SealedSpace::to_bytes);
+    let is_known = |i: usize| known.as_ref() == Some(&copies[i].0.to_bytes());
+    let mut rotate = verdict.rotate;
+    if rotate && top.is_some_and(|t| !is_known(t)) {
+        let fresh: Vec<_> = (0..copies.len())
+            .filter(|&i| !is_known(i))
+            .map(|i| copies[i])
+            .collect();
+        if fresh.len() < copies.len() {
+            rotate = space_trust::judge(trust, anchor, &fresh).rotate;
+        }
+    }
     let own = own
         .filter(|_| linked)
         .and_then(|s| Some((s.clone(), opener.open(s).ok()?)));
@@ -593,7 +613,6 @@ fn open_copies(
         .iter()
         .map(|gone| name_of(gone).unwrap_or_default())
         .collect();
-    let mut rotate = verdict.rotate;
     let rewrite = top.is_none();
     if rewrite && verdict.left == 0 {
         // Nothing in the folder could be taken: said, and written over.
@@ -620,6 +639,7 @@ fn open_copies(
         }
     };
     let mut stale = Ids::new();
+    let mut floor = verdict.trust.generation;
     let mut replace = ids.len() > verdict.accepted.len()
         || verdict
             .trust
@@ -632,13 +652,18 @@ fn open_copies(
         if Some(i) == top {
             continue;
         }
-        stale.extend(
-            ids.get_key_value(names[i])
-                .map(|(id, d)| (id.clone(), d.clone())),
-        );
         let before = space.content.tables.clone();
         space_merge::merge(&mut space.content.tables, &other.content.tables);
-        replace |= !space_merge::same(&before, &space.content.tables);
+        if space_merge::same(&before, &space.content.tables) {
+            stale.extend(
+                ids.get_key_value(names[i])
+                    .map(|(id, d)| (id.clone(), d.clone())),
+            );
+        } else {
+            // Its rows are only there until the merged copy is written.
+            replace = true;
+            floor = floor.min(other.content.generation);
+        }
         for d in &other.content.devices {
             match space.content.devices.iter_mut().find(|x| x.id == d.id) {
                 Some(x) => x.last_seen = x.last_seen.max(d.last_seen),
@@ -655,6 +680,7 @@ fn open_copies(
         space,
         ids,
         stale,
+        floor,
         replace,
         unlinked,
         phrased,
@@ -754,6 +780,7 @@ fn put_back(local: &Local, me: &Me) -> Option<Opened> {
         space,
         ids: Ids::new(),
         stale: Ids::new(),
+        floor: trust.generation,
         replace: false,
         unlinked: Vec::new(),
         phrased: false,
@@ -1010,6 +1037,7 @@ async fn settle(
         space: mut remote,
         mut ids,
         mut stale,
+        floor,
         replace,
         unlinked,
         phrased,
@@ -1146,7 +1174,10 @@ async fn settle(
             );
             next.push(phrase);
         }
+        // Until the merged copy is written, those it is made of are still
+        // read: a round that stops here starts from them again.
         local.trust = trust;
+        local.trust.generation = floor;
         local.started = true;
         local.last_merge = effective_now_ms;
         local.refused = refused;
@@ -1219,8 +1250,11 @@ async fn settle(
         if leftover != local.leftover {
             let s = lock(store);
             let mut now = s.space_local()?;
-            now.leftover = leftover;
-            s.set_space_local(&now)?;
+            // Not if it was linked again, or turned off, meanwhile.
+            if now.trust == local.trust {
+                now.leftover = leftover;
+                s.set_space_local(&now)?;
+            }
         }
     }
     Ok(Report {

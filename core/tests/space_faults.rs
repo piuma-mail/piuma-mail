@@ -190,6 +190,10 @@ async fn two_labels_with_one_name_are_told_apart_without_rewriting() {
     let mut names: Vec<String> = seen.iter().map(|l| l.1.to_lowercase()).collect();
     names.sort();
     assert_eq!(names, ["work", "work (2)"]);
+    // With nothing new, a round has nothing to show again.
+    for d in &d {
+        assert!(!d.round(&mut t).await.applied.took);
+    }
     // A new color on the one told apart doesn't carry the name made up.
     let (other, _) = seen.iter().find(|l| l.1.ends_with("(2)")).unwrap();
     let plain = if *other == x { &y } else { &x };
@@ -442,5 +446,78 @@ async fn what_happens_while_a_round_writes_stays() {
         assert!(d.id(WORK).is_some());
         assert_eq!(d.get("appearance.theme").as_deref(), Some("dark"));
         assert_eq!(d.get("list.order").as_deref(), Some("oldest"));
+    }
+}
+
+/// Two copies written at once, one with a new account, and a device that
+/// puts both in but can't write: what it had no time to keep elsewhere is
+/// still read from there the next time.
+#[tokio::test]
+async fn a_password_from_a_copy_not_merged_yet_is_not_lost() {
+    for writes in [1, 2] {
+        let (mut d, mut t) = linked(&["Mac", "Pixel", "iPad"]).await;
+        // The first one's copy counts as the newest.
+        if d[0].me.device.id < d[1].me.device.id {
+            d.swap(0, 1);
+        }
+        let (a, b, c) = (&d[0], &d[1], &d[2]);
+        let mut other = fork(&t).await;
+        for i in 0..writes {
+            a.set("appearance.theme", &format!("theme {i}"));
+            a.note();
+            assert!(a.round(&mut t).await.pushed);
+        }
+        b.add("new@posta.it");
+        b.note();
+        assert!(b.round(&mut other).await.pushed);
+        for (_, n) in spaces(&other) {
+            t.put(&n).await.unwrap();
+        }
+        let mut broken = Broken(t.clone());
+        space_sync::round(&mut broken, &c.store, c.secrets(), &c.me, Some(HOME))
+            .await
+            .unwrap_err();
+        assert_eq!(c.round(&mut t).await.refused, 0);
+        assert_eq!(c.password("new@posta.it").unwrap(), "pw-new@posta.it");
+        a.round(&mut t).await;
+        assert_eq!(a.password("new@posta.it").unwrap(), "pw-new@posta.it");
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_deletes_nothing_does_not_change_the_key_for_ever() {
+    for leaves in [false, true] {
+        let (d, t) = linked(&["Mac", "Pixel", "iPad", "Desk"]).await;
+        let mut keeps = KeepsAll(t.clone());
+        if leaves {
+            space_sync::leave(&mut keeps, &d[1].store, &d[1].me)
+                .await
+                .unwrap();
+        } else {
+            space_sync::unlink(&mut keeps, &d[0].store, &d[1].me.device.id, &d[0].me)
+                .await
+                .unwrap();
+        }
+        let mut wrote = Vec::new();
+        for _ in 0..6 {
+            let mut n = 0;
+            for d in [&d[0], &d[2], &d[3]] {
+                d.note();
+                let r = space_sync::round(&mut keeps, &d.store, d.secrets(), &d.me, Some(HOME));
+                let Round::Done(r) = r.await.unwrap() else {
+                    panic!("expected a round")
+                };
+                assert_eq!(r.refused, 0);
+                n += usize::from(r.pushed);
+            }
+            wrote.push(n);
+        }
+        assert_eq!(wrote[3..], [0, 0, 0], "{wrote:?}");
+        // Whoever went can't read what is written from now on.
+        let (_, newest) = spaces(&t).pop().unwrap();
+        let Note::Space(newest) = newest else {
+            unreachable!()
+        };
+        assert!(newest.readers().all(|r| r != d[1].me.device.id));
     }
 }
