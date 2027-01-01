@@ -1114,6 +1114,9 @@ pub async fn follows(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> R
     }
     Ok(match open_notes(&notes, me, &local) {
         Ok(opened) if !opened.rewrite => Follow::Here,
+        // Only copies by a device that turned sync off after moving it, whose
+        // leaving this one learns here.
+        Ok(opened) if !opened.left.is_empty() && opened.refused == 0 => Follow::Here,
         Err(SyncError::Unlinked(_) | SyncError::Conflict(_)) => Follow::Here,
         _ => Follow::No,
     })

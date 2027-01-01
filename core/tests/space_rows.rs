@@ -754,3 +754,26 @@ async fn a_row_made_again_is_not_told_from_the_one_removed() {
     b.note();
     assert!(space_sync::state(&b.store).unwrap().base.is_empty());
 }
+
+/// The device that moved the space turns sync off right after: its copies
+/// there are all by a device that left, and the others still follow.
+#[tokio::test]
+async fn a_space_moved_by_a_device_that_then_left_is_followed() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(WORK);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    let mut to = Memory::new();
+    space_sync::relocate(&mut t, &mut to, WORK, &a.store, &a.me)
+        .await
+        .unwrap();
+    space_sync::leave(&mut to, &a.store, &a.me).await.unwrap();
+    assert_eq!(
+        space_sync::follows(&mut to, &b.store, &b.me).await.unwrap(),
+        Follow::Here
+    );
+    let r = b.round(&mut to).await;
+    assert!(r.pushed && r.recovery_changed);
+}
