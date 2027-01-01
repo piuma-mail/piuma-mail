@@ -295,6 +295,12 @@ struct Opened {
     unlinked: Vec<String>,
     /// That copy, or another like it, changed the recovery phrase.
     phrased: bool,
+    /// Some copy was written slowly by a linked device, from what was there
+    /// before the newest this device took.
+    late: bool,
+    /// When each device last wrote, as the other copies say: a slow one is
+    /// read again until what it adds is written.
+    seen: BTreeMap<String, i64>,
     /// Copies left out.
     refused: u32,
     /// What this device trusts after taking them.
@@ -333,6 +339,13 @@ struct Opened {
 /// though it still belongs), it starts from that one and writes again,
 /// which puts the folder right.
 ///
+/// A copy older than the newest one this device took is an old one put
+/// back, unless the linked device that signed it wrote it after the last
+/// this device knows of it (`seen`, in seconds): then it was written
+/// slowly, from what was there before, and its rows are merged like the
+/// others'. The rows it still has from before the space's horizon that
+/// the space hasn't any more were removed, and are left out.
+///
 /// A linked device is unlinked ([SyncError::Unlinked]) only when the log
 /// says so, by an entry signed by a member, and a copy that member's
 /// fellow members signed is sealed without it: a copy lacking its wrap
@@ -344,6 +357,7 @@ fn open_copies(
     opener: Opener<'_>,
     anchor: Anchor<'_>,
     own: Option<&SealedSpace>,
+    seen: &BTreeMap<String, i64>,
 ) -> Result<Opened> {
     let me = match opener {
         Opener::Me(me) => Some(me),
@@ -412,6 +426,8 @@ fn open_copies(
                             replace: true,
                             unlinked: Vec::new(),
                             phrased: false,
+                            late: false,
+                            seen: BTreeMap::new(),
                             refused: 0,
                             trust: Trust::default(),
                             members: Members::new(),
@@ -614,8 +630,28 @@ fn open_copies(
         .iter()
         .map(|gone| name_of(gone).unwrap_or_default())
         .collect();
+    // Of the older copies, those their writer wrote after the last this
+    // device knows of it.
+    let wrote_at = |s: &Space, id: &str| {
+        let d = s.content.devices.iter().find(|d| d.id == id)?;
+        Some(d.last_seen)
+    };
+    let (late, old): (Vec<usize>, Vec<usize>) = verdict.older.iter().partition(|&&i| {
+        let signer = copies[i].0.signer.as_str();
+        let known = verdict
+            .accepted
+            .iter()
+            .filter_map(|&a| copies[a].1)
+            .chain(own.as_ref().map(|(_, s)| s))
+            .filter_map(|s| wrote_at(s, signer))
+            .chain(seen.get(signer).copied())
+            .max();
+        me.is_some_and(|me| me.device.id != signer)
+            && copies[i].1.and_then(|s| wrote_at(s, signer)) > known
+    });
+    refused += old.len() as u32;
     let rewrite = top.is_none();
-    if rewrite && verdict.left == 0 {
+    if rewrite && verdict.left == 0 && late.is_empty() {
         // Nothing in the folder could be taken: said, and written over.
         refused = refused.max(1);
     }
@@ -676,6 +712,30 @@ fn open_copies(
             }
         }
     }
+    let horizon = space
+        .content
+        .horizon
+        .min(space_merge::now_ms() - space_merge::TOMBSTONE_MIN);
+    let devices = &space.content.devices;
+    let taken = devices
+        .iter()
+        .map(|d| (d.id.clone(), d.last_seen))
+        .collect();
+    for &i in &late {
+        let other = &copies[i].1.expect("opened").content;
+        let mut rows = other.tables.clone();
+        for (table, rows) in &mut rows {
+            let here = space.content.tables.get(table);
+            rows.retain(|gid, r| r.s.t >= horizon || here.is_some_and(|h| h.contains_key(gid)));
+        }
+        space_merge::merge(&mut space.content.tables, &rows);
+        for d in &other.devices {
+            match space.content.devices.iter_mut().find(|x| x.id == d.id) {
+                Some(x) => x.last_seen = x.last_seen.max(d.last_seen),
+                None => space.content.devices.push(d.clone()),
+            }
+        }
+    }
     space
         .content
         .devices
@@ -689,6 +749,8 @@ fn open_copies(
         replace,
         unlinked,
         phrased,
+        late: !late.is_empty(),
+        seen: taken,
         refused,
         trust: trusted,
         members,
@@ -741,6 +803,7 @@ fn open_notes(notes: &[(String, Note)], me: &Me, local: &Local) -> Result<Opened
         Opener::Me(me),
         Anchor::Linked,
         own.as_ref(),
+        &local.seen,
     )?;
     // [open_copies] says Unlinked, with proof, before it gets here.
     if !opened.members.contains_key(&me.device.id) {
@@ -789,6 +852,8 @@ fn put_back(local: &Local, me: &Me) -> Option<Opened> {
         replace: false,
         unlinked: Vec::new(),
         phrased: false,
+        seen: BTreeMap::new(),
+        late: false,
         refused: 0,
         members: state.members,
         trust,
@@ -1042,6 +1107,7 @@ async fn settle(
         space: mut remote,
         mut ids,
         mut stale,
+        seen,
         floor,
         replace,
         unlinked,
@@ -1060,66 +1126,27 @@ async fn settle(
     let effective_now_ms = server_now_ms.unwrap_or(now_ms);
     let digest = digest_for(me);
     let limit = effective_now_ms + space_merge::MAX_SKEW;
-    // A device whose clock runs ahead wins no write for that: clamp BOTH
-    // the remote space and this device's locally-stamped rows/clock (which
-    // `dirty()` stamps with local time before server time is known) back to
-    // `limit`, so a fast-clock device never loops rewriting its own stamps.
-    let clamped_remote = space_merge::clamp(&mut remote.content.tables, limit);
-    let clamped_local = space_merge::clamp(&mut local.doc, limit);
-    if clamped_local {
-        // If clamping lowered a fresh local edit onto the same millisecond
-        // as an already-pushed remote row with different content, advance its
-        // logical counter past remote's so the edit still wins without looping.
-        for (table, rows) in &mut local.doc {
-            let Some(remote_rows) = remote.content.tables.get(table) else {
-                continue;
-            };
-            for (gid, row) in rows.iter_mut() {
-                if row.s.t == limit {
-                    if let Some(r) = remote_rows.get(gid) {
-                        let content_differs = if table == SECRETS {
-                            row.del != r.del || {
-                                let local_d = row
-                                    .v
-                                    .get("digest")
-                                    .and_then(|v| v.as_str())
-                                    .map(str::to_owned)
-                                    .or_else(|| {
-                                        row.v
-                                            .get("value")
-                                            .and_then(|v| v.as_str())
-                                            .map(|val| digest(gid, val))
-                                    });
-                                let remote_d =
-                                    r.v.get("value")
-                                        .and_then(|v| v.as_str())
-                                        .map(|val| digest(gid, val));
-                                local_d != remote_d
-                            }
-                        } else {
-                            row.del != r.del || row.v != r.v
-                        };
-                        if r.s.t == limit && content_differs && row.s.c <= r.s.c {
-                            row.s.c = r.s.c.saturating_add(1);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for base in local.base.values_mut() {
-        base.row.s.t = base.row.s.t.min(limit);
-    }
+    // What this device stamped by a clock of its own that the server says
+    // runs ahead comes back to now. Stamps other devices wrote so stay as
+    // they are: they count for their rows, and a change here goes after
+    // them.
+    space_merge::clamp_own(&mut local.doc, &remote.content.tables, &me.device.id, limit);
     if local.clock.t > limit {
         local.clock.t = limit;
     }
-    let clamped = clamped_remote || clamped_local;
+    // Written so since this device last looked.
+    let ahead = remote.content.tables.iter().any(|(table, rows)| {
+        let known = local.doc.get(table);
+        rows.iter().any(|(gid, r)| {
+            r.s.t > limit && known.and_then(|k| k.get(gid)).is_none_or(|k| k.s < r.s)
+        })
+    });
     let now = t.server_now().unwrap_or_else(space::now);
     let skew_secs = space_merge::MAX_SKEW / 1000;
     // `updated_at` is the last write time, not the current clock: an old
     // space that hasn't been written recently is normal, whereas a write
     // significantly in the future indicates clock skew between devices.
-    let clock_skew = clamped
+    let clock_skew = ahead
         || server_now_ms.is_some_and(|s| (now_ms - s).abs() > space_merge::MAX_SKEW)
         || (remote.content.updated_at > 0 && remote.content.updated_at > space::now() + skew_secs);
     // Tombstones are kept for a while whatever a copy says: a horizon past
@@ -1129,7 +1156,7 @@ async fn settle(
         .content
         .horizon
         .min(effective_now_ms - space_merge::TOMBSTONE_MIN);
-    local.observe(&remote.content.tables);
+    local.observe(&remote.content.tables, limit);
     // Away since before the horizon: older rows the space no longer has
     // were removed, their tombstones gone.
     let stale_before = (local.started && local.last_merge < remote.content.horizon)
@@ -1186,6 +1213,14 @@ async fn settle(
         local.started = true;
         local.last_merge = effective_now_ms;
         local.refused = refused;
+        // Only of those that still belong.
+        let mut known = seen;
+        for (id, at) in std::mem::take(&mut local.seen) {
+            let to = known.entry(id).or_insert(at);
+            *to = at.max(*to);
+        }
+        known.retain(|id, _| remote.content.devices.iter().any(|d| d.id == *id));
+        local.seen = known;
         local.outdated = outdated;
         local.conflict.clear();
         local.identity_lost = false;
@@ -1218,9 +1253,6 @@ async fn settle(
         (applied, kept, horizon, outdated, rotated, next)
     };
     let rows = writable(&kept);
-    // Compare against the clamped remote tables without forcing a rewrite
-    // solely because `clamped` moved timestamps, so a passive device with a
-    // slow clock does not endlessly rewrite the space on every round.
     let differs = !space_merge::same(&rows, &remote.content.tables);
     let stale_seen = remote
         .content
@@ -1337,8 +1369,11 @@ pub async fn follows(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> R
     Ok(match open_notes(&notes, me, &local) {
         Ok(opened) if !opened.rewrite => Follow::Here,
         // Only copies by a device that turned sync off after moving it, whose
-        // leaving this one learns here.
-        Ok(opened) if !opened.left.is_empty() && opened.refused == 0 => Follow::Here,
+        // leaving this one learns here; or the one it was moved with, while
+        // others still wrote in the old mailbox.
+        Ok(opened) if (!opened.left.is_empty() || opened.late) && opened.refused == 0 => {
+            Follow::Here
+        }
         Err(SyncError::Unlinked(_) | SyncError::Conflict(_)) => Follow::Here,
         _ => Follow::No,
     })
@@ -1540,9 +1575,12 @@ pub fn keep_account(store: &Mutex<Store>, account: crate::AccountId) -> Result<(
             .chain([Local::key("account", &gid), Local::key(SECRETS, &gid)])
         {
             local.here.remove(&key);
+            // Their removal stays, for the new stamp to come after it.
             if let Some((t, g)) = key.split_once('/') {
                 if let Some(table) = local.doc.get_mut(t) {
-                    table.remove(g);
+                    if table.get(g).is_some_and(|r| !r.del) {
+                        table.remove(g);
+                    }
                 }
             }
         }
@@ -1762,6 +1800,7 @@ pub async fn finish_join(
             device: &member,
         },
         None,
+        &BTreeMap::new(),
     )?;
     let report = start(t, store, &secrets, me, home, opened, None).await?;
     let _ = clean_pairing(t, &request).await;
@@ -1809,6 +1848,7 @@ pub async fn recover(
         Opener::Recovery(&recovery),
         Anchor::Phrase(&public),
         None,
+        &BTreeMap::new(),
     )?;
     start(t, store, &secrets, me, home, opened, Some(&recovery)).await
 }

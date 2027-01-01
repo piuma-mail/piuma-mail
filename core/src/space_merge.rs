@@ -9,8 +9,11 @@
 //! stays as a tombstone until every linked device has seen it (see
 //! [horizon]), so a removal is never inferred from a row being absent.
 //!
-//! Stamps further ahead of a device's clock than [MAX_SKEW] are brought
-//! back ([clamp]). Who may write, and which copies are taken, is
+//! Stamps further ahead of a device's clock than [MAX_SKEW] come from one
+//! that runs ahead. They stay as they are, and a change made here to a row
+//! that carries one is stamped after it ([Local::tick_after]), so the last
+//! to change a row wins; they don't move this device's own clock. Who may
+//! write, and which copies are taken, is
 //! [crate::space_trust]'s.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,9 +69,8 @@ pub fn secret_owner(gid: &str) -> &str {
     contacts_secret_account(gid).unwrap_or(gid)
 }
 
-/// How far ahead of this device's clock a stamp may be, in milliseconds:
-/// later ones are brought back to it, so a device whose clock runs ahead
-/// can't win every write from then on.
+/// How far ahead of this device's clock a stamp may be, in milliseconds,
+/// and still move it: later ones count for their own rows only.
 pub const MAX_SKEW: i64 = 10 * 60 * 1000;
 
 /// Tombstones are kept at least this long, in milliseconds, and until
@@ -832,6 +834,11 @@ pub struct Local {
     /// name another label has here. Never taken for a change made here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shown: BTreeMap<String, serde_json::Map<String, Value>>,
+    /// When each linked device last wrote, in seconds, as the newest copy
+    /// that says so has it: a copy by one of them from before that is an
+    /// old one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<String, i64>,
     /// Whether this device ever merged: until then, what it holds joins
     /// the space without taking the place of what the space has.
     #[serde(default)]
@@ -894,10 +901,11 @@ impl Local {
     }
 
     /// Takes the time of `rows` in, so this device's next stamps come
-    /// after them.
-    pub fn observe(&mut self, rows: &Tables) {
+    /// after them: those no later than `limit` (this device's clock plus
+    /// [MAX_SKEW]).
+    pub fn observe(&mut self, rows: &Tables, limit: i64) {
         for row in rows.values().flat_map(|t| t.values()) {
-            if (row.s.t, row.s.c) > (self.clock.t, self.clock.c) {
+            if row.s.t <= limit && (row.s.t, row.s.c) > (self.clock.t, self.clock.c) {
                 self.clock = Stamp {
                     t: row.s.t,
                     c: row.s.c,
@@ -911,6 +919,23 @@ impl Local {
         let s = Stamp::next(&self.clock, device, now_ms);
         self.clock = s.clone();
         s
+    }
+
+    /// [Self::tick], for a row last written at `seen`: always after it, also
+    /// when a clock that ran ahead wrote it.
+    pub fn tick_after(&mut self, seen: &Stamp, device: &str, now_ms: i64) -> Stamp {
+        let s = self.tick(device, now_ms);
+        if (s.t, s.c) > (seen.t, seen.c) {
+            return s;
+        }
+        match seen.c.checked_add(1) {
+            Some(c) => Stamp { t: seen.t, c, ..s },
+            None => Stamp {
+                t: seen.t.saturating_add(1),
+                c: 0,
+                ..s
+            },
+        }
     }
 
     /// Puts the changes made here and not yet in the space on top of what
@@ -954,8 +979,9 @@ impl Local {
                 mine.clone()
             } else {
                 wrote = true;
+                let last = mine.s.clone().max(theirs.s.clone());
                 Row {
-                    s: self.tick(device, now_ms),
+                    s: self.tick_after(&last, device, now_ms),
                     del: false,
                     v,
                 }
@@ -986,17 +1012,27 @@ impl Local {
     }
 }
 
-/// Brings stamps later than `limit` (this device's clock plus
-/// [MAX_SKEW]) back to it. Returns whether any moved.
-pub fn clamp(tables: &mut Tables, limit: i64) -> bool {
-    let mut moved = false;
-    for row in tables.values_mut().flat_map(|t| t.values_mut()) {
-        if row.s.t > limit {
-            row.s.t = limit;
-            moved = true;
+/// Brings back to `limit` (the server's clock plus [MAX_SKEW]) what this
+/// `device` stamped later in `mine`, by a clock of its own that runs
+/// ahead: still after what `space` has of those rows. A row the space has
+/// with a stamp as late keeps its own, made after that one.
+pub fn clamp_own(mine: &mut Tables, space: &Tables, device: &str, limit: i64) {
+    for (table, rows) in mine {
+        let theirs = space.get(table);
+        for (gid, row) in rows.iter_mut() {
+            if row.s.t <= limit || row.s.d != device {
+                continue;
+            }
+            match theirs.and_then(|t| t.get(gid)) {
+                Some(r) if r.s.t > limit => {}
+                Some(r) if r.s.t == limit => {
+                    row.s.t = limit;
+                    row.s.c = row.s.c.max(r.s.c.saturating_add(1));
+                }
+                _ => row.s.t = limit,
+            }
         }
     }
-    moved
 }
 
 #[cfg(test)]
@@ -1068,7 +1104,19 @@ mod tests {
         far.entry("t".into())
             .or_default()
             .insert("1".into(), row(5_000, "b", "z"));
-        l.observe(&far);
+        // One too far ahead moves it only for the row that carries it.
+        l.observe(&far, 4_000);
+        assert_eq!(l.tick("a", 100).t, 100);
+        let seen = &far["t"]["1"].s;
+        assert!(l.tick_after(seen, "a", 200) > *seen);
+        assert_eq!(l.tick("a", 300).t, 300);
+        let last = Stamp {
+            t: 5_000,
+            c: u32::MAX,
+            d: "z".into(),
+        };
+        assert!(l.tick_after(&last, "a", 400) > last);
+        l.observe(&far, 5_000);
         assert!(l.tick("a", 100).t >= 5_000);
     }
 
@@ -1283,16 +1331,26 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_far_ahead_is_brought_back() {
-        let mut t = Tables::new();
-        t.entry("t".into())
-            .or_default()
-            .insert("1".into(), row(10_000_000, "a", "x"));
-        t.entry("t".into())
-            .or_default()
-            .insert("2".into(), row(5, "a", "y"));
-        assert!(clamp(&mut t, 1_000));
-        assert_eq!((t["t"]["1"].s.t, t["t"]["2"].s.t), (1_000, 5));
-        assert!(!clamp(&mut t, 1_000));
+    fn what_this_device_stamped_ahead_is_brought_back() {
+        let table = |rows: &[(&str, i64, &str)]| {
+            let rows = rows
+                .iter()
+                .map(|(gid, t, d)| ((*gid).to_owned(), row(*t, d, "x")));
+            Tables::from([("t".to_owned(), rows.collect::<Table>())])
+        };
+        let mut mine = table(&[
+            ("new", 9_000, "a"),
+            ("now", 5, "a"),
+            ("theirs", 9_000, "b"),
+            ("after", 9_001, "a"),
+            ("level", 9_000, "a"),
+        ]);
+        let space = table(&[("after", 9_000, "b"), ("level", 1_000, "b")]);
+        clamp_own(&mut mine, &space, "a", 1_000);
+        let t = |gid: &str| mine["t"][gid].s.t;
+        assert_eq!((t("new"), t("now")), (1_000, 5));
+        assert_eq!((t("theirs"), t("after")), (9_000, 9_001));
+        assert!(mine["t"]["level"].beats(&space["t"]["level"]));
+        assert_eq!(t("level"), 1_000);
     }
 }

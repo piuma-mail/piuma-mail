@@ -9,7 +9,8 @@
 use std::collections::BTreeMap;
 
 use piuma_core::signature::Signature;
-use piuma_core::space_sync::{self, Memory, Round};
+use piuma_core::space_merge::{self, Stamp};
+use piuma_core::space_sync::{self, Memory, Report, Round, Transport};
 use piuma_core::store::MessageTemplate;
 
 #[path = "support/space.rs"]
@@ -145,10 +146,55 @@ fn delete(d: &Dev, kind: &str, name: &str) {
     }
 }
 
+/// This device looks at what was changed on it. By a `fast` clock, that is
+/// stamped [AHEAD].
+fn look(d: &Dev, fast: bool) {
+    let stamps = |local: &space_merge::Local| -> BTreeMap<String, Stamp> {
+        let rows = |(t, rows): (&String, &space_merge::Table)| {
+            let of = |(g, r): (&String, &space_merge::Row)| (format!("{t}/{g}"), r.s.clone());
+            rows.iter().map(of).collect::<Vec<_>>()
+        };
+        local.doc.iter().flat_map(rows).collect()
+    };
+    let before = stamps(&d.store.lock().unwrap().space_local().unwrap());
+    d.note();
+    if !fast {
+        return;
+    }
+    let now = space_merge::now_ms();
+    let s = d.store.lock().unwrap();
+    let mut local = s.space_local().unwrap();
+    for (t, rows) in &mut local.doc {
+        for (g, row) in rows {
+            if before.get(&format!("{t}/{g}")) != Some(&row.s) && row.s.t <= now {
+                row.s.t += AHEAD;
+            }
+        }
+    }
+    s.set_space_local(&local).unwrap();
+}
+
+/// A round of `d`, by a clock that runs ahead when it is the `fast` one.
+async fn sync(d: &Dev, t: &mut Memory, fast: bool) -> Report {
+    look(d, fast);
+    if !fast {
+        return d.round(t).await;
+    }
+    let mut t = Ahead(t.clone(), AHEAD / 1000);
+    let r = space_sync::round(&mut t, &d.store, d.secrets(), &d.me, Some(HOME)).await;
+    let Ok(Round::Done(r)) = r else {
+        panic!("expected a round")
+    };
+    d.apply_secrets(&r.applied.secrets);
+    *r
+}
+
 async fn run(seed: u64) {
     let mut r = Random(seed);
     let devices = [dev("Mac"), dev("Pixel"), dev("iPad")];
     let mut log: Vec<String> = Vec::new();
+    // The first one's clock runs ahead, every other time.
+    let fast = seed % 2 == 1;
     // What each column must end up as, and the rows somebody deleted.
     let mut expected = Rows::new();
     let mut deleted: Vec<String> = Vec::new();
@@ -172,7 +218,7 @@ async fn run(seed: u64) {
     for step in 0..40 {
         let i = r.below(3);
         let d = &devices[i];
-        match r.below(10) {
+        match r.below(13) {
             0..=4 if r.below(5) == 0 => {
                 let [a, b] = ["a", "b"].map(|w| format!("own{i}{w}"));
                 let [x, y] = [&a, &b].map(|n| expected[&format!("label/{n}/0")].clone());
@@ -234,12 +280,12 @@ async fn run(seed: u64) {
             }
             7 => {
                 log.push(format!("{step}: {i} looks"));
-                d.note();
+                look(d, fast && i == 0);
             }
             8 => {
                 // A round that goes wrong: it can't write, the answer to
                 // what it wrote gets lost, or nothing is deleted.
-                d.note();
+                look(d, fast && i == 0);
                 let (store, pw) = (&d.store, d.secrets());
                 let how = r.below(3);
                 log.push(format!("{step}: {i} syncs badly ({how})"));
@@ -259,15 +305,43 @@ async fn run(seed: u64) {
                     }
                 }
             }
+            9 => {
+                // One writes what it read before another did. Rows changed by
+                // both at once are told by row, not by column, so each
+                // changes its own; and when a device last wrote is kept in
+                // seconds, so one goes by.
+                let other = (i + 1 + r.below(2)) % 3;
+                log.push(format!("{step}: {i} syncs slowly, {other} meanwhile"));
+                sync(d, &mut t, fast && i == 0).await;
+                sync(&devices[other], &mut t, fast && other == 0).await;
+                for who in [i, other] {
+                    let (name, value) = (format!("own{who}a"), format!("#{step:06} {who}"));
+                    write(&devices[who], "label", &name, 0, &value, false);
+                    expected.insert(format!("label/{name}/0"), value);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
+                let before: Vec<String> = t.snapshot().into_iter().map(|(id, _)| id).collect();
+                let mut late = fork(&t).await;
+                assert!(sync(d, &mut late, fast && i == 0).await.pushed);
+                sync(&devices[other], &mut t, fast && other == 0).await;
+                for (_, n) in spaces(&late) {
+                    t.put(&n).await.unwrap();
+                }
+                t.remove(&before).await.unwrap();
+            }
             _ => {
                 log.push(format!("{step}: {i} syncs"));
-                d.note();
-                assert_eq!(d.round(&mut t).await.refused, 0);
+                let r = sync(d, &mut t, fast && i == 0).await;
+                assert!(r.refused == 0);
             }
         }
         tick().await;
     }
-    settle(&mut t, &devices).await;
+    for _ in 0..3 {
+        for (i, d) in devices.iter().enumerate() {
+            sync(d, &mut t, fast && i == 0).await;
+        }
+    }
     let story = || format!("seed {seed}:\n{}", log.join("\n"));
     let all: Vec<Rows> = devices.iter().map(rows).collect();
     assert_eq!(all[0], all[1], "{}", story());
@@ -278,20 +352,11 @@ async fn run(seed: u64) {
     for k in &deleted {
         assert_eq!(all[0].get(k), None, "{k} came back, {}", story());
     }
-    for d in &devices {
-        d.note();
-        assert!(!d.round(&mut t).await.pushed, "{}", story());
+    for (i, d) in devices.iter().enumerate() {
+        let r = sync(d, &mut t, fast && i == 0).await;
+        assert!(!r.pushed, "{}", story());
     }
     assert_eq!(spaces(&t).len(), 1, "{}", story());
-}
-
-async fn settle(t: &mut Memory, devices: &[Dev]) {
-    for _ in 0..3 {
-        for d in devices {
-            d.note();
-            d.round(t).await;
-        }
-    }
 }
 
 /// Runs the seeds on a few threads: most of the time is waiting for the
@@ -299,7 +364,7 @@ async fn settle(t: &mut Memory, devices: &[Dev]) {
 fn run_all(seeds: std::ops::Range<u64>) {
     let next = std::sync::atomic::AtomicU64::new(seeds.start);
     std::thread::scope(|s| {
-        for _ in 0..8 {
+        for _ in 0..16 {
             s.spawn(|| loop {
                 let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if seed >= seeds.end {

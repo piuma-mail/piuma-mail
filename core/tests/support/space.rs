@@ -374,3 +374,28 @@ impl Transport for LosesAnswer {
         self.0.remove(ids).await
     }
 }
+
+/// How far the fast clock runs ahead, in milliseconds.
+pub const AHEAD: i64 = 20 * 86_400 * 1000;
+
+/// A folder whose server agrees with a clock that far ahead, in seconds:
+/// what a device with such a clock goes by.
+pub struct Ahead(pub Memory, pub i64);
+
+impl Transport for Ahead {
+    async fn notes(&mut self) -> space_sync::Result<Vec<(String, Note)>> {
+        self.0.notes().await
+    }
+
+    fn server_now(&self) -> Option<i64> {
+        Some(space::now() + self.1)
+    }
+
+    async fn put(&mut self, n: &Note) -> space_sync::Result<()> {
+        self.0.put(n).await
+    }
+
+    async fn remove(&mut self, ids: &[String]) -> space_sync::Result<()> {
+        self.0.remove(ids).await
+    }
+}

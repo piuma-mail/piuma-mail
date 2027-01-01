@@ -90,7 +90,7 @@ fn carry(from: &mut Store, to: &mut Store) {
     let adopt = a.doc.clone();
     to.space_scan(&mut b, &[], &digest, "to", now, Some(&adopt), None)
         .unwrap();
-    b.observe(&a.doc);
+    b.observe(&a.doc, now);
     let mut merged = b.doc.clone();
     let won = space_merge::merge(&mut merged, &a.doc);
     to.space_apply(&mut b, &merged, &won, None, &digest)

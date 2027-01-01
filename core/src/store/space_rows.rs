@@ -485,6 +485,7 @@ impl Store {
                 }
                 let doc = local.doc.entry(table.clone()).or_default();
                 let prev = doc.get(gid).cloned();
+                let last = prev.as_ref().map(|p| p.s.clone()).unwrap_or_default();
                 if waits(table, gid, row, prev.as_ref()) {
                     continue;
                 }
@@ -525,7 +526,7 @@ impl Store {
                                     .is_some_and(|r| !r.del)
                             }) => {}
                         _ => {
-                            let s = local.tick(device, now_ms);
+                            let s = local.tick_after(&last, device, now_ms);
                             let doc = local.doc.entry(table.clone()).or_default();
                             doc.insert(
                                 gid.clone(),
@@ -595,7 +596,7 @@ impl Store {
                                 p.v.entry(c).or_insert(v);
                             }
                             p.v.extend(edited);
-                            p.s = local.tick(device, now_ms);
+                            p.s = local.tick_after(&last, device, now_ms);
                             changed = true;
                         } else {
                             // Columns the space didn't have: filled in
@@ -622,7 +623,7 @@ impl Store {
                         }
                         // Made again: not the row it was before.
                         local.base.remove(&key);
-                        let s = local.tick(device, now_ms);
+                        let s = local.tick_after(&last, device, now_ms);
                         local.doc.entry(table.clone()).or_default().insert(
                             gid.clone(),
                             Row {
@@ -707,9 +708,10 @@ impl Store {
                 .doc
                 .get(table)
                 .and_then(|t| t.get(gid))
-                .is_some_and(|r| !r.del);
-            if live {
-                let s = local.tick(device, now_ms);
+                .filter(|r| !r.del)
+                .map(|r| r.s.clone());
+            if let Some(last) = live {
+                let s = local.tick_after(&last, device, now_ms);
                 local
                     .doc
                     .entry(table.to_owned())
@@ -719,7 +721,7 @@ impl Store {
             }
         }
         // An account removed here takes its passwords along.
-        let dead: Vec<String> = local
+        let dead: Vec<(String, space_merge::Stamp)> = local
             .doc
             .get(SECRETS)
             .into_iter()
@@ -733,10 +735,10 @@ impl Store {
                         .filter(|(t, _)| t.as_str() != SECRETS)
                         .any(|(_, rows)| rows.get(target).is_some_and(|o| o.del))
             })
-            .map(|(gid, _)| gid.clone())
+            .map(|(gid, r)| (gid.clone(), r.s.clone()))
             .collect();
-        for gid in dead {
-            let s = local.tick(device, now_ms);
+        for (gid, last) in dead {
+            let s = local.tick_after(&last, device, now_ms);
             local.pending_secrets.remove(&gid);
             local
                 .doc
