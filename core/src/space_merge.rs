@@ -561,6 +561,50 @@ pub fn setting_in(key: &str, account_local: impl Fn(&str) -> Option<i64>) -> Opt
     Some(key.to_owned())
 }
 
+/// Whether two rows say the same: every column both have. One only one
+/// side knows (from a newer version, or missing in the old format) tells
+/// nothing.
+pub fn same_content(
+    a: &serde_json::Map<String, Value>,
+    b: &serde_json::Map<String, Value>,
+) -> bool {
+    let mut both = a
+        .iter()
+        .filter_map(|(c, v)| Some((v, b.get(c)?)))
+        .peekable();
+    both.peek().is_some() && both.all(|(x, y)| x == y)
+}
+
+/// The account (by global id) a row belongs to, if it goes with one: by
+/// its own column, a setting's by its key, a calendar's or its password's
+/// by the source, found in `rows`.
+pub fn owner(
+    table: &str,
+    gid: &str,
+    values: &serde_json::Map<String, Value>,
+    rows: &Tables,
+) -> Option<String> {
+    let of_source = |source: &str| {
+        let source = rows.get("calendar_source")?.get(source)?;
+        Some(source.v.get("account")?.as_str()?.to_owned())
+    };
+    match table {
+        "setting" => {
+            let (_, _, id) = account_in(values.get("key")?.as_str()?)?;
+            Some(id.strip_prefix(GLOBAL)?.to_owned())
+        }
+        "calendar" => of_source(values.get("source")?.as_str()?),
+        SECRETS => {
+            let target = secret_owner(gid);
+            of_source(target).or_else(|| Some(target.to_owned()))
+        }
+        _ => {
+            let (col, _) = spec(table)?.refs.iter().find(|(_, t)| *t == "account")?;
+            Some(values.get(*col)?.as_str()?.to_owned())
+        }
+    }
+}
+
 /// Every setting key that names `account` on this device, local or
 /// synced, by (prefix, suffix): removing the account removes them.
 pub const ACCOUNT_KEYS: &[(&str, &str)] = &[
@@ -731,6 +775,11 @@ pub struct Local {
     /// Changes made here that the space doesn't have yet.
     #[serde(default)]
     pub unpushed: bool,
+    /// Rows changed here since the space last had this device's version
+    /// ("table/gid"), as they were before the first of those changes: what
+    /// tells the columns changed here from those another device changed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub base: BTreeMap<String, Row>,
     /// Whether this device ever merged: until then, what it holds joins
     /// the space without taking the place of what the space has.
     #[serde(default)]
@@ -776,8 +825,8 @@ pub struct Local {
     /// server (>10 min merge / >5 min pairing).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clock_skew: bool,
-    /// Rows to put in again for columns an update added ("table/gid"),
-    /// between a look and the merge.
+    /// Rows to put in again for columns an update added, or another device
+    /// changed beside ours ("table/gid"), between a look and the merge.
     #[serde(skip)]
     pub catchup: BTreeSet<String>,
     /// Keyed digests of non-pending secrets observed in this device's
@@ -810,6 +859,68 @@ impl Local {
         let s = Stamp::next(&self.clock, device, now_ms);
         self.clock = s.clone();
         s
+    }
+
+    /// Puts the changes made here and not yet in the space on top of what
+    /// `remote` (the space) has of the same rows, column by column: a
+    /// column changed on one side only keeps that change; one changed on
+    /// both takes the later write's. A row that ends up with something of
+    /// each side is a write of its own, stamped after both. Returns whether
+    /// there was one.
+    pub fn rebase(&mut self, remote: &Tables, device: &str, now_ms: i64) -> bool {
+        let mut wrote = false;
+        for key in self.base.keys().cloned().collect::<Vec<_>>() {
+            let Some((table, gid)) = key.split_once('/') else {
+                continue;
+            };
+            let base = &self.base[&key];
+            let mine = self.doc.get(table).and_then(|t| t.get(gid));
+            let Some(mine) = mine.filter(|m| !m.del) else {
+                // Removed here since.
+                self.base.remove(&key);
+                continue;
+            };
+            let Some(theirs) = remote
+                .get(table)
+                .and_then(|t| t.get(gid))
+                .filter(|r| !r.del && r.beats(base))
+            else {
+                continue;
+            };
+            let mut v = theirs.v.clone();
+            for (c, val) in &mine.v {
+                let before = base.v.get(c);
+                let here = before.is_some_and(|b| b != val);
+                let there = theirs.v.get(c) != before;
+                if !theirs.v.contains_key(c) || (here && (!there || mine.beats(theirs))) {
+                    v.insert(c.clone(), val.clone());
+                }
+            }
+            let row = if v == theirs.v {
+                theirs.clone()
+            } else if v == mine.v && mine.beats(theirs) {
+                mine.clone()
+            } else {
+                wrote = true;
+                Row {
+                    s: self.tick(device, now_ms),
+                    del: false,
+                    v,
+                }
+            };
+            if row.s == theirs.s {
+                self.base.remove(&key);
+            } else {
+                // What changed here is told from the space's version now.
+                self.base.insert(key.clone(), theirs.clone());
+            }
+            self.doc
+                .entry(table.to_owned())
+                .or_default()
+                .insert(gid.to_owned(), row);
+            self.catchup.insert(key);
+        }
+        wrote
     }
 }
 

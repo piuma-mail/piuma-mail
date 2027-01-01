@@ -613,21 +613,15 @@ fn log_refused(n: u32) {
     );
 }
 
-/// Opens the space as this device, as its trust (and its own newest copy)
-/// allow, also returning the raw notes read so the caller can extract
-/// pairing requests without a second server round-trip.
-async fn open_checked_with_notes(
-    t: &mut impl Transport,
-    me: &Me,
-    local: &Local,
-) -> Result<(Opened, Vec<(String, Note)>)> {
-    let notes = t.notes().await?;
+/// Opens the space `notes` hold as this device, as its trust (and its own
+/// newest copy) allow.
+fn open_notes(notes: &[(String, Note)], me: &Me, local: &Local) -> Result<Opened> {
     if !notes.iter().any(|(_, n)| matches!(n, Note::Space(_))) {
         return Err(SyncError::NoSpace);
     }
     let own = unb64(&local.last_copy).and_then(|b| SealedSpace::from_bytes(&b).ok());
     let opened = open_copies(
-        &notes,
+        notes,
         &local.trust,
         Opener::Me(me),
         Anchor::Linked,
@@ -637,7 +631,7 @@ async fn open_checked_with_notes(
     if !opened.members.contains_key(&me.device.id) {
         return Err(SyncError::Rollback);
     }
-    Ok((opened, notes))
+    Ok(opened)
 }
 
 /// The space as this linked device last took or wrote it, to write again
@@ -688,7 +682,7 @@ fn put_back(local: &Local, me: &Me) -> Option<Opened> {
 }
 
 async fn open_checked(t: &mut impl Transport, me: &Me, local: &Local) -> Result<Opened> {
-    Ok(open_checked_with_notes(t, me, local).await?.0)
+    open_notes(&t.notes().await?, me, local)
 }
 
 /// Opens the space as this device.
@@ -771,7 +765,10 @@ pub enum Round {
     /// can say who did it, until the person links it again or turns sync
     /// off here.
     Unlinked(String),
-    /// Another device moved the space to this address's mailbox.
+    /// Another device moved the space to this address's mailbox: nothing
+    /// was taken or written here. The caller follows when the space there
+    /// is one this device takes ([follows]), and goes on here with
+    /// [round_here] when it isn't.
     Moved(String),
     /// The space is in a format newer than this build: nothing happens
     /// until it is updated.
@@ -924,6 +921,9 @@ async fn settle(
             }
         }
     }
+    for row in local.base.values_mut() {
+        row.s.t = row.s.t.min(limit);
+    }
     if local.clock.t > limit {
         local.clock.t = limit;
     }
@@ -1033,6 +1033,7 @@ async fn settle(
         local.trust.generation = remote.content.generation;
         local.last_copy = b64(&sealed.to_bytes());
         local.unpushed = false;
+        local.base.clear();
         save(store, &local, me)?;
     }
     Ok(Report {
@@ -1058,6 +1059,10 @@ async fn settle(
 /// returns [SyncError::Rollback] without overwriting the folder. When the
 /// folder holds no copy at all, this device's own is written again
 /// ([put_back]).
+///
+/// A folder the space was moved from ends the round ([Round::Moved]), also
+/// when it holds a copy: one a device that was still reading it wrote
+/// right after the move.
 pub async fn round(
     t: &mut impl Transport,
     store: &Mutex<Store>,
@@ -1065,11 +1070,57 @@ pub async fn round(
     me: &Me,
     home: Option<&str>,
 ) -> Result<Round> {
+    round_in(t, store, secrets, me, home, true).await
+}
+
+/// [round], staying in this mailbox when it holds a copy of the space,
+/// whatever a note says: for one that leads to no space this device takes
+/// (left by an earlier move, with a space made here since).
+pub async fn round_here(
+    t: &mut impl Transport,
+    store: &Mutex<Store>,
+    secrets: Vec<(String, String)>,
+    me: &Me,
+    home: Option<&str>,
+) -> Result<Round> {
+    round_in(t, store, secrets, me, home, false).await
+}
+
+/// Whether this device can go on with the space in `t`, where a note says
+/// it was moved: it holds a copy this device takes, or one that says, with
+/// proof, that this device was unlinked or must be linked again.
+pub async fn follows(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Result<bool> {
+    let local = lock(store).space_local()?;
+    let notes = t.notes().await?;
+    if moved_to(&notes).is_some() {
+        return Ok(false);
+    }
+    Ok(match open_notes(&notes, me, &local) {
+        Ok(opened) => !opened.rewrite,
+        Err(e) => matches!(e, SyncError::Unlinked(_) | SyncError::Conflict(_)),
+    })
+}
+
+async fn round_in(
+    t: &mut impl Transport,
+    store: &Mutex<Store>,
+    secrets: Vec<(String, String)>,
+    me: &Me,
+    home: Option<&str>,
+    follow: bool,
+) -> Result<Round> {
     let mut local = lock(store).space_local()?;
     if !local.trust.verified() {
         return Ok(Round::Unverified);
     }
-    let (opened, notes) = match open_checked_with_notes(t, me, &local).await {
+    let notes = t.notes().await?;
+    if let Some(to) = moved_to(&notes) {
+        let copies = notes.iter().any(|(_, n)| matches!(n, Note::Space(_)));
+        if follow || !copies {
+            return Ok(Round::Moved(to));
+        }
+    }
+    let opened = match open_notes(&notes, me, &local) {
         Err(SyncError::Unlinked(by)) => {
             local.unlinked.clone_from(&by);
             save(store, &local, me)?;
@@ -1081,13 +1132,7 @@ pub async fn round(
             return Ok(Round::IdentityLost);
         }
         Err(SyncError::Space(SpaceError::Newer)) => return Ok(Round::Newer),
-        Err(SyncError::NoSpace) => {
-            let notes = t.notes().await?;
-            if let Some(to) = moved_to(&notes) {
-                return Ok(Round::Moved(to));
-            }
-            (put_back(&local, me).ok_or(SyncError::NoSpace)?, notes)
-        }
+        Err(SyncError::NoSpace) => put_back(&local, me).ok_or(SyncError::NoSpace)?,
         Err(SyncError::Rollback) => {
             // Never overwrite the space with an old cached copy when the
             // folder cannot be opened: record the refusal and stop.
@@ -1265,9 +1310,10 @@ pub async fn create(
     if !overwrite && newest(&existing).is_some() {
         return Err(SyncError::Taken);
     }
+    // With the note an earlier space left when it moved on: this one is here.
     let older: Vec<String> = existing
         .into_iter()
-        .filter(|(_, n)| matches!(n, Note::Space(_)))
+        .filter(|(_, n)| matches!(n, Note::Space(_) | Note::Moved(_)))
         .map(|(id, _)| id)
         .collect();
     let digest = digest_for(me);

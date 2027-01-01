@@ -1,0 +1,281 @@
+//! Three devices of one sync space doing things in an order drawn from a
+//! fixed seed, then left to settle: whatever the order, they end up with
+//! the same rows, and nothing anyone wrote is lost or doubled.
+//!
+//! A failure prints its seed and what was done. Stamps are the real clock's
+//! and global ids are random, so a seed fixes what is done, not every tie:
+//! run a failing one a few times.
+
+use std::collections::BTreeMap;
+
+use piuma_core::signature::Signature;
+use piuma_core::space_sync::{self, Memory};
+use piuma_core::store::MessageTemplate;
+
+#[path = "support/space.rs"]
+mod devices;
+
+use devices::*;
+
+/// SplitMix64.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// The tables as a person sees them: "kind/name/column" -> value. A row is
+/// told by a name given once, kept in a column nobody changes.
+type Rows = BTreeMap<String, String>;
+
+fn rows(d: &Dev) -> Rows {
+    let s = d.store.lock().unwrap();
+    let mut out = Rows::new();
+    let mut put = |k: String, v: String| {
+        assert!(out.insert(k.clone(), v).is_none(), "{k} is there twice");
+    };
+    for a in s.accounts().unwrap() {
+        put(format!("account/{}/0", a.email), a.name);
+        put(format!("account/{}/1", a.email), a.color);
+        put(format!("account/{}/2", a.email), a.sender_name);
+    }
+    for g in s.signatures().unwrap() {
+        put(format!("signature/{}/0", g.label), g.name);
+        put(format!("signature/{}/1", g.label), g.role);
+        put(format!("signature/{}/2", g.label), g.company);
+    }
+    for t in s.message_templates().unwrap() {
+        put(format!("template/{}/0", t.name), t.subject);
+        put(format!("template/{}/1", t.name), t.body);
+    }
+    for i in 0..3 {
+        let k = format!("appearance.test{i}");
+        if let Some(v) = s.setting(&k).unwrap() {
+            put(format!("setting/{k}/0"), v);
+        }
+    }
+    out
+}
+
+/// Writes one column of a row, which is made if this device lacks it and
+/// `make` says so. Returns whether it was written.
+fn write(d: &Dev, kind: &str, name: &str, column: usize, value: &str, make: bool) -> bool {
+    let mut s = d.store.lock().unwrap();
+    match kind {
+        "account" => {
+            let Some(mut a) = s.accounts().unwrap().into_iter().find(|a| a.email == name) else {
+                return false;
+            };
+            *[&mut a.name, &mut a.color, &mut a.sender_name][column] = value.to_owned();
+            s.update_account(&a).unwrap();
+        }
+        "signature" => {
+            let found = s
+                .signatures()
+                .unwrap()
+                .into_iter()
+                .find(|g| g.label == name);
+            if found.is_none() && !make {
+                return false;
+            }
+            let account = s.accounts().unwrap()[0].id;
+            let mut g = found.unwrap_or(Signature {
+                account,
+                label: name.into(),
+                ..Signature::default()
+            });
+            *[&mut g.name, &mut g.role, &mut g.company][column] = value.to_owned();
+            s.save_signature(&g).unwrap();
+        }
+        "template" => {
+            let found = s
+                .message_templates()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.name == name);
+            if found.is_none() && !make {
+                return false;
+            }
+            let mut t = found.unwrap_or(MessageTemplate {
+                id: 0,
+                name: name.into(),
+                subject: String::new(),
+                body: String::new(),
+            });
+            *[&mut t.subject, &mut t.body][column] = value.to_owned();
+            s.save_message_template(&t).unwrap();
+        }
+        _ => s.set_setting(name, value).unwrap(),
+    }
+    true
+}
+
+fn delete(d: &Dev, kind: &str, name: &str) {
+    let s = d.store.lock().unwrap();
+    if kind == "signature" {
+        for g in s.signatures().unwrap() {
+            if g.label == name {
+                s.delete_signature(g.id).unwrap();
+            }
+        }
+    } else {
+        for t in s.message_templates().unwrap() {
+            if t.name == name {
+                s.delete_message_template(t.id).unwrap();
+            }
+        }
+    }
+}
+
+async fn run(seed: u64) {
+    let mut r = Random(seed);
+    let devices = [dev("Mac"), dev("Pixel"), dev("iPad")];
+    let mut log: Vec<String> = Vec::new();
+    // What each column must end up as, and the rows somebody deleted.
+    let mut expected = Rows::new();
+    let mut deleted: Vec<String> = Vec::new();
+    for (i, d) in devices.iter().enumerate() {
+        d.add(HOME);
+        // Each had rows of its own before it was linked.
+        for kind in ["signature", "template"] {
+            let (name, value) = (format!("own {i}"), format!("{kind} {i}"));
+            write(d, kind, &name, 0, &value, true);
+            expected.insert(format!("{kind}/{name}/0"), value);
+        }
+    }
+    let (mut t, _) = space(&[&devices[0], &devices[1], &devices[2]]).await;
+    for step in 0..40 {
+        let i = r.below(3);
+        let d = &devices[i];
+        match r.below(10) {
+            0..=4 => {
+                // One device writes each column, so who wrote last is never
+                // a matter of clocks; the rows are everybody's.
+                let (kind, name, columns) = match r.below(6) {
+                    0 => ("account", HOME.to_owned(), 3),
+                    1 | 2 => ("signature", format!("own {}", r.below(3)), 3),
+                    3 | 4 => ("template", format!("own {}", r.below(3)), 2),
+                    _ => ("setting", format!("appearance.test{i}"), 1),
+                };
+                let column = if columns == 1 { 0 } else { i.min(columns - 1) };
+                if columns == 2 && i == 2 {
+                    continue;
+                }
+                let value = format!("#{step:06}");
+                if write(d, kind, &name, column, &value, false) {
+                    log.push(format!("{step}: {i} writes {kind}/{name}/{column}"));
+                    expected.insert(format!("{kind}/{name}/{column}"), value);
+                }
+            }
+            5 => {
+                let kind = ["signature", "template"][r.below(2)];
+                let (name, value) = (format!("new {step}"), format!("#{step:06}"));
+                write(d, kind, &name, 0, &value, true);
+                log.push(format!("{step}: {i} makes {kind}/{name}"));
+                expected.insert(format!("{kind}/{name}/0"), value);
+            }
+            6 => {
+                let made: Vec<String> = expected
+                    .keys()
+                    .filter(|k| k.contains("/new "))
+                    .cloned()
+                    .collect();
+                if let Some(key) = (!made.is_empty()).then(|| made[r.below(made.len())].clone()) {
+                    let parts: Vec<&str> = key.split('/').collect();
+                    if rows(d).contains_key(&key) {
+                        delete(d, parts[0], parts[1]);
+                        log.push(format!("{step}: {i} deletes {}/{}", parts[0], parts[1]));
+                        expected.remove(&key);
+                        deleted.push(key);
+                    }
+                }
+            }
+            7 => {
+                log.push(format!("{step}: {i} looks"));
+                d.note();
+            }
+            8 => {
+                // A round that can't write.
+                log.push(format!("{step}: {i} fails to write"));
+                d.note();
+                let mut broken = Broken(t.clone());
+                let _ =
+                    space_sync::round(&mut broken, &d.store, d.secrets(), &d.me, Some(HOME)).await;
+            }
+            _ => {
+                log.push(format!("{step}: {i} syncs"));
+                d.note();
+                assert_eq!(d.round(&mut t).await.refused, 0);
+            }
+        }
+        tick().await;
+    }
+    settle(&mut t, &devices).await;
+    let story = || format!("seed {seed}:\n{}", log.join("\n"));
+    let all: Vec<Rows> = devices.iter().map(rows).collect();
+    assert_eq!(all[0], all[1], "{}", story());
+    assert_eq!(all[0], all[2], "{}", story());
+    for (k, v) in &expected {
+        assert_eq!(all[0].get(k), Some(v), "{k}, {}", story());
+    }
+    for k in &deleted {
+        assert_eq!(all[0].get(k), None, "{k} came back, {}", story());
+    }
+    for d in &devices {
+        d.note();
+        assert!(!d.round(&mut t).await.pushed, "{}", story());
+    }
+    assert_eq!(spaces(&t).len(), 1, "{}", story());
+}
+
+async fn settle(t: &mut Memory, devices: &[Dev]) {
+    for _ in 0..3 {
+        for d in devices {
+            d.note();
+            d.round(t).await;
+        }
+    }
+}
+
+/// Runs the seeds on a few threads: most of the time is waiting for the
+/// clock to move.
+fn run_all(seeds: std::ops::Range<u64>) {
+    let next = std::sync::atomic::AtomicU64::new(seeds.start);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| loop {
+                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if seed >= seeds.end {
+                    return;
+                }
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(run(seed));
+            });
+        }
+    });
+}
+
+#[test]
+fn whatever_the_order_nothing_is_lost_or_doubled() {
+    run_all(0..50);
+}
+
+/// The same with more orders: `cargo test --test space_random -- --ignored`.
+#[test]
+#[ignore]
+fn many_more_orders() {
+    run_all(1_000..1_150);
+}

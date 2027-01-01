@@ -706,12 +706,28 @@ async fn connect(account: &Account) -> Result<Remote, EngineError> {
 /// The mailbox that holds the space.
 async fn home() -> Result<(Remote, String), EngineError> {
     let email = setting(HOME)?.ok_or_else(|| EngineError::new(ErrorKind::NotLinked, "off"))?;
-    let account = reader()?
-        .accounts()?
-        .into_iter()
-        .find(|a| a.email.eq_ignore_ascii_case(&email))
+    let account = account_at(&email)?
         .ok_or_else(|| EngineError::new(ErrorKind::Other, "the space's account is gone"))?;
     Ok((connect(&account).await?, email))
+}
+
+fn account_at(email: &str) -> Result<Option<Account>, EngineError> {
+    Ok(reader()?
+        .accounts()?
+        .into_iter()
+        .find(|a| a.email.eq_ignore_ascii_case(email)))
+}
+
+/// The mailbox of `email`, where a note says the space went, when this
+/// device has that account and can go on with the space there.
+async fn followed(email: &str, me: &Me) -> Result<Option<Remote>, EngineError> {
+    let Some(account) = account_at(email)? else {
+        return Ok(None);
+    };
+    let mut there = connect(&account).await?;
+    let store = &engine()?.store;
+    let follows = space_sync::follows(&mut Folder::new(&mut there, email), store, me).await?;
+    Ok(follows.then_some(there))
 }
 
 /// Every account, calendar, and separate address-book password this device
@@ -1117,27 +1133,44 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
         )
         .await;
         if let Ok(Round::Moved(to)) = done {
-            // Another device moved the space: follow it there.
+            // Another device moved the space: follow it there, once it is
+            // seen there. A note that leads nowhere this device can go may
+            // be an old one, with the space still in this mailbox.
             clear_fingerprint();
-            set(HOME, &to)?;
-            match home().await {
-                Ok((next_imap, next_mailbox)) => {
-                    imap = next_imap;
-                    mailbox = next_mailbox;
-                    pre_fp = imap.space_fingerprint().await.ok().flatten();
-                    done = space_sync::round(
-                        &mut Folder::new(&mut imap, &mailbox),
-                        store,
-                        passwords()?,
-                        &me,
-                        Some(&mailbox),
-                    )
-                    .await;
-                }
+            let next = match followed(&to, &me).await {
+                Ok(next) => next,
                 Err(e) => {
                     record_error(e.kind);
                     return Err(e);
                 }
+            };
+            done = if let Some(there) = next {
+                set(HOME, &to)?;
+                imap = there;
+                mailbox = to;
+                pre_fp = imap.space_fingerprint().await.ok().flatten();
+                space_sync::round(
+                    &mut Folder::new(&mut imap, &mailbox),
+                    store,
+                    passwords()?,
+                    &me,
+                    Some(&mailbox),
+                )
+                .await
+            } else {
+                space_sync::round_here(
+                    &mut Folder::new(&mut imap, &mailbox),
+                    store,
+                    passwords()?,
+                    &me,
+                    Some(&mailbox),
+                )
+                .await
+            };
+            // Nothing is left here to go on with: Devices & sync says what
+            // is missing there (the account, or the space).
+            if let Ok(Round::Moved(to)) = &done {
+                set(HOME, to)?;
             }
         }
         match done {

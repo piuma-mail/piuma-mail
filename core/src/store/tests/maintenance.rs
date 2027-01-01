@@ -70,7 +70,7 @@ fn a_removed_account_leaves_at_once_and_goes_in_steps() {
     assert_ne!(again, a);
     // The sync space no longer carries it (nor what names it): the
     // other devices see it removed, not renamed.
-    let (rows, _) = store.space_rows(&[], false).unwrap();
+    let (rows, _) = store.space_rows(&[], None).unwrap();
     assert_eq!(rows["account"].len(), 2);
     assert!(rows["account"]
         .values()

@@ -73,7 +73,7 @@ fn msg(account: AccountId, uid: u32, at: i64, seen: bool) -> MessageSummary {
 
 /// Rows as the space carries them.
 fn space_rows_of(s: &Store) -> crate::space_merge::Tables {
-    s.space_rows(&[], false).unwrap().0
+    s.space_rows(&[], None).unwrap().0
 }
 
 /// One device's rows into another's, as a round of the space does.
