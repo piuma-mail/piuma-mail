@@ -592,6 +592,8 @@ impl Store {
                             // The space's version goes in on merge.
                             continue;
                         }
+                        // Made again: not the row it was before.
+                        local.base.remove(&key);
                         let s = local.tick(device, now_ms);
                         local.doc.entry(table.clone()).or_default().insert(
                             gid.clone(),
@@ -762,6 +764,12 @@ impl Store {
         // Which accounts go, and which wait, comes before any row does: a
         // row of an account that stays for now stays with it.
         let accounts = merged.get("account");
+        // Added again since its removal: it stays, without the rows removed
+        // with it.
+        let back = |gid: &String| accounts.and_then(|t| t.get(gid)).is_some_and(|r| !r.del);
+        local.removing.retain(|gid| !back(gid));
+        local.confirmed.retain(|gid| !back(gid));
+        local.held.retain(|gid, _| !back(gid));
         let going: BTreeSet<String> = accounts
             .into_iter()
             .flatten()
@@ -850,12 +858,6 @@ impl Store {
                     || local.catchup.contains(&key);
                 if !wanted {
                     continue;
-                }
-                if spec.table == "account" {
-                    // Written again since its removal: it stays.
-                    local.removing.remove(gid);
-                    local.confirmed.remove(gid);
-                    local.held.remove(gid);
                 }
                 let mut values: Vec<(String, rusqlite::types::Value)> = Vec::new();
                 let mut ok = true;

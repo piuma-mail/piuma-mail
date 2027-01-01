@@ -953,6 +953,11 @@ async fn settle(
     hydrate(&mut local.doc, &remote.content.tables);
     let mut merged = local.doc.clone();
     let won = space_merge::merge(&mut merged, &remote.content.tables);
+    // What changed here in those rows lost to the space's version: there
+    // is nothing left to tell from what they were.
+    for (table, gid) in &won {
+        local.base.remove(&Local::key(table, gid));
+    }
     let horizon = space_merge::horizon(
         remote.content.devices.iter().map(|d| d.last_seen),
         effective_now_ms,
@@ -1086,18 +1091,31 @@ pub async fn round_here(
     round_in(t, store, secrets, me, home, false).await
 }
 
+/// What a mailbox a note leads to holds for this device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follow {
+    /// A copy of the space this device takes, or one that says, with
+    /// proof, that this device was unlinked or must be linked again.
+    Here,
+    /// Another note: the space went on to this address's mailbox.
+    Moved(String),
+    /// No space this device can go on with. It must not write there: the
+    /// mailbox may hold somebody else's.
+    No,
+}
+
 /// Whether this device can go on with the space in `t`, where a note says
-/// it was moved: it holds a copy this device takes, or one that says, with
-/// proof, that this device was unlinked or must be linked again.
-pub async fn follows(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Result<bool> {
+/// it was moved. Nothing is taken in or written.
+pub async fn follows(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Result<Follow> {
     let local = lock(store).space_local()?;
     let notes = t.notes().await?;
-    if moved_to(&notes).is_some() {
-        return Ok(false);
+    if let Some(to) = moved_to(&notes) {
+        return Ok(Follow::Moved(to));
     }
     Ok(match open_notes(&notes, me, &local) {
-        Ok(opened) => !opened.rewrite,
-        Err(e) => matches!(e, SyncError::Unlinked(_) | SyncError::Conflict(_)),
+        Ok(opened) if !opened.rewrite => Follow::Here,
+        Err(SyncError::Unlinked(_) | SyncError::Conflict(_)) => Follow::Here,
+        _ => Follow::No,
     })
 }
 

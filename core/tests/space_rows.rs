@@ -7,7 +7,7 @@ use piuma_core::outbox::Outgoing;
 use piuma_core::signature::Signature;
 use piuma_core::smtp::{ready, Draft};
 use piuma_core::space::Note;
-use piuma_core::space_sync::{self, Memory, Round, Transport};
+use piuma_core::space_sync::{self, Follow, Memory, Round, Transport};
 use piuma_core::store::MessageTemplate;
 use piuma_core::AccountId;
 
@@ -564,7 +564,10 @@ async fn a_write_racing_a_move_does_not_split_the_space() {
         matches!(&r, Round::Moved(to) if to == WORK),
         "B stayed on the old mailbox: {r:?}"
     );
-    assert!(space_sync::follows(&mut to, &b.store, &b.me).await.unwrap());
+    assert_eq!(
+        space_sync::follows(&mut to, &b.store, &b.me).await.unwrap(),
+        Follow::Here
+    );
     a.set("appearance.theme", "dark");
     rounds(&mut to, &[&b, &a]).await;
     for d in [&a, &b] {
@@ -592,17 +595,23 @@ async fn an_old_note_of_a_move_takes_nobody_away() {
     assert!(matches!(moved, Round::Moved(_)));
     // Nothing there, or a space of somebody else's.
     let mut there = Memory::new();
-    assert!(!space_sync::follows(&mut there, &a.store, &a.me)
-        .await
-        .unwrap());
+    assert_eq!(
+        space_sync::follows(&mut there, &a.store, &a.me)
+            .await
+            .unwrap(),
+        Follow::No
+    );
     let other = dev("Other");
     other.add(WORK);
     space_sync::create(&mut there, &other.store, other.secrets(), &other.me, false)
         .await
         .unwrap();
-    assert!(!space_sync::follows(&mut there, &a.store, &a.me)
-        .await
-        .unwrap());
+    assert_eq!(
+        space_sync::follows(&mut there, &a.store, &a.me)
+            .await
+            .unwrap(),
+        Follow::No
+    );
     for d in [&a, &b] {
         let r = space_sync::round_here(&mut t, &d.store, d.secrets(), &d.me, Some(HOME))
             .await
@@ -636,4 +645,112 @@ async fn a_space_made_where_one_moved_from_drops_the_note() {
         .snapshot()
         .iter()
         .all(|(_, n)| matches!(n, Note::Space(_))));
+}
+
+/// A mailbox the space left again says where to, so a device that missed
+/// both moves gets there.
+#[tokio::test]
+async fn a_space_moved_twice_is_followed_to_the_end() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+        d.add(WORK);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    let (mut second, mut third) = (Memory::new(), Memory::new());
+    space_sync::relocate(&mut t, &mut second, WORK, &a.store, &a.me)
+        .await
+        .unwrap();
+    space_sync::relocate(&mut second, &mut third, "c@posta.it", &a.store, &a.me)
+        .await
+        .unwrap();
+    assert_eq!(
+        space_sync::follows(&mut second, &b.store, &b.me)
+            .await
+            .unwrap(),
+        Follow::Moved("c@posta.it".into())
+    );
+    assert_eq!(
+        space_sync::follows(&mut third, &b.store, &b.me)
+            .await
+            .unwrap(),
+        Follow::Here
+    );
+}
+
+/// An account removed elsewhere, waiting here, then added again there
+/// without what it had: the removed rows go, and come back nowhere.
+#[tokio::test]
+async fn an_account_added_again_while_waiting_here_brings_no_removed_row_back() {
+    for waits in [true, false] {
+        let (a, b) = (dev("Mac"), dev("Pixel"));
+        for d in [&a, &b] {
+            d.add(HOME);
+            d.add(WORK);
+        }
+        let (mut t, _) = space(&[&a, &b]).await;
+        sign(&a, WORK, "Studio");
+        rounds(&mut t, &[&a, &b, &a]).await;
+        assert_eq!(signatures(&b), ["Studio"]);
+        if waits {
+            queue(&b, WORK);
+        }
+        a.remove(a.id(WORK).unwrap());
+        a.note();
+        a.round(&mut t).await;
+        // B says so, and doesn't carry it out yet.
+        let r = space_sync::round(&mut t, &b.store, b.secrets(), &b.me, Some(HOME)).await;
+        let Ok(Round::Done(r)) = r else {
+            panic!("expected a round")
+        };
+        assert_eq!(
+            (r.applied.held.len(), r.applied.remove.len()),
+            if waits { (1, 0) } else { (0, 1) }
+        );
+        tick().await;
+        a.add(WORK);
+        a.note();
+        a.round(&mut t).await;
+        rounds(&mut t, &[&b, &a, &b]).await;
+        for d in [&a, &b] {
+            assert!(d.id(WORK).is_some());
+            assert!(signatures(d).is_empty());
+        }
+    }
+}
+
+/// What a row was before a change that lost to its removal elsewhere says
+/// nothing about the row made again since.
+#[tokio::test]
+async fn a_row_made_again_is_not_told_from_the_one_removed() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    a.set("appearance.theme", "dark");
+    rounds(&mut t, &[&a, &b]).await;
+    b.set("appearance.theme", "light");
+    b.note();
+    tick().await;
+    let remove = |d: &Dev| {
+        d.store
+            .lock()
+            .unwrap()
+            .remove_setting("appearance.theme")
+            .unwrap()
+    };
+    remove(&a);
+    rounds(&mut t, &[&a, &b]).await;
+    assert!(space_sync::state(&b.store).unwrap().base.is_empty());
+    // Removed and made again here, before the space knew of a change.
+    a.set("appearance.theme", "dark");
+    rounds(&mut t, &[&a, &b]).await;
+    b.set("appearance.theme", "light");
+    b.note();
+    remove(&b);
+    b.note();
+    b.set("appearance.theme", "dark");
+    b.note();
+    assert!(space_sync::state(&b.store).unwrap().base.is_empty());
 }

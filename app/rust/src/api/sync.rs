@@ -12,7 +12,7 @@ use piuma_core::oauth::Stored;
 use piuma_core::pair_qr::{self, Invite, INVITE_TTL};
 use piuma_core::remote::Remote;
 use piuma_core::space::{self, Device, Key, Pairing, SpaceError};
-use piuma_core::space_sync::{self, Folder, Me, Round, SyncError};
+use piuma_core::space_sync::{self, Folder, Follow, Me, Round, SyncError};
 use piuma_core::store::{Held, SecretIn};
 use piuma_core::StoreError;
 use piuma_core::{Account, AccountId, AccountKind};
@@ -718,16 +718,37 @@ fn account_at(email: &str) -> Result<Option<Account>, EngineError> {
         .find(|a| a.email.eq_ignore_ascii_case(email)))
 }
 
-/// The mailbox of `email`, where a note says the space went, when this
-/// device has that account and can go on with the space there.
-async fn followed(email: &str, me: &Me) -> Result<Option<Remote>, EngineError> {
-    let Some(account) = account_at(email)? else {
-        return Ok(None);
-    };
-    let mut there = connect(&account).await?;
+/// Where following the notes of a space that moved came to.
+enum Followed {
+    /// The mailbox of this address, with a space this device goes on with.
+    There(Box<Remote>, String),
+    /// This address's, which isn't an account here.
+    NoAccount(String),
+    /// One with no space this device can go on with, which must not become
+    /// the one it writes to.
+    Nowhere,
+}
+
+/// How many moves are followed in one round.
+const MOVES: usize = 8;
+
+/// Follows the note that says the space went to `email`'s mailbox, and any
+/// it left there when it moved on.
+async fn followed(email: &str, me: &Me) -> Result<Followed, EngineError> {
     let store = &engine()?.store;
-    let follows = space_sync::follows(&mut Folder::new(&mut there, email), store, me).await?;
-    Ok(follows.then_some(there))
+    let mut email = email.to_owned();
+    for _ in 0..MOVES {
+        let Some(account) = account_at(&email)? else {
+            return Ok(Followed::NoAccount(email));
+        };
+        let mut there = connect(&account).await?;
+        match space_sync::follows(&mut Folder::new(&mut there, &email), store, me).await? {
+            Follow::Here => return Ok(Followed::There(Box::new(there), email)),
+            Follow::Moved(to) => email = to,
+            Follow::No => break,
+        }
+    }
+    Ok(Followed::Nowhere)
 }
 
 /// Every account, calendar, and separate address-book password this device
@@ -1144,10 +1165,14 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
                     return Err(e);
                 }
             };
-            done = if let Some(there) = next {
-                set(HOME, &to)?;
-                imap = there;
-                mailbox = to;
+            let missing = match &next {
+                Followed::NoAccount(email) => Some(email.clone()),
+                _ => None,
+            };
+            done = if let Followed::There(there, email) = next {
+                set(HOME, &email)?;
+                imap = *there;
+                mailbox = email;
                 pre_fp = imap.space_fingerprint().await.ok().flatten();
                 space_sync::round(
                     &mut Folder::new(&mut imap, &mailbox),
@@ -1167,10 +1192,12 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
                 )
                 .await
             };
-            // Nothing is left here to go on with: Devices & sync says what
-            // is missing there (the account, or the space).
-            if let Ok(Round::Moved(to)) = &done {
-                set(HOME, to)?;
+            // Nothing is left here to go on with, and the account it went to
+            // isn't on this device: Devices & sync asks for it. A mailbox
+            // that is here and holds no space of this device's never takes
+            // its place: the next round would write there.
+            if let (Ok(Round::Moved(_)), Some(email)) = (&done, missing) {
+                set(HOME, &email)?;
             }
         }
         match done {
@@ -1211,7 +1238,7 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
                 record_error(ErrorKind::NoSpace);
                 return Err(EngineError::new(
                     ErrorKind::NoSpace,
-                    "the space moved twice",
+                    "no space to follow where the note leads",
                 ));
             }
             Ok(Round::Newer) => {
