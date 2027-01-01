@@ -727,6 +727,16 @@ pub fn from_v1(
 
 // ---- What each device keeps ----------------------------------------------
 
+/// A row as it was before the changes made here that the space doesn't
+/// have yet, and the columns they touched: one changed and changed back is
+/// a change too, when the space got the first of the two.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Base {
+    pub row: Row,
+    #[serde(default)]
+    pub columns: BTreeSet<String>,
+}
+
 /// What this device keeps of the space, in its own database: the rows as
 /// last merged (passwords as digests), which of them are in its tables,
 /// its clock, and what it accepted last.
@@ -779,7 +789,7 @@ pub struct Local {
     /// ("table/gid"), as they were before the first of those changes: what
     /// tells the columns changed here from those another device changed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub base: BTreeMap<String, Row>,
+    pub base: BTreeMap<String, Base>,
     /// Whether this device ever merged: until then, what it holds joins
     /// the space without taking the place of what the space has.
     #[serde(default)]
@@ -873,7 +883,7 @@ impl Local {
             let Some((table, gid)) = key.split_once('/') else {
                 continue;
             };
-            let base = &self.base[&key];
+            let Base { row: base, columns } = &self.base[&key];
             let mine = self.doc.get(table).and_then(|t| t.get(gid));
             let Some(mine) = mine.filter(|m| !m.del) else {
                 // Removed here since.
@@ -890,7 +900,7 @@ impl Local {
             let mut v = theirs.v.clone();
             for (c, val) in &mine.v {
                 let before = base.v.get(c);
-                let here = before.is_some_and(|b| b != val);
+                let here = columns.contains(c);
                 let there = theirs.v.get(c) != before;
                 if !theirs.v.contains_key(c) || (here && (!there || mine.beats(theirs))) {
                     v.insert(c.clone(), val.clone());
@@ -912,7 +922,17 @@ impl Local {
                 self.base.remove(&key);
             } else {
                 // What changed here is told from the space's version now.
-                self.base.insert(key.clone(), theirs.clone());
+                let columns = row
+                    .v
+                    .iter()
+                    .filter(|(c, v)| theirs.v.get(*c).is_some_and(|t| t != *v))
+                    .map(|(c, _)| c.clone())
+                    .collect();
+                let base = Base {
+                    row: theirs.clone(),
+                    columns,
+                };
+                self.base.insert(key.clone(), base);
             }
             self.doc
                 .entry(table.to_owned())

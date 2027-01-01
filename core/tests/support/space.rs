@@ -273,3 +273,21 @@ impl Transport for Broken {
         self.0.remove(ids).await
     }
 }
+
+/// A folder that takes a note, whose answer never comes back.
+pub struct LosesAnswer(pub Memory);
+
+impl Transport for LosesAnswer {
+    async fn notes(&mut self) -> space_sync::Result<Vec<(String, Note)>> {
+        self.0.notes().await
+    }
+
+    async fn put(&mut self, n: &Note) -> space_sync::Result<()> {
+        self.0.put(n).await?;
+        Err(SyncError::NoSpace)
+    }
+
+    async fn remove(&mut self, ids: &[String]) -> space_sync::Result<()> {
+        self.0.remove(ids).await
+    }
+}

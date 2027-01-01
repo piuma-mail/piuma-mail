@@ -777,3 +777,30 @@ async fn a_space_moved_by_a_device_that_then_left_is_followed() {
     let r = b.round(&mut to).await;
     assert!(r.pushed && r.recovery_changed);
 }
+
+/// A change that reached the space though its answer got lost, then undone
+/// here: what it was before is a change too.
+#[tokio::test]
+async fn a_change_undone_after_a_lost_answer_stays_undone() {
+    let (a, b) = (dev("Mac"), dev("Pixel"));
+    for d in [&a, &b] {
+        d.add(HOME);
+    }
+    let (mut t, _) = space(&[&a, &b]).await;
+    rename(&b, "Before");
+    rounds(&mut t, &[&b, &a]).await;
+    rename(&b, "After");
+    b.note();
+    let mut lost = LosesAnswer(t.clone());
+    space_sync::round(&mut lost, &b.store, b.secrets(), &b.me, Some(HOME))
+        .await
+        .unwrap_err();
+    tick().await;
+    rename(&b, "Before");
+    recolor(&b, "#3451D1");
+    b.note();
+    rounds(&mut t, &[&b, &a, &b]).await;
+    for d in [&a, &b] {
+        assert_eq!(look(d), ("Before".into(), "#3451D1".into()));
+    }
+}

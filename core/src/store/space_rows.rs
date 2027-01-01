@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::senders::refile_inbox;
 use super::{from_json, to_json, Result, Store, StoreError};
-use crate::space_merge::{self, Key, Local, Row, Tables, SECRETS, SYNCED};
+use crate::space_merge::{self, Base, Key, Local, Row, Tables, SECRETS, SYNCED};
 use crate::AccountId;
 
 /// Where the space's bookkeeping is kept, in `space_state`.
@@ -553,7 +553,11 @@ impl Store {
                             // What the row was before the first change the
                             // space doesn't have yet: what the changes here
                             // are told from, next to another device's.
-                            local.base.entry(key.clone()).or_insert_with(|| p.clone());
+                            let base = local.base.entry(key.clone());
+                            let base = base.or_insert_with(|| Base {
+                                row: p.clone(),
+                                columns: BTreeSet::new(),
+                            });
                             let edited: Vec<(String, Value)> = row
                                 .v
                                 .iter()
@@ -563,6 +567,7 @@ impl Store {
                                 })
                                 .map(|(c, v)| (c.clone(), v.clone()))
                                 .collect();
+                            base.columns.extend(edited.iter().map(|(c, _)| c.clone()));
                             for (c, v) in missing {
                                 p.v.entry(c).or_insert(v);
                             }

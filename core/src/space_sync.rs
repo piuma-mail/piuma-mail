@@ -921,8 +921,8 @@ async fn settle(
             }
         }
     }
-    for row in local.base.values_mut() {
-        row.s.t = row.s.t.min(limit);
+    for base in local.base.values_mut() {
+        base.row.s.t = base.row.s.t.min(limit);
     }
     if local.clock.t > limit {
         local.clock.t = limit;
