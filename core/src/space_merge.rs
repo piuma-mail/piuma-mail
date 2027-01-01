@@ -234,6 +234,38 @@ pub fn horizon(last_seen: impl IntoIterator<Item = i64>, now_ms: i64) -> i64 {
         .max(now_ms - TOMBSTONE_MAX)
 }
 
+/// The name each live label of `labels` goes by on a device, where two
+/// can't share one (in any case): by global id, the first with a name
+/// keeps it and the others are "Work (2)", "Work (3)". `taken` are names
+/// of other labels here. The same on every device with the same labels.
+pub fn label_names(labels: &Table, taken: BTreeSet<String>) -> BTreeMap<String, String> {
+    let named = || {
+        labels
+            .iter()
+            .filter(|(_, r)| !r.del)
+            .filter_map(|(gid, r)| Some((gid, r.v.get("name")?.as_str()?)))
+    };
+    // As the table compares them: letters of ASCII in any case.
+    let mut taken: BTreeSet<String> = taken.iter().map(|n| n.to_ascii_lowercase()).collect();
+    let mut out = BTreeMap::new();
+    let mut others = Vec::new();
+    for (gid, name) in named() {
+        if taken.insert(name.to_ascii_lowercase()) {
+            out.insert(gid.clone(), name.to_owned());
+        } else {
+            others.push((gid, name));
+        }
+    }
+    for (gid, name) in others {
+        let free = (2..)
+            .map(|n| format!("{name} ({n})"))
+            .find(|n| taken.insert(n.to_ascii_lowercase()))
+            .expect("there is always a free number");
+        out.insert(gid.clone(), free);
+    }
+    out
+}
+
 /// Drops tombstones older than `horizon`, and passwords whose account or
 /// calendar is gone.
 pub fn compact(tables: &mut Tables, horizon: i64) {
@@ -790,6 +822,16 @@ pub struct Local {
     /// tells the columns changed here from those another device changed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub base: BTreeMap<String, Base>,
+    /// Notes of the folder this device replaced, or took what they held
+    /// from, that are still to be deleted there, by id, with their digest:
+    /// left out of every look, and deleted when it can.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub leftover: BTreeMap<String, String>,
+    /// Values this device's tables hold in place of the space's
+    /// ("table/gid", then by column), which they can't take: a label's
+    /// name another label has here. Never taken for a change made here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shown: BTreeMap<String, serde_json::Map<String, Value>>,
     /// Whether this device ever merged: until then, what it holds joins
     /// the space without taking the place of what the space has.
     #[serde(default)]

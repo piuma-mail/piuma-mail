@@ -6,9 +6,11 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use piuma_core::space::{self, Device, Key, Note};
+use piuma_core::outbox::Outgoing;
+use piuma_core::smtp::{ready, Draft};
+use piuma_core::space::{self, Device, Key, Note, Space};
 use piuma_core::space_sync::{self, Me, Memory, Report, Round, SyncError, Transport};
-use piuma_core::store::SecretIn;
+use piuma_core::store::{MessageTemplate, SecretIn};
 use piuma_core::{Account, AccountId, AccountKind, Security, Server, Store};
 
 pub const HOME: &str = "matteo@posta.it";
@@ -271,6 +273,87 @@ impl Transport for Broken {
 
     async fn remove(&mut self, ids: &[String]) -> space_sync::Result<()> {
         self.0.remove(ids).await
+    }
+}
+
+pub fn template(d: &Dev, name: &str) {
+    d.store
+        .lock()
+        .unwrap()
+        .save_message_template(&MessageTemplate {
+            id: 0,
+            name: name.into(),
+            subject: String::new(),
+            body: format!("{name} body"),
+        })
+        .unwrap();
+}
+
+pub fn templates(d: &Dev) -> Vec<String> {
+    let mut out: Vec<String> = d
+        .store
+        .lock()
+        .unwrap()
+        .message_templates()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    out.sort();
+    out
+}
+
+/// An email waiting in the outbox of `email`.
+pub fn queue(d: &Dev, email: &str) -> i64 {
+    let draft = Draft {
+        from_email: email.into(),
+        to: vec!["luca@example.org".into()],
+        subject: "Offer".into(),
+        body: "Here it is.".into(),
+        ..Draft::default()
+    };
+    let account = d.id(email).unwrap();
+    d.store
+        .lock()
+        .unwrap()
+        .queue_outgoing(
+            &Outgoing {
+                account,
+                ready: ready(&draft).unwrap(),
+                draft,
+                saved: None,
+                send_at: None,
+                undo: false,
+                redirect: false,
+            },
+            1_000,
+        )
+        .unwrap()
+}
+
+/// Replaces the stored copies with `space`, signed by `d`.
+pub async fn replace(t: &mut Memory, space: &Space, d: &Dev) {
+    let ids: Vec<String> = spaces(t).into_iter().map(|(id, _)| id).collect();
+    t.put(&Note::Space(space.seal(&d.me.device.id, &d.me.secret)))
+        .await
+        .unwrap();
+    t.remove(&ids).await.unwrap();
+}
+
+/// A folder that takes new notes and deletes none.
+pub struct KeepsAll(pub Memory);
+
+impl Transport for KeepsAll {
+    async fn notes(&mut self) -> space_sync::Result<Vec<(String, Note)>> {
+        self.0.notes().await
+    }
+
+    async fn put(&mut self, n: &Note) -> space_sync::Result<()> {
+        self.0.put(n).await
+    }
+
+    async fn remove(&mut self, _: &[String]) -> space_sync::Result<()> {
+        Err(SyncError::NoSpace)
     }
 }
 

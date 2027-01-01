@@ -265,6 +265,7 @@ impl From<SyncError> for EngineError {
             SyncError::Space(SpaceError::Newer) => ErrorKind::Outdated,
             SyncError::Conflict(_) => ErrorKind::Conflict,
             SyncError::IdentityLost => ErrorKind::Keychain,
+            SyncError::Store(StoreError::Unsent { .. }) => ErrorKind::Unsent,
             _ => ErrorKind::Other,
         };
         EngineError::new(kind, e.to_string())
@@ -1303,7 +1304,9 @@ pub async fn sync_now() -> Result<SyncRound, EngineError> {
 }
 
 /// "Remove it here too": an account another device removed, which waited
-/// here for mail, drafts or changes still to go, is removed now.
+/// here for mail, drafts or changes still to go, is removed now. Refused
+/// ([ErrorKind::Unsent]) while mail written in it hasn't gone
+/// (`account_unsent`): it goes on waiting.
 pub async fn sync_confirm_removal(account_id: i64) -> Result<(), EngineError> {
     run(async move {
         space_sync::confirm_removal(&engine()?.store, AccountId(account_id))?;
@@ -1576,6 +1579,17 @@ async fn join(account_id: i64, code: String, qr: bool) -> Result<Joined, EngineE
                 return Err(EngineError::new(ErrorKind::Expired, "cancelled"));
             }
             res = space_sync::wait_answer(&mut folder, &pairing, Duration::from_secs(2)) => res?,
+        };
+        // One step at a time from here on: a round that began before (this
+        // device was unlinked, say) ends first, or it would write what it
+        // knew over the space joined now. Waiting for the answer held
+        // nobody up.
+        let _one = tokio::select! {
+            biased;
+            _ = cancel_rx.wait_for(|&c| c) => {
+                return Err(EngineError::new(ErrorKind::Expired, "cancelled"));
+            }
+            one = ONE.lock() => one,
         };
         // Disarm cancellation atomically once applying starts so the store,
         // keychain, and `HOME` setting always finish together.
@@ -1882,6 +1896,72 @@ mod tests {
             .find(|h| h.account_id == id.0)
             .expect("the held account is listed");
         assert!(held.home);
+        let store = store().unwrap();
+        store.remove_setting(HOME).unwrap();
+        store.set_space_local(&Default::default()).unwrap();
+        store.remove_account(id).unwrap();
+    }
+
+    /// "Remove here" with mail still to go: refused, and the account goes
+    /// on waiting for the person.
+    #[test]
+    fn a_removal_with_unsent_mail_is_refused_and_still_waits() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        open_engine(":memory:".into()).unwrap();
+        let email = "sync.unsent.test@studio.it";
+        let id = store()
+            .unwrap()
+            .add_account(&Account {
+                id: AccountId(0),
+                name: "Studio".into(),
+                email: email.into(),
+                sender_name: "Matteo".into(),
+                color: "#3451D1".into(),
+                kind: AccountKind::Jmap {
+                    session_url: "https://jmap.studio.invalid/session".into(),
+                    username: "matteo".into(),
+                },
+            })
+            .unwrap();
+        let draft = piuma_core::smtp::Draft {
+            from_email: email.into(),
+            to: vec!["luca@example.org".into()],
+            subject: "Offer".into(),
+            body: "Here it is.".into(),
+            ..Default::default()
+        };
+        {
+            let store = store().unwrap();
+            store
+                .queue_outgoing(
+                    &piuma_core::outbox::Outgoing {
+                        account: id,
+                        ready: piuma_core::smtp::ready(&draft).unwrap(),
+                        draft,
+                        saved: None,
+                        send_at: None,
+                        undo: false,
+                        redirect: false,
+                    },
+                    space::now(),
+                )
+                .unwrap();
+            let mut local = store.space_local().unwrap();
+            local.held.insert(
+                piuma_core::space_merge::account_id(email),
+                Default::default(),
+            );
+            store.set_space_local(&local).unwrap();
+            store.set_setting(HOME, "home@studio.it").unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let refused = rt.block_on(sync_confirm_removal(id.0)).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Unsent);
+        let held = sync_info().unwrap().held;
+        assert!(held.iter().any(|h| h.account_id == id.0 && h.outbox == 1));
         let store = store().unwrap();
         store.remove_setting(HOME).unwrap();
         store.set_space_local(&Default::default()).unwrap();

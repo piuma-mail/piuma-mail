@@ -5,6 +5,7 @@ import 'package:piuma_mail/mail/demo_source.dart';
 import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/notify/notifier.dart';
+import 'package:piuma_mail/settings/account_page.dart';
 import 'package:piuma_mail/settings/settings_screen.dart';
 import 'package:piuma_mail/settings/sync_page.dart';
 
@@ -167,6 +168,40 @@ void main() {
       findsNothing,
     );
   });
+
+  for (final phone in [false, true]) {
+    testWidgets('${phone ? 'phone' : 'desktop'}: Remove here never takes '
+        'mail that has not gone', (tester) async {
+      final source = _Held(now: _now, synced: true, unsent: true);
+      await _settings(tester, phone: phone, demo: source);
+      Finder panel(String label) => find.descendant(
+        of: find.byType(RemoveAccountPanel),
+        matching: find.text(label),
+      );
+      final waits = find.text('matteo@studio.it was removed on another device');
+      await tester.ensureVisible(find.text('Remove here'));
+      await tester.tap(find.text('Remove here'));
+      await _settle(tester);
+      // The mail is listed; Cancel leaves the account waiting.
+      expect(panel('Quote for the Rossi kitchen'), findsOneWidget);
+      await tester.tap(panel('Cancel'));
+      await _settle(tester);
+      expect(find.byType(RemoveAccountPanel), findsNothing);
+      expect(source.removed, isEmpty);
+      expect(waits, findsOneWidget);
+      // Each sent or deleted, it goes.
+      await tester.tap(find.text('Remove here'));
+      await _settle(tester);
+      for (final m in await source.unsentMail(2)) {
+        await source.deleteUnsent(m);
+      }
+      await _settle(tester);
+      await tester.tap(panel('Remove'));
+      await _settle(tester);
+      expect(source.removed, [2]);
+      expect(waits, findsNothing);
+    });
+  }
 
   testWidgets('keeping an account removed elsewhere brings it back', (
     tester,
@@ -864,6 +899,7 @@ class _Held extends DemoMailSource {
     this.rollback = false,
     this.outdated = false,
     this.recoveryChanged = false,
+    super.unsent,
   });
 
   final bool rollback;
@@ -895,7 +931,10 @@ class _Held extends DemoMailSource {
   }
 
   @override
-  Future<void> confirmRemoval(int accountId) async => removed.add(accountId);
+  Future<void> confirmRemoval(int accountId) async {
+    if ((await unsentMail(accountId)).isNotEmpty) throw const UnsentMailLeft();
+    removed.add(accountId);
+  }
 
   @override
   Future<void> keepAccount(int accountId) async => kept.add(accountId);

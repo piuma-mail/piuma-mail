@@ -13,6 +13,7 @@ import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/route.dart';
 import '../widgets/bidi.dart';
+import 'account_page.dart' show askToRemoveAccount;
 
 /// Settings › Devices & sync, as on `SyncToApprove` (sync off) and
 /// `Groups` (sync on): where the encrypted space lives, the devices that
@@ -452,7 +453,7 @@ class _SyncPageState extends State<SyncPage> {
     });
     try {
       if (remove) {
-        await widget.source.confirmRemoval(h.accountId);
+        await _removeHere(h.accountId);
       } else {
         await widget.source.keepAccount(h.accountId);
       }
@@ -461,6 +462,30 @@ class _SyncPageState extends State<SyncPage> {
       if (mounted) setState(() => _error = _failure(e));
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Takes off this device an account another one removed. Mail written in
+  /// it that hasn't gone is never lost with it: it is listed to send or
+  /// delete first, and until then, or if the person says no, the account
+  /// goes on waiting here.
+  Future<void> _removeHere(int accountId) async {
+    while (true) {
+      try {
+        return await widget.source.confirmRemoval(accountId);
+      } on UnsentMailLeft {
+        final account = widget.source.accounts
+            .where((a) => a.id == accountId)
+            .firstOrNull;
+        if (account == null || !mounted) return;
+        final yes = await askToRemoveAccount(
+          context,
+          source: widget.source,
+          account: account,
+          phone: widget.phone,
+        );
+        if (!yes) return;
+      }
     }
   }
 

@@ -3564,7 +3564,8 @@ abstract class MailSource with ComposeExtras, TransferExtras {
   Future<void> exposedChanged() async {}
 
   /// "Remove it here too": an account another device removed, held here
-  /// because something still had to leave with it, goes now.
+  /// because something still had to leave with it, goes now. Refused
+  /// (throws [UnsentMailLeft]) while mail written in it hasn't gone.
   Future<void> confirmRemoval(int accountId) async {}
 
   /// "Keep it": an account another device removed stays, and comes back on

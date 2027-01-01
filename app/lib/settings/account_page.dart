@@ -289,23 +289,13 @@ class _AccountPageState extends State<AccountPage> {
   }
 
   Future<void> _remove() async {
-    final l = AppLocalizations.of(context);
-    final title = l.accountRemoveTitle(bidiArg(context, _account.name));
-    Widget panel(BuildContext context) => RemoveAccountPanel(
+    final yes = await askToRemoveAccount(
+      context,
       source: widget.source,
       account: _account,
-      title: title,
       phone: widget.phone,
     );
-    final yes = widget.phone
-        ? await showPiumaSheet<bool>(context, label: title, builder: panel)
-        : await showPiumaDialog<bool>(
-            context,
-            label: title,
-            width: 480,
-            builder: panel,
-          );
-    if (yes != true || !mounted) return;
+    if (!yes || !mounted) return;
     _saveTimer?.cancel();
     try {
       await widget.source.removeAccount(_account.id);
@@ -1146,6 +1136,34 @@ class _ServersFormState extends State<_ServersForm> {
       ),
     );
   }
+}
+
+/// Asks whether to take [account] off this device, in a dialog or on the
+/// phone a sheet, with the mail written in it that hasn't gone to send or
+/// delete first. Whether the person said yes.
+Future<bool> askToRemoveAccount(
+  BuildContext context, {
+  required MailSource source,
+  required MailAccount account,
+  bool phone = false,
+}) async {
+  final l = AppLocalizations.of(context);
+  final title = l.accountRemoveTitle(bidiArg(context, account.name));
+  Widget panel(BuildContext context) => RemoveAccountPanel(
+    source: source,
+    account: account,
+    title: title,
+    phone: phone,
+  );
+  final yes = phone
+      ? await showPiumaSheet<bool>(context, label: title, builder: panel)
+      : await showPiumaDialog<bool>(
+          context,
+          label: title,
+          width: 480,
+          builder: panel,
+        );
+  return yes ?? false;
 }
 
 /// The question before an account is removed, on the phone in a sheet and
