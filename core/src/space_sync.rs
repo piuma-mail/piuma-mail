@@ -580,21 +580,22 @@ fn open_copies(
         let (ca, cb) = (ca.expect("taken"), cb.expect("taken"));
         (ca.content.generation, &sa.signer).cmp(&(cb.content.generation, &sb.signer))
     });
-    // The copy this device had already taken, still there beside a newer one,
-    // says nothing new: whether the key must change is asked of the others,
-    // or devices that see each other's old copies would change it for ever.
-    let known = own.filter(|_| linked).map(SealedSpace::to_bytes);
-    let is_known = |i: usize| known.as_ref() == Some(&copies[i].0.to_bytes());
-    let mut rotate = verdict.rotate;
-    if rotate && top.is_some_and(|t| !is_known(t)) {
-        let fresh: Vec<_> = (0..copies.len())
-            .filter(|&i| !is_known(i))
-            .map(|i| copies[i])
-            .collect();
-        if fresh.len() < copies.len() {
-            rotate = space_trust::judge(trust, anchor, &fresh).rotate;
-        }
-    }
+    // A newest copy with the phrase in force, for members only, has the key
+    // made after the last of those who went: older copies with the key from
+    // before, which the folder may never delete, don't call for another, or
+    // devices would change it for ever.
+    let rotate_for = |top: usize| {
+        let space = |i: usize| copies[i].1.expect("taken");
+        let secrets = |i: usize| (space(i).content_key().0, space(i).content.recovery_sign());
+        let (key, phrase) = secrets(top);
+        verdict.state.recovery.as_ref() != Some(&phrase)
+            || verdict.accepted.iter().any(|&i| {
+                let (k, p) = secrets(i);
+                let outsider = copies[i].0.readers().any(|r| !members.contains_key(r));
+                (k == key && outsider) || (k != key && p == phrase)
+            })
+    };
+    let mut rotate = verdict.rotate && top.is_none_or(rotate_for);
     let own = own
         .filter(|_| linked)
         .and_then(|s| Some((s.clone(), opener.open(s).ok()?)));
@@ -646,15 +647,19 @@ fn open_copies(
             .log
             .iter()
             .any(|e| !space.content.log.contains(e));
+    let newest = space.content.tables.clone();
     for &i in &verdict.accepted {
         let other = copies[i].1.expect("taken");
         space.content.horizon = space.content.horizon.max(other.content.horizon);
         if Some(i) == top {
             continue;
         }
-        let before = space.content.tables.clone();
         space_merge::merge(&mut space.content.tables, &other.content.tables);
-        if space_merge::same(&before, &space.content.tables) {
+        // Against the newest alone: what another of them has too is in no
+        // written copy yet.
+        let mut both = newest.clone();
+        space_merge::merge(&mut both, &other.content.tables);
+        if space_merge::same(&newest, &both) {
             stale.extend(
                 ids.get_key_value(names[i])
                     .map(|(id, d)| (id.clone(), d.clone())),

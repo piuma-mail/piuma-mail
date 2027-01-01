@@ -484,11 +484,55 @@ async fn a_password_from_a_copy_not_merged_yet_is_not_lost() {
     }
 }
 
+/// The same with two copies by that device, the first of which goes while
+/// this one reads.
+#[tokio::test]
+async fn a_password_in_two_copies_is_read_from_the_one_left() {
+    let (d, mut t) = linked(&["Mac", "Pixel", "iPad"]).await;
+    let (a, b, c) = (&d[0], &d[1], &d[2]);
+    let mut other = fork(&t).await;
+    for i in 0..3 {
+        a.set("appearance.theme", &format!("theme {i}"));
+        a.note();
+        a.round(&mut t).await;
+    }
+    b.add("new@posta.it");
+    b.note();
+    b.round(&mut other).await;
+    let (_, first) = spaces(&other).pop().unwrap();
+    b.set("list.order", "oldest");
+    b.note();
+    b.round(&mut other).await;
+    let (_, second) = spaces(&other).pop().unwrap();
+    let mut early = Memory::new();
+    for n in [&second, &first] {
+        early.put(n).await.unwrap();
+    }
+    for (_, n) in spaces(&t) {
+        early.put(&n).await.unwrap();
+    }
+    let gone = early.snapshot()[0].0.clone();
+    let mut broken = Broken(early.clone());
+    space_sync::round(&mut broken, &c.store, c.secrets(), &c.me, Some(HOME))
+        .await
+        .unwrap_err();
+    early.remove(&[gone]).await.unwrap();
+    c.round(&mut early).await;
+    assert_eq!(c.password("new@posta.it").unwrap(), "pw-new@posta.it");
+}
+
 #[tokio::test]
 async fn a_folder_that_deletes_nothing_does_not_change_the_key_for_ever() {
     for leaves in [false, true] {
         let (d, t) = linked(&["Mac", "Pixel", "iPad", "Desk"]).await;
         let mut keeps = KeepsAll(t.clone());
+        // A copy from before that the others never took is there as well.
+        d[0].set("appearance.theme", "dark");
+        d[0].note();
+        let (store, me) = (&d[0].store, &d[0].me);
+        space_sync::round(&mut keeps, store, d[0].secrets(), me, Some(HOME))
+            .await
+            .unwrap();
         if leaves {
             space_sync::leave(&mut keeps, &d[1].store, &d[1].me)
                 .await
