@@ -210,7 +210,8 @@ mixin _EngineLists on _EngineState {
 
   @override
   Future<List<MailRow>> conversation(MailRow row) async {
-    if (!row.isConversation) return [row];
+    // A row on its own may have had answers since it was listed.
+    if (row.thread.isEmpty) return [row];
     final rows = await engine.conversation(
       accountId: row.accountId,
       thread: row.thread,
