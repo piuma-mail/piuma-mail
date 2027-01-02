@@ -276,6 +276,11 @@ async fn a_late_copy_merged_by_others_is_no_warning() {
         .await
         .unwrap();
     assert_eq!(spaces(&t).len(), 3);
+    // Nor after a round that couldn't write.
+    let mut broken = Broken(t.clone());
+    space_sync::round(&mut broken, &a.store, a.secrets(), &a.me, Some(HOME))
+        .await
+        .unwrap_err();
     assert_eq!(a.round(&mut t).await.refused, 0);
     assert_eq!(a.get("list.order").as_deref(), Some("oldest"));
     assert_eq!(theme(b).as_deref(), Some("light"));
@@ -372,6 +377,35 @@ async fn a_copy_seen_is_remembered_for_every_linked_device() {
         with_c.put(n).await.unwrap();
     }
     assert_eq!(a.round(&mut with_c).await.refused, 1);
+}
+
+/// The same for a device that left and was linked again.
+#[tokio::test]
+async fn a_copy_seen_is_remembered_when_its_writer_comes_back() {
+    let d = ["Mac", "Pixel"].map(dev);
+    for d in &d {
+        d.add(HOME);
+    }
+    let (a, b) = (&d[0], &d[1]);
+    let (mut t, _) = space(&[a, b]).await;
+    b.set("list.order", "oldest");
+    rounds(&mut t, &[b]).await;
+    let old = spaces(&t);
+    rounds(&mut t, &[a]).await;
+    let phrase = space_sync::unlink(&mut t, &a.store, &b.me.device.id, &a.me)
+        .await
+        .unwrap()
+        .recovery
+        .phrase();
+    rounds(&mut t, &[a]).await;
+    let (store, me) = (&b.store, &b.me);
+    space_sync::recover(&mut t, &phrase, store, b.secrets(), me, Some(HOME))
+        .await
+        .unwrap();
+    for (_, n) in &old {
+        t.put(n).await.unwrap();
+    }
+    assert_eq!(a.round(&mut t).await.refused, 1);
 }
 
 /// An edit stamped after a row from a clock that ran ahead says nothing of

@@ -724,6 +724,15 @@ fn open_copies(
             rows.retain(|gid, r| r.s.t >= horizon || here.is_some_and(|h| h.contains_key(gid)));
         }
         space_merge::merge(&mut space.content.tables, &rows);
+        // Merged by another device already: like those above, it only goes.
+        let mut both = newest.clone();
+        space_merge::merge(&mut both, &rows);
+        if top.is_some() && space_merge::same(&newest, &both) {
+            stale.extend(
+                ids.get_key_value(names[i])
+                    .map(|(id, d)| (id.clone(), d.clone())),
+            );
+        }
         for d in &other.devices {
             match space.content.devices.iter_mut().find(|x| x.id == d.id) {
                 Some(x) => x.last_seen = x.last_seen.max(d.last_seen),
@@ -1237,9 +1246,12 @@ async fn settle(
             let known = local.seen.entry(id).or_insert(at);
             *known = at.max(*known);
         }
-        // Of those that still belong, listed in this copy or not.
-        let members = local.trust.state().members;
-        local.seen.retain(|id, _| members.contains_key(id));
+        // Listed in this copy or not, and of those that went too: one may be
+        // linked again.
+        let state = local.trust.state();
+        local
+            .seen
+            .retain(|id, _| state.members.contains_key(id) || state.removed.contains(id));
         local.outdated = outdated;
         local.conflict.clear();
         local.identity_lost = false;
