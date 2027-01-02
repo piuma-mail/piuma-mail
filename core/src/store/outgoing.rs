@@ -737,11 +737,14 @@ impl Store {
 
     /// The person asks to send a message of the outbox again now: waiting,
     /// refused or maybe sent, it goes back in the queue, due at once. Not
-    /// one a sender holds. Returns whether it was there to retry.
+    /// one being sent; one left unknown by a sender that died still names
+    /// it, and the person decides, as in [Self::take_outgoing]. Returns
+    /// whether it was there to retry.
     pub fn retry_outgoing(&self, id: i64) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE outbox SET state = 'queued', error = NULL, send_at = NULL, undo = 0
-              WHERE id = ?1 AND claim IS NULL AND state IN ('queued', 'refused', 'unknown')",
+            "UPDATE outbox SET state = 'queued', error = NULL, send_at = NULL, undo = 0,
+                    claim = NULL
+              WHERE id = ?1 AND state IN ('queued', 'refused', 'unknown')",
             params![id],
         )? == 1)
     }

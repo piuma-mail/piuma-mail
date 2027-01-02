@@ -417,7 +417,7 @@ pub fn resend(raw: &[u8], from: &str, to: &[String], at: i64, message_id: &str) 
     line(&mut out, "Resent-From", from);
     line(&mut out, "Resent-Date", &crate::space::rfc2822(at));
     line(&mut out, "Resent-To", &to.join(", "));
-    line(&mut out, "Resent-Message-ID", message_id);
+    line(&mut out, RESENT_MESSAGE_ID, message_id);
     let crlf = to_crlf(raw);
     let head_end = crlf
         .windows(4)
@@ -443,6 +443,23 @@ pub fn resend(raw: &[u8], from: &str, to: &[String], at: i64, message_id: &str) 
     out.extend_from_slice(body);
     out
 }
+
+/// The header of the message `raw` that holds the id it goes with:
+/// `Resent-Message-ID` for one built by [resend], whose own `Message-ID`
+/// is the original's, and `Message-ID` for any other.
+pub fn id_header(raw: &[u8], message_id: &str) -> &'static str {
+    let resent = crate::mbox::header_value(raw, RESENT_MESSAGE_ID);
+    if resent.as_deref() == Some(message_id.trim()) {
+        RESENT_MESSAGE_ID
+    } else {
+        MESSAGE_ID
+    }
+}
+
+/// See [id_header].
+pub const MESSAGE_ID: &str = "Message-ID";
+/// See [id_header].
+pub const RESENT_MESSAGE_ID: &str = "Resent-Message-ID";
 
 /// The bare address of `Name <a@b.c>` (or `a@b.c`), checked; None for
 /// text that isn't one.
@@ -837,5 +854,17 @@ mod tests {
         let id = new_message_id("me@studio.it");
         assert!(id.starts_with('<') && id.ends_with("@studio.it>"));
         assert_ne!(id, new_message_id("me@studio.it"));
+    }
+
+    #[test]
+    fn a_redirect_goes_with_its_own_id() {
+        let raw = b"From: a@x.it\r\nMessage-ID: <first@x.it>\r\n\r\nHi\r\n";
+        assert_eq!(id_header(raw, "<first@x.it>"), MESSAGE_ID);
+        let to = ["b@x.it".to_owned()];
+        let once = resend(raw, "me@x.it", &to, 0, "<one@x.it>");
+        assert_eq!(id_header(&once, "<one@x.it>"), RESENT_MESSAGE_ID);
+        // Redirected again: the last id, on top, is the one it goes with.
+        let twice = resend(&once, "me@x.it", &to, 0, "<two@x.it>");
+        assert_eq!(id_header(&twice, "<two@x.it>"), RESENT_MESSAGE_ID);
     }
 }

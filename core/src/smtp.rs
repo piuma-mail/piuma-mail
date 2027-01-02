@@ -207,6 +207,13 @@ pub struct Ready {
     pub raw: Vec<u8>,
 }
 
+impl Ready {
+    /// The header [Self::message_id] is in (see [crate::envelope::id_header]).
+    pub fn id_header(&self) -> &'static str {
+        crate::envelope::id_header(&self.raw, &self.message_id)
+    }
+}
+
 impl fmt::Debug for Ready {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ready")
@@ -1271,7 +1278,7 @@ pub async fn file_sent(smtp: &SmtpConfig, imap: &ImapConfig, ready: &Ready, retr
     let filed = async {
         let mut conn = Connection::open(imap).await?;
         let there = if retry {
-            conn.sent_has(&ready.message_id).await?
+            conn.sent_has(ready.id_header(), &ready.message_id).await?
         } else {
             None
         };

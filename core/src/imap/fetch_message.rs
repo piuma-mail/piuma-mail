@@ -246,9 +246,10 @@ impl Connection {
             .collect())
     }
 
-    /// The Sent folder when it holds a message with this Message-ID
-    /// (angle brackets or not), else None.
-    pub async fn sent_has(&mut self, message_id: &str) -> Result<Option<String>> {
+    /// The Sent folder when it holds a message with this id (angle
+    /// brackets or not) in `header` ([crate::envelope::id_header]), else
+    /// None.
+    pub async fn sent_has(&mut self, header: &str, message_id: &str) -> Result<Option<String>> {
         let id: String = message_id
             .trim()
             .trim_start_matches('<')
@@ -263,7 +264,7 @@ impl Connection {
         let session = self.session()?;
         session.examine(&folder).await?;
         let found = session
-            .uid_search(format!("HEADER Message-ID \"{id}\""))
+            .uid_search(format!("HEADER {header} \"{id}\""))
             .await?;
         Ok((!found.is_empty()).then_some(folder))
     }
