@@ -179,6 +179,9 @@ that pairing passes between devices (`core/src/space.rs`, `core/src/space_sync.r
 only ciphertext and timing; a device removed from the space stops receiving the key on the next round.
 A hostile server can delete or replay space messages: sync must stay safe (never decrypt to something
 the key did not sign) and only become stale.
+A space moved to another of the user's mailboxes leaves a note in the old one. The note is not signed, so
+it only says where to look: while the old mailbox still holds a copy, a device leaves it only once it has
+opened, in the new one, a copy it takes.
 
 ### App → report relay
 

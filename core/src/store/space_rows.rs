@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::senders::refile_inbox;
 use super::{from_json, to_json, Result, Store, StoreError};
-use crate::space_merge::{self, Key, Local, Row, Tables, SECRETS, SYNCED};
+use crate::space_merge::{self, Base, Key, Local, Row, Tables, SECRETS, SYNCED};
 use crate::AccountId;
 
 /// Where the space's bookkeeping is kept, in `space_state`.
@@ -95,6 +95,30 @@ fn columns(conn: &rusqlite::Connection, table: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// Whether an account another device removed waits for the person here:
+/// mail, drafts or changes are still to leave with it, or it holds the
+/// space (`home`).
+fn must_ask(conn: &rusqlite::Connection, account: i64, home: Option<&str>) -> Result<bool> {
+    let email: String =
+        conn.query_row("SELECT email FROM account WHERE id = ?1", [account], |r| {
+            r.get(0)
+        })?;
+    if home.is_some_and(|h| h.eq_ignore_ascii_case(&email)) {
+        return Ok(true);
+    }
+    for t in ["outbox", "draft_waiting", "pending_change"] {
+        let waiting: bool = conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {t} WHERE account = ?1)"),
+            [account],
+            |r| r.get(0),
+        )?;
+        if waiting {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Store {
     /// What this device keeps of the space; empty before the first round.
     pub fn space_local(&self) -> Result<Local> {
@@ -145,12 +169,15 @@ impl Store {
 
     /// The synced rows here, as the space carries them, with their rowids.
     /// `secrets` are passwords by account address, or by
-    /// `secret:calendar-<id>`. On the first look (`first`), rows not yet
-    /// named take the name the old format gave them.
+    /// `secret:calendar-<id>`. A row not yet named takes the name of a row
+    /// in `joining` (the space, on the first look of a device that joins it)
+    /// with the same content, each name once: the same row, from an earlier
+    /// stay or made alike on both. Any other gets a name of its own, never
+    /// one made from its local id, which a different row elsewhere may have.
     pub(crate) fn space_rows(
         &self,
         secrets: &[(String, String)],
-        first: bool,
+        joining: Option<&Tables>,
     ) -> Result<(Tables, Index)> {
         let mut out = Tables::new();
         let mut index = Index::new();
@@ -200,6 +227,8 @@ impl Store {
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             drop(stmt);
             let mut seen = HashMap::new();
+            let mut taken: BTreeSet<String> = mapped.values().cloned().collect();
+            let theirs = joining.and_then(|t| t.get(spec.table));
             'rows: for (rowid, mut v) in rows {
                 if spec.table == "account" && removing.contains(&rowid) {
                     continue;
@@ -235,11 +264,16 @@ impl Store {
                     Key::Mapped => match mapped.get(&rowid) {
                         Some(g) => g.clone(),
                         None => {
-                            let g = if first {
-                                space_merge::v1_id(spec.table, rowid)
-                            } else {
-                                space_merge::new_id()
-                            };
+                            let g = theirs
+                                .into_iter()
+                                .flatten()
+                                .find(|(g, r)| {
+                                    !r.del
+                                        && !taken.contains(*g)
+                                        && space_merge::same_content(&r.v, &v)
+                                })
+                                .map_or_else(space_merge::new_id, |(g, _)| g.clone());
+                            taken.insert(g.clone());
                             self.conn.execute(
                                 "INSERT OR REPLACE INTO space_map (tbl, local, gid)
                                  VALUES (?1, ?2, ?3)",
@@ -350,12 +384,12 @@ impl Store {
     /// here. Passwords are compared by `digest(gid, value)`; their removal
     /// is never inferred (an account's removal removes them). A change made
     /// here goes on top of the newest version `remote` (the space) has of
-    /// the row. Before the first merge, rows the space already has are left
-    /// to it. With `stale_before` (this device last merged before the
-    /// space's horizon), a row stamped before it that the space no longer
-    /// has was removed elsewhere, its tombstone dropped since: it is
-    /// removed here too, not written back. Returns whether anything
-    /// changed.
+    /// the row ([Local::rebase]). Before the first merge, rows the space
+    /// already has are left to it. With `stale_before` (this device last
+    /// merged before the space's horizon), a row stamped before it that
+    /// the space no longer has was removed elsewhere, its tombstone dropped
+    /// since: it is removed here too, not written back. Returns whether
+    /// anything changed.
     #[allow(clippy::too_many_arguments)]
     pub fn space_scan(
         &mut self,
@@ -368,7 +402,7 @@ impl Store {
         stale_before: Option<i64>,
     ) -> Result<bool> {
         let adopt = remote.filter(|_| !local.started);
-        let (rows, _) = self.space_rows(secrets, !local.started)?;
+        let (rows, _) = self.space_rows(secrets, adopt)?;
         // Accounts whose removal waits (for the person, or to be carried
         // out), with their password and rows: neither stamped nor removed.
         let held_accounts: BTreeSet<String> = local
@@ -392,6 +426,13 @@ impl Store {
                     .flat_map(|a| [Local::key("account", a), Local::key(SECRETS, a)]),
             )
             .collect();
+        // Their passwords, and their other rows whose removal came in with
+        // the account's, wait as they are.
+        let waits = |table: &str, gid: &str, row: &Row, prev: Option<&Row>| {
+            (table == SECRETS || prev.is_some_and(|p| p.del))
+                && space_merge::owner(table, gid, &row.v, &rows)
+                    .is_some_and(|a| held_accounts.contains(&a))
+        };
         // Columns an update added: their values come from the space, not
         // from the defaults here.
         let mut fresh: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -416,15 +457,14 @@ impl Store {
             for (gid, row) in table_rows {
                 let key = Local::key(table, gid);
                 present.insert(key.clone());
-                if held.contains(&key)
-                    || (table == SECRETS
-                        && space_merge::contacts_secret_account(gid)
-                            .is_some_and(|a| held_accounts.contains(a)))
-                {
+                if held.contains(&key) {
                     continue;
                 }
                 let doc = local.doc.entry(table.clone()).or_default();
                 let prev = doc.get(gid).cloned();
+                if waits(table, gid, row, prev.as_ref()) {
+                    continue;
+                }
                 if table == SECRETS {
                     // A secret that came in from the space and hasn't been
                     // durably confirmed in this device's keychain yet: skip
@@ -510,9 +550,14 @@ impl Store {
                             .map(|(c, v)| (c.clone(), v.clone()))
                             .collect();
                         if differs {
-                            // Only the columns changed here go on top of the
-                            // newest version known, which keeps what another
-                            // device (or a newer version) changed beside them.
+                            // What the row was before the first change the
+                            // space doesn't have yet: what the changes here
+                            // are told from, next to another device's.
+                            let base = local.base.entry(key.clone());
+                            let base = base.or_insert_with(|| Base {
+                                row: p.clone(),
+                                columns: BTreeSet::new(),
+                            });
                             let edited: Vec<(String, Value)> = row
                                 .v
                                 .iter()
@@ -522,12 +567,7 @@ impl Store {
                                 })
                                 .map(|(c, v)| (c.clone(), v.clone()))
                                 .collect();
-                            if let Some(newer) = remote
-                                .and_then(|r| r.get(table)?.get(gid))
-                                .filter(|r| !r.del && r.beats(&p))
-                            {
-                                p.v = newer.v.clone();
-                            }
+                            base.columns.extend(edited.iter().map(|(c, _)| c.clone()));
                             for (c, v) in missing {
                                 p.v.entry(c).or_insert(v);
                             }
@@ -557,6 +597,8 @@ impl Store {
                             // The space's version goes in on merge.
                             continue;
                         }
+                        // Made again: not the row it was before.
+                        local.base.remove(&key);
                         let s = local.tick(device, now_ms);
                         local.doc.entry(table.clone()).or_default().insert(
                             gid.clone(),
@@ -680,6 +722,9 @@ impl Store {
                 .insert(gid, Row::tombstone(s));
             changed = true;
         }
+        if let Some(remote) = remote {
+            changed |= local.rebase(remote, device, now_ms);
+        }
         local.unpushed |= changed;
         Ok(changed)
     }
@@ -717,12 +762,47 @@ impl Store {
         home: Option<&str>,
         digest: &dyn Fn(&str, &str) -> String,
     ) -> Result<Applied> {
-        let (_, mut index) = self.space_rows(&[], false)?;
+        let (mine, mut index) = self.space_rows(&[], None)?;
         let mut out = Applied::default();
         let tx = self.conn.transaction()?;
         let mut settings = false;
+        // Which accounts go, and which wait, comes before any row does: a
+        // row of an account that stays for now stays with it.
+        let accounts = merged.get("account");
+        // Added again since its removal: it stays, without the rows removed
+        // with it.
+        let back = |gid: &String| accounts.and_then(|t| t.get(gid)).is_some_and(|r| !r.del);
+        local.removing.retain(|gid| !back(gid));
+        local.confirmed.retain(|gid| !back(gid));
+        local.held.retain(|gid, _| !back(gid));
+        let going: BTreeSet<String> = accounts
+            .into_iter()
+            .flatten()
+            .filter(|(_, r)| r.del)
+            .map(|(gid, _)| gid.clone())
+            .chain(local.removing.iter().cloned())
+            .collect();
+        for gid in &going {
+            let Some(&rowid) = index.get(&Local::key("account", gid)) else {
+                continue;
+            };
+            if local.held.contains_key(gid) || local.confirmed.contains(gid) {
+                continue;
+            }
+            // One already on its way out is looked at again right before it
+            // goes: mail queued, a draft saved or a change made since the
+            // removal came in (or since a round that couldn't finish it)
+            // keeps it here, waiting for the person, like a removal that
+            // found them at once.
+            if must_ask(&tx, rowid, home)? {
+                local.removing.remove(gid);
+                local.held.insert(gid.clone(), BTreeSet::new());
+            } else {
+                local.removing.insert(gid.clone());
+            }
+        }
         // Removals first, last table first.
-        for spec in SYNCED.iter().rev() {
+        for spec in SYNCED.iter().rev().filter(|s| s.table != "account") {
             let Some(rows) = merged.get(spec.table) else {
                 continue;
             };
@@ -731,60 +811,19 @@ impl Store {
                 let Some(&rowid) = index.get(&key) else {
                     continue;
                 };
-                if spec.table == "account" {
-                    if local.removing.contains(gid) || local.held.contains_key(gid) {
+                // A row of an account whose removal waits waits with it;
+                // one of an account about to go goes with the account.
+                let owner = mine
+                    .get(spec.table)
+                    .and_then(|t| t.get(gid))
+                    .and_then(|r| space_merge::owner(spec.table, gid, &r.v, &mine));
+                if let Some(owner) = owner {
+                    if let Some(rows) = local.held.get_mut(&owner) {
+                        rows.insert(key);
                         continue;
                     }
-                    let email: String =
-                        tx.query_row("SELECT email FROM account WHERE id = ?1", [rowid], |r| {
-                            r.get(0)
-                        })?;
-                    let waiting = |t: &str| -> Result<u32> {
-                        Ok(tx.query_row(
-                            &format!("SELECT COUNT(*) FROM {t} WHERE account = ?1"),
-                            [rowid],
-                            |r| r.get(0),
-                        )?)
-                    };
-                    let is_home = home.is_some_and(|h| h.eq_ignore_ascii_case(&email));
-                    let busy =
-                        waiting("outbox")? + waiting("draft_waiting")? + waiting("pending_change")?;
-                    if is_home || busy > 0 {
-                        local.held.entry(gid.clone()).or_default();
-                    } else {
-                        local.removing.insert(gid.clone());
-                    }
-                    continue;
-                }
-                // A row of an account whose removal waits waits with it.
-                let account = spec
-                    .refs
-                    .iter()
-                    .find(|(_, t)| *t == "account")
-                    .map(|(c, _)| *c);
-                if let Some(col) = account {
-                    let owner: Option<i64> = tx
-                        .query_row(
-                            &format!("SELECT {col} FROM {} WHERE rowid = ?1", spec.table),
-                            [rowid],
-                            |r| r.get(0),
-                        )
-                        .optional()?
-                        .flatten();
-                    let owner = owner.and_then(|id| {
-                        index
-                            .iter()
-                            .find(|(k, v)| **v == id && k.starts_with("account/"))
-                            .map(|(k, _)| k["account/".len()..].to_owned())
-                    });
-                    if let Some(owner) = owner {
-                        if let Some(rows) = local.held.get_mut(&owner) {
-                            rows.insert(key);
-                            continue;
-                        }
-                        if local.removing.contains(&owner) {
-                            continue;
-                        }
+                    if local.removing.contains(&owner) {
+                        continue;
                     }
                 }
                 tx.execute(
@@ -824,12 +863,6 @@ impl Store {
                     || local.catchup.contains(&key);
                 if !wanted {
                     continue;
-                }
-                if spec.table == "account" {
-                    // Written again since its removal: it stays.
-                    local.removing.remove(gid);
-                    local.confirmed.remove(gid);
-                    local.held.remove(gid);
                 }
                 let mut values: Vec<(String, rusqlite::types::Value)> = Vec::new();
                 let mut ok = true;
@@ -1053,34 +1086,6 @@ impl Store {
         if settings {
             // Newsletters may have been turned on or off on another device.
             refile_inbox(&tx)?;
-        }
-        // An account on its way out is looked at again right before it goes:
-        // mail queued, a draft saved or a change made since the removal came
-        // in (or since a round that couldn't finish it) keeps it here, waiting
-        // for the person, like a removal that found them at once.
-        for gid in local.removing.clone() {
-            if local.confirmed.contains(&gid) {
-                continue;
-            }
-            let Some(&rowid) = index.get(&Local::key("account", &gid)) else {
-                continue;
-            };
-            let email: String =
-                tx.query_row("SELECT email FROM account WHERE id = ?1", [rowid], |r| {
-                    r.get(0)
-                })?;
-            let mut busy = 0u32;
-            for t in ["outbox", "draft_waiting", "pending_change"] {
-                busy += tx.query_row(
-                    &format!("SELECT COUNT(*) FROM {t} WHERE account = ?1"),
-                    [rowid],
-                    |r| r.get::<_, u32>(0),
-                )?;
-            }
-            if busy > 0 || home.is_some_and(|h| h.eq_ignore_ascii_case(&email)) {
-                local.removing.remove(&gid);
-                local.held.entry(gid).or_default();
-            }
         }
         // What this device now knows of the space goes with what came in.
         let mut kept = local.clone();

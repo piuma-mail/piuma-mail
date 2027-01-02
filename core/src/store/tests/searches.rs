@@ -528,10 +528,10 @@ fn saved_searches_and_server_finds() {
 #[test]
 fn search_rows_stay_off_the_space() {
     let (store, _, w) = search_store();
-    let before = store.space_rows(&[], false).unwrap().0;
+    let before = store.space_rows(&[], None).unwrap().0;
     store.save_search("Quotes", "quote").unwrap();
     store.note_server_found(w, "INBOX", &[1], 7).unwrap();
-    let after = store.space_rows(&[], false).unwrap().0;
+    let after = store.space_rows(&[], None).unwrap().0;
     assert_eq!(
         serde_json::to_string(&before).unwrap(),
         serde_json::to_string(&after).unwrap()

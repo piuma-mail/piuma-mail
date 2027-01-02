@@ -10,235 +10,16 @@ use piuma_core::groups::AddressGroup;
 use piuma_core::outbox::Outgoing;
 use piuma_core::signature::Signature;
 use piuma_core::smtp::{ready, Draft};
-use piuma_core::space::{self, Device, Key, Note, Space};
+use piuma_core::space::{self, Key, Note, Space};
 use piuma_core::space_merge::{self, SCHEMA};
-use piuma_core::space_sync::{self, Me, Memory, Report, Round, SyncError, Transport};
+use piuma_core::space_sync::{self, Memory, Report, Round, SyncError, Transport};
 use piuma_core::store::SecretIn;
-use piuma_core::{Account, AccountId, AccountKind, Security, Server, Store};
+use piuma_core::Store;
 
-const HOME: &str = "matteo@posta.it";
-const WORK: &str = "matteo@studio.it";
+#[path = "support/space.rs"]
+mod devices;
 
-struct Dev {
-    store: Mutex<Store>,
-    me: Me,
-    /// Per-device keychain: account email or `secret:contacts-<id>` -> password.
-    keychain: Mutex<HashMap<String, String>>,
-}
-
-fn dev(name: &str) -> Dev {
-    let secret = Key::generate();
-    Dev {
-        store: Mutex::new(Store::open_in_memory().unwrap()),
-        me: Me {
-            device: Device {
-                id: space::new_device_id(),
-                name: name.into(),
-                kind: "laptop".into(),
-                last_seen: 0,
-                public: space::public_key(&secret),
-                sign: space::sign_public(&secret),
-            },
-            secret,
-        },
-        keychain: Mutex::new(HashMap::new()),
-    }
-}
-
-fn account(email: &str) -> Account {
-    let server = |host: &str, port| Server {
-        host: host.into(),
-        port,
-        security: Security::Tls,
-    };
-    Account {
-        id: AccountId(0),
-        name: email.split('@').next().unwrap().into(),
-        email: email.into(),
-        sender_name: "Matteo".into(),
-        color: "#E0782F".into(),
-        kind: AccountKind::Imap {
-            imap: server("imap.posta.it", 993),
-            smtp: server("smtp.posta.it", 465),
-            username: email.into(),
-        },
-    }
-}
-
-impl Dev {
-    fn add(&self, email: &str) -> AccountId {
-        let id = self
-            .store
-            .lock()
-            .unwrap()
-            .add_account(&account(email))
-            .unwrap();
-        self.keychain
-            .lock()
-            .unwrap()
-            .entry(email.to_owned())
-            .or_insert_with(|| format!("pw-{email}"));
-        id
-    }
-
-    fn set_password(&self, email: &str, pw: &str) {
-        self.keychain
-            .lock()
-            .unwrap()
-            .insert(email.to_owned(), pw.to_owned());
-    }
-
-    fn password(&self, email: &str) -> Option<String> {
-        self.keychain.lock().unwrap().get(email).cloned()
-    }
-
-    fn set_contacts_password(&self, account: AccountId, pw: &str) {
-        self.keychain
-            .lock()
-            .unwrap()
-            .insert(format!("secret:contacts-{}", account.0), pw.to_owned());
-    }
-
-    fn contacts_password(&self, account: AccountId) -> Option<String> {
-        self.keychain
-            .lock()
-            .unwrap()
-            .get(&format!("secret:contacts-{}", account.0))
-            .cloned()
-    }
-
-    fn id(&self, email: &str) -> Option<AccountId> {
-        self.store
-            .lock()
-            .unwrap()
-            .accounts()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.email == email)
-            .map(|a| a.id)
-    }
-
-    fn set(&self, key: &str, value: &str) {
-        self.store.lock().unwrap().set_setting(key, value).unwrap();
-    }
-
-    fn get(&self, key: &str) -> Option<String> {
-        self.store.lock().unwrap().setting(key).unwrap()
-    }
-
-    /// The passwords this device has, from its per-device keychain.
-    fn secrets(&self) -> Vec<(String, String)> {
-        let kc = self.keychain.lock().unwrap();
-        let accounts = self.store.lock().unwrap().accounts().unwrap();
-        let mut out = Vec::new();
-        for a in &accounts {
-            if let Some(pw) = kc.get(&a.email) {
-                out.push((a.email.clone(), pw.clone()));
-            }
-            let ckey = format!("secret:contacts-{}", a.id.0);
-            if let Some(pw) = kc.get(&ckey) {
-                out.push((ckey, pw.clone()));
-            }
-        }
-        out
-    }
-
-    /// Writes applied secrets to this device's keychain and confirms them.
-    fn apply_secrets(&self, secrets: &[SecretIn]) {
-        let accounts = self.store.lock().unwrap().accounts().unwrap();
-        let mut confirmed = Vec::new();
-        let mut kc = self.keychain.lock().unwrap();
-        for s in secrets {
-            match s {
-                SecretIn::Account {
-                    gid,
-                    digest,
-                    account,
-                    value,
-                } => {
-                    if let Some(a) = accounts.iter().find(|a| a.id == *account) {
-                        kc.insert(a.email.clone(), value.clone());
-                        confirmed.push((gid.clone(), digest.clone()));
-                    }
-                }
-                SecretIn::Contacts {
-                    gid,
-                    digest,
-                    account,
-                    value,
-                } => {
-                    kc.insert(format!("secret:contacts-{}", account.0), value.clone());
-                    confirmed.push((gid.clone(), digest.clone()));
-                }
-                SecretIn::Calendar { gid, digest, .. } => {
-                    confirmed.push((gid.clone(), digest.clone()));
-                }
-            }
-        }
-        drop(kc);
-        space_sync::confirm_secrets(&self.store, &confirmed).unwrap();
-    }
-
-    /// Stamps what changed here, as the app does a moment after a change.
-    fn note(&self) {
-        space_sync::dirty(&self.store, &self.secrets(), &self.me).unwrap();
-    }
-
-    async fn round(&self, t: &mut Memory) -> Report {
-        match space_sync::round(t, &self.store, self.secrets(), &self.me, Some(HOME))
-            .await
-            .unwrap()
-        {
-            Round::Done(r) => {
-                self.apply_secrets(&r.applied.secrets);
-                // Removals the merged state confirmed, as the app does.
-                for id in &r.applied.remove {
-                    self.store.lock().unwrap().remove_account(*id).unwrap();
-                }
-                *r
-            }
-            other => panic!("expected a round, got {other:?}"),
-        }
-    }
-}
-
-/// A space made by `a`, joined by the others with the recovery phrase.
-async fn space(devices: &[&Dev]) -> (Memory, Key) {
-    let mut t = Memory::new();
-    let a = devices[0];
-    let (recovery, _) = space_sync::create(&mut t, &a.store, a.secrets(), &a.me, false)
-        .await
-        .unwrap();
-    for d in &devices[1..] {
-        let report = space_sync::recover(
-            &mut t,
-            &recovery.phrase(),
-            &d.store,
-            d.secrets(),
-            &d.me,
-            Some(HOME),
-        )
-        .await
-        .unwrap();
-        d.apply_secrets(&report.applied.secrets);
-    }
-    for d in devices {
-        d.round(&mut t).await;
-    }
-    (t, recovery)
-}
-
-fn spaces(t: &Memory) -> Vec<(String, Note)> {
-    t.snapshot()
-        .into_iter()
-        .filter(|(_, n)| matches!(n, Note::Space(_)))
-        .collect()
-}
-
-async fn tick() {
-    // Stamps are milliseconds: two writes in a row get different ones.
-    tokio::time::sleep(Duration::from_millis(3)).await;
-}
+use devices::*;
 
 #[tokio::test]
 async fn changes_to_different_rows_on_two_devices_both_stay() {
@@ -708,15 +489,6 @@ async fn replace(t: &mut Memory, space: &Space, d: &Dev) {
     t.remove(&ids).await.unwrap();
 }
 
-/// A copy of what the folder holds, as another view of it.
-async fn fork(t: &Memory) -> Memory {
-    let mut m = Memory::new();
-    for (_, n) in t.snapshot() {
-        m.put(&n).await.unwrap();
-    }
-    m
-}
-
 fn linked(t: &Memory, d: &Dev) -> Vec<String> {
     let Some((_, Note::Space(s))) = spaces(t).pop() else {
         return Vec::new();
@@ -954,24 +726,6 @@ async fn a_device_away_past_the_horizon_brings_no_removed_row_back() {
     a.round(&mut t).await;
     assert_eq!(b.get("appearance.theme"), None);
     assert_eq!(a.get("appearance.theme"), None);
-}
-
-/// A folder that takes nothing new: the device stops between putting
-/// rows in and writing.
-struct Broken(Memory);
-
-impl Transport for Broken {
-    async fn notes(&mut self) -> space_sync::Result<Vec<(String, Note)>> {
-        self.0.notes().await
-    }
-
-    async fn put(&mut self, _: &Note) -> space_sync::Result<()> {
-        Err(SyncError::NoSpace)
-    }
-
-    async fn remove(&mut self, ids: &[String]) -> space_sync::Result<()> {
-        self.0.remove(ids).await
-    }
 }
 
 #[tokio::test]
