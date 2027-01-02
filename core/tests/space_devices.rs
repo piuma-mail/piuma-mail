@@ -698,9 +698,10 @@ fn long_ago(days: i64) -> i64 {
 fn away(d: &Dev, days: i64) {
     let s = d.store.lock().unwrap();
     let mut local = s.space_local().unwrap();
-    local.last_merge = long_ago(days);
+    let then = long_ago(days);
+    local.last_merge = then;
     for row in local.doc.values_mut().flat_map(|t| t.values_mut()) {
-        row.s.t = row.s.t.min(long_ago(days));
+        row.s.t = row.s.t.min(then);
     }
     s.set_space_local(&local).unwrap();
 }
