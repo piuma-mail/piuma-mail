@@ -1896,6 +1896,7 @@
   "awayOtherFilters": "Can't turn on alongside your existing filters. Turn them off on the server first.",
   "awayUnsupported": "This server no longer takes an away message.",
   "awayOffline": "Couldn't reach the server. Try again in a moment.",
+  "awayFailed": "Couldn’t show your away message.",
   "awayLineUntil": "Away message on for {account} until {date}",
   "@awayLineUntil": {"placeholders": {"account": {"type": "String"}, "date": {"type": "String"}}},
   "awayLineOn": "Away message on for {account}",

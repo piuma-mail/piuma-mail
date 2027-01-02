@@ -48,8 +48,8 @@ class _AwayPageState extends State<AwayPage> {
   /// then would put an empty one in its place.
   bool _loaded = false;
 
-  /// It couldn't be read.
-  bool _failed = false;
+  /// It couldn't be read: why, in words.
+  String? _failed;
   bool _on = false;
   DateTime? _start;
   DateTime? _end;
@@ -108,8 +108,13 @@ class _AwayPageState extends State<AwayPage> {
     final AwayMessage? m;
     try {
       m = await widget.source.awayMessage(widget.account.id);
-    } catch (_) {
-      if (mounted) setState(() => _failed = true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _failed = e is AwayUnreachableException
+            ? _l.awayOffline
+            : _l.awayFailed,
+      );
       return;
     }
     if (!mounted) return;
@@ -135,7 +140,7 @@ class _AwayPageState extends State<AwayPage> {
   }
 
   void _retry() {
-    setState(() => _failed = false);
+    setState(() => _failed = null);
     unawaited(_load());
   }
 
@@ -316,9 +321,10 @@ class _AwayPageState extends State<AwayPage> {
 
     final pickFrom = _loaded ? () => _pick(last: false) : null;
     final pickTo = _loaded ? () => _pick(last: true) : null;
-    final failed = _failed
-        ? LoadFailed(text: l.awayOffline, onRetry: _retry, phone: phone)
-        : null;
+    final failed = switch (_failed) {
+      final why? => LoadFailed(text: why, onRetry: _retry, phone: phone),
+      null => null,
+    };
 
     if (phone) {
       return Column(

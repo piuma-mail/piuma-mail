@@ -1395,6 +1395,7 @@
   "awayOtherFilters": "Non si può attivare insieme ai filtri che hai già. Disattivali prima sul server.",
   "awayUnsupported": "Questo server non accetta più una risposta automatica.",
   "awayOffline": "Server non raggiungibile. Riprova tra poco.",
+  "awayFailed": "Impossibile mostrare la tua risposta automatica.",
   "awayLineUntil": "Risposta automatica attiva per {account} fino a {date}",
   "awayLineOn": "Risposta automatica attiva per {account}",
   "awayTurnOff": "Disattiva",

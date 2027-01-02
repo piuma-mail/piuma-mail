@@ -286,12 +286,19 @@ void main() {
     ) async {
       final source = _SlowAway()..broken = true;
       await _page(tester, source, phone: phone);
+      expect(find.text('Couldn’t show your away message.'), findsOneWidget);
+      expect(find.byType(PiumaSwitch), findsNothing);
+      // A server that can't be reached is named as such.
+      source
+        ..broken = false
+        ..awayOffline.add(_work);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
       expect(
         find.text("Couldn't reach the server. Try again in a moment."),
         findsOneWidget,
       );
-      expect(find.byType(PiumaSwitch), findsNothing);
-      source.broken = false;
+      source.awayOffline.clear();
       await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
       expect(find.text('Try again'), findsNothing);

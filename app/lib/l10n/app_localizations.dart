@@ -8416,6 +8416,12 @@ abstract class AppLocalizations {
   /// **'Couldn\'t reach the server. Try again in a moment.'**
   String get awayOffline;
 
+  /// No description provided for @awayFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t show your away message.'**
+  String get awayFailed;
+
   /// No description provided for @awayLineUntil.
   ///
   /// In en, this message translates to:

@@ -5708,6 +5708,9 @@ class AppLocalizationsFr extends AppLocalizations {
       'Impossible de joindre le serveur. Réessayez dans un instant.';
 
   @override
+  String get awayFailed => 'Impossible d’afficher votre réponse d’absence.';
+
+  @override
   String awayLineUntil(String account, String date) {
     return 'Réponse d’absence active pour $account jusqu’au $date';
   }

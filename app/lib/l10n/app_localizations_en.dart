@@ -5664,6 +5664,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Couldn\'t reach the server. Try again in a moment.';
 
   @override
+  String get awayFailed => 'Couldn’t show your away message.';
+
+  @override
   String awayLineUntil(String account, String date) {
     return 'Away message on for $account until $date';
   }

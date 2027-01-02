@@ -1385,6 +1385,7 @@
   "awayOtherFilters": "Kann nicht zusammen mit deinen bestehenden Filtern eingeschaltet werden. Schalte sie zuerst auf dem Server aus.",
   "awayUnsupported": "Dieser Server nimmt keine Abwesenheitsnotiz mehr an.",
   "awayOffline": "Der Server war nicht erreichbar. Versuche es gleich noch einmal.",
+  "awayFailed": "Deine Abwesenheitsnotiz konnte nicht angezeigt werden.",
   "awayLineUntil": "Abwesenheitsnotiz für {account} aktiv bis {date}",
   "awayLineOn": "Abwesenheitsnotiz für {account} aktiv",
   "awayTurnOff": "Ausschalten",

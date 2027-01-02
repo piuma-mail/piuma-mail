@@ -32,7 +32,8 @@ mixin _EngineAway on _EngineState {
       if (e.kind == engine.ErrorKind.unreachable) {
         throw const AwayUnreachableException();
       }
-      return null;
+      // Null is only for a server that takes none.
+      rethrow;
     }
   }
 
