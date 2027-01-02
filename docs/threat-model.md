@@ -179,6 +179,10 @@ that pairing passes between devices (`core/src/space.rs`, `core/src/space_sync.r
 only ciphertext and timing; a device removed from the space stops receiving the key on the next round.
 A hostile server can delete or replay space messages: sync must stay safe (never decrypt to something
 the key did not sign) and only become stale.
+A copy older than the newest one a device took counts only when a linked device signed it and wrote it
+after the last that was seen of that device: a slow writer, not an old copy put back. Rows removed long
+enough ago for their removal to be forgotten don't come back with it. Any other older copy is refused, with
+a warning.
 A space moved to another of the user's mailboxes leaves a note in the old one. The note is not signed, so
 it only says where to look: while the old mailbox still holds a copy, a device leaves it only once it has
 opened, in the new one, a copy it takes.

@@ -10,8 +10,10 @@
 //! a copy count: whatever key sealed it and whatever generation it claims,
 //! its writer is not a member.
 //!
-//! A copy older than the newest one taken is refused too, and so is one
-//! that jumps too far ahead ([MAX_JUMP]).
+//! A copy older than the newest one taken is not taken by itself: it is
+//! looked at again when its writer, a linked device, wrote it after the
+//! last this device saw of it ([Verdict::older]), and refused otherwise. So
+//! is one that jumps too far ahead ([MAX_JUMP]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -129,7 +131,11 @@ pub enum Anchor<'a> {
 pub struct Verdict {
     /// Indexes of the copies taken.
     pub accepted: Vec<usize>,
-    /// Copies left out: older, or not signed by a member.
+    /// Indexes of the copies by a member that are older than the newest one
+    /// taken: not taken by themselves ([crate::space_sync] tells whether one
+    /// was written slowly, or is an old one put back).
+    pub older: Vec<usize>,
+    /// Copies left out: not signed by a member, or not to be believed.
     pub refused: u32,
     /// Copies by a device that left, carrying the entry that says so:
     /// their entries count, their rows don't, and they are no warning.
@@ -155,6 +161,7 @@ impl Verdict {
     fn none(trust: &Trust, refused: u32) -> Verdict {
         Verdict {
             accepted: Vec::new(),
+            older: Vec::new(),
             refused,
             left: 0,
             trust: trust.clone(),
@@ -328,6 +335,7 @@ pub fn judge(trust: &Trust, anchor: Anchor<'_>, copies: &[Stored<'_>]) -> Verdic
     }
     let members = &eval.state.members;
     let mut accepted = Vec::new();
+    let mut older = Vec::new();
     let mut refused = 0;
     let mut left = 0;
     for (i, c) in copies.iter().enumerate() {
@@ -341,6 +349,8 @@ pub fn judge(trust: &Trust, anchor: Anchor<'_>, copies: &[Stored<'_>]) -> Verdic
             .is_some_and(|m| sealed.signed_by(&m.sign));
         if signed && in_range {
             accepted.push(i);
+        } else if signed && sane(c) && g < floor {
+            older.push(i);
         } else if leaving(&eval, sealed) {
             left += 1;
         } else {
@@ -364,6 +374,7 @@ pub fn judge(trust: &Trust, anchor: Anchor<'_>, copies: &[Stored<'_>]) -> Verdic
             .any(|&i| copies[i].0.readers().any(|r| !members.contains_key(r)));
     Verdict {
         accepted,
+        older,
         refused,
         left,
         trust: Trust::adopt(&root, &eval, own, generation),

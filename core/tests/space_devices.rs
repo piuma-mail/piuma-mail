@@ -674,7 +674,8 @@ async fn a_clock_far_ahead_does_not_win_every_write() {
     }
     s.content.generation += 1;
     replace(&mut t, &s, &a).await;
-    // B changes the same setting afterwards: its change wins.
+    // B sees it, and changes the same setting afterwards: its change wins.
+    b.round(&mut t).await;
     tick().await;
     b.set("appearance.theme", "light");
     b.round(&mut t).await;
@@ -682,15 +683,11 @@ async fn a_clock_far_ahead_does_not_win_every_write() {
     for d in [&a, &b] {
         assert_eq!(d.get("appearance.theme").as_deref(), Some("light"));
     }
-    // No stamp in the space is far ahead any more.
+    // Its row stays stamped ahead, and moves nobody's clock.
     let limit = space_merge::now_ms() + space_merge::MAX_SKEW;
-    let s = open(&mut t, &a).await;
-    assert!(s
-        .content
-        .tables
-        .values()
-        .flat_map(|t| t.values())
-        .all(|r| r.s.t <= limit));
+    for d in [&a, &b] {
+        assert!(space_sync::state(&d.store).unwrap().clock.t <= limit);
+    }
 }
 
 fn long_ago(days: i64) -> i64 {
@@ -701,9 +698,10 @@ fn long_ago(days: i64) -> i64 {
 fn away(d: &Dev, days: i64) {
     let s = d.store.lock().unwrap();
     let mut local = s.space_local().unwrap();
-    local.last_merge = long_ago(days);
+    let then = long_ago(days);
+    local.last_merge = then;
     for row in local.doc.values_mut().flat_map(|t| t.values_mut()) {
-        row.s.t = row.s.t.min(long_ago(days));
+        row.s.t = row.s.t.min(then);
     }
     s.set_space_local(&local).unwrap();
 }
