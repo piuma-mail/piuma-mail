@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use piuma_core::signature::Signature;
-use piuma_core::space_sync::{self, Memory};
+use piuma_core::space_sync::{self, Memory, Round};
 use piuma_core::store::MessageTemplate;
 
 #[path = "support/space.rs"]
@@ -57,6 +57,9 @@ fn rows(d: &Dev) -> Rows {
     for t in s.message_templates().unwrap() {
         put(format!("template/{}/0", t.name), t.subject);
         put(format!("template/{}/1", t.name), t.body);
+    }
+    for l in s.labels().unwrap() {
+        put(format!("label/{}/0", l.keyword), l.name);
     }
     for i in 0..3 {
         let k = format!("appearance.test{i}");
@@ -115,6 +118,11 @@ fn write(d: &Dev, kind: &str, name: &str, column: usize, value: &str, make: bool
             *[&mut t.subject, &mut t.body][column] = value.to_owned();
             s.save_message_template(&t).unwrap();
         }
+        "label" => {
+            let labels = s.labels().unwrap();
+            let l = labels.iter().find(|l| l.keyword == name).unwrap();
+            s.update_label(l.id, value, &l.color).unwrap();
+        }
         _ => s.set_setting(name, value).unwrap(),
     }
     true
@@ -152,12 +160,36 @@ async fn run(seed: u64) {
             write(d, kind, &name, 0, &value, true);
             expected.insert(format!("{kind}/{name}/0"), value);
         }
+        // Two labels only it renames.
+        for which in ["a", "b"] {
+            let name = format!("own{i}{which}");
+            let l = d.store.lock().unwrap().add_label(&name, "").unwrap();
+            assert_eq!(l.keyword, name);
+            expected.insert(format!("label/{name}/0"), name);
+        }
     }
     let (mut t, _) = space(&[&devices[0], &devices[1], &devices[2]]).await;
     for step in 0..40 {
         let i = r.below(3);
         let d = &devices[i];
         match r.below(10) {
+            0..=4 if r.below(5) == 0 => {
+                let [a, b] = ["a", "b"].map(|w| format!("own{i}{w}"));
+                let [x, y] = [&a, &b].map(|n| expected[&format!("label/{n}/0")].clone());
+                if r.below(2) == 0 {
+                    log.push(format!("{step}: {i} renames {a}"));
+                    let value = format!("#{step:06}");
+                    write(d, "label", &a, 0, &value, false);
+                    expected.insert(format!("label/{a}/0"), value);
+                } else {
+                    log.push(format!("{step}: {i} swaps its labels' names"));
+                    write(d, "label", &a, 0, "swapping", false);
+                    write(d, "label", &b, 0, &x, false);
+                    write(d, "label", &a, 0, &y, false);
+                    expected.insert(format!("label/{a}/0"), y);
+                    expected.insert(format!("label/{b}/0"), x);
+                }
+            }
             0..=4 => {
                 // One device writes each column, so who wrote last is never
                 // a matter of clocks; the rows are everybody's.
@@ -205,12 +237,27 @@ async fn run(seed: u64) {
                 d.note();
             }
             8 => {
-                // A round that can't write.
-                log.push(format!("{step}: {i} fails to write"));
+                // A round that goes wrong: it can't write, the answer to
+                // what it wrote gets lost, or nothing is deleted.
                 d.note();
-                let mut broken = Broken(t.clone());
-                let _ =
-                    space_sync::round(&mut broken, &d.store, d.secrets(), &d.me, Some(HOME)).await;
+                let (store, pw) = (&d.store, d.secrets());
+                let how = r.below(3);
+                log.push(format!("{step}: {i} syncs badly ({how})"));
+                match how {
+                    0 => {
+                        let mut t = Broken(t.clone());
+                        let _ = space_sync::round(&mut t, store, pw, &d.me, Some(HOME)).await;
+                    }
+                    1 => {
+                        let mut t = LosesAnswer(t.clone());
+                        let _ = space_sync::round(&mut t, store, pw, &d.me, Some(HOME)).await;
+                    }
+                    _ => {
+                        let mut t = KeepsAll(t.clone());
+                        let r = space_sync::round(&mut t, store, pw, &d.me, Some(HOME)).await;
+                        assert!(matches!(r, Ok(Round::Done(r)) if r.refused == 0));
+                    }
+                }
             }
             _ => {
                 log.push(format!("{step}: {i} syncs"));

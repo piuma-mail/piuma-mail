@@ -185,6 +185,12 @@ async fn an_account_with_mail_waiting_to_go_is_not_removed_without_asking() {
     a.store.lock().unwrap().remove_account(w_a).unwrap();
     a.round(&mut t).await;
     assert_eq!(b.round(&mut t).await.applied.held.len(), 1);
+    // Once what waits went, or was deleted.
+    space_sync::confirm_removal(&b.store, w_b).unwrap_err();
+    let waiting = b.store.lock().unwrap().outbox(Some(w_b)).unwrap();
+    for m in waiting {
+        b.store.lock().unwrap().take_outgoing(m.id).unwrap();
+    }
     space_sync::confirm_removal(&b.store, w_b).unwrap();
     let r = b.round(&mut t).await;
     assert_eq!(r.applied.remove, [w_b]);
@@ -480,15 +486,6 @@ async fn open(t: &mut Memory, d: &Dev) -> Space {
     space_sync::open(t, &d.store, &d.me).await.unwrap()
 }
 
-/// Replaces the stored copies with `space`, signed by `d`.
-async fn replace(t: &mut Memory, space: &Space, d: &Dev) {
-    let ids: Vec<String> = spaces(t).into_iter().map(|(id, _)| id).collect();
-    t.put(&Note::Space(space.seal(&d.me.device.id, &d.me.secret)))
-        .await
-        .unwrap();
-    t.remove(&ids).await.unwrap();
-}
-
 fn linked(t: &Memory, d: &Dev) -> Vec<String> {
     let Some((_, Note::Space(s))) = spaces(t).pop() else {
         return Vec::new();
@@ -696,6 +693,21 @@ async fn a_clock_far_ahead_does_not_win_every_write() {
         .all(|r| r.s.t <= limit));
 }
 
+fn long_ago(days: i64) -> i64 {
+    space_merge::now_ms() - days * 86_400 * 1000
+}
+
+/// As if `d` had last synced `days` ago, with every row written by then.
+fn away(d: &Dev, days: i64) {
+    let s = d.store.lock().unwrap();
+    let mut local = s.space_local().unwrap();
+    local.last_merge = long_ago(days);
+    for row in local.doc.values_mut().flat_map(|t| t.values_mut()) {
+        row.s.t = row.s.t.min(long_ago(days));
+    }
+    s.set_space_local(&local).unwrap();
+}
+
 #[tokio::test]
 async fn a_device_away_past_the_horizon_brings_no_removed_row_back() {
     let (a, b) = (dev("Mac"), dev("Pixel"));
@@ -717,11 +729,11 @@ async fn a_device_away_past_the_horizon_brings_no_removed_row_back() {
     for table in s.content.tables.values_mut() {
         table.retain(|_, r| !r.del);
     }
-    s.content.horizon = space_merge::now_ms();
+    s.content.horizon = long_ago(35);
     s.content.generation += 1;
     replace(&mut t, &s, &a).await;
     // B comes back: it removes the setting instead of writing it back.
-    tick().await;
+    away(&b, 40);
     b.round(&mut t).await;
     a.round(&mut t).await;
     assert_eq!(b.get("appearance.theme"), None);
@@ -1006,12 +1018,12 @@ async fn rules_removed_past_the_horizon_do_not_come_back() {
     // B is away. The rule is removed, its tombstone compacted.
     let mut s = space_sync::open(&mut t, &a.store, &a.me).await.unwrap();
     s.content.tables.get_mut("rule").unwrap().remove("gone");
-    s.content.horizon = space_merge::now_ms();
+    s.content.horizon = long_ago(35);
     s.content.generation += 1;
     replace(&mut t, &s, &a).await;
 
     // Back, with a change of its own to write.
-    tick().await;
+    away(&b, 40);
     b.set("appearance.theme", "dark");
     b.note();
     assert!(b.round(&mut t).await.pushed);
@@ -1158,7 +1170,9 @@ async fn a_device_shown_only_the_removed_one_s_copy_drops_the_stranger_once_it_s
     forged.link(&x.me.device);
     forged.content.generation += 1;
     forge(&mut tb, &forged, &c, &[&a, &b, &c, &x]).await;
-    // B can't know better yet (the known limit of a hidden history).
+    // B can't know better yet (the known limit of a hidden history), and
+    // writes for the stranger too.
+    b.set("appearance.theme", "dark");
     b.round(&mut tb).await;
     assert!(readers(&tb).contains(&x.me.device.id));
     // As soon as it sees A's unlink, the stranger goes, and the key it got

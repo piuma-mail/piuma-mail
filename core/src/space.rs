@@ -1022,6 +1022,16 @@ impl Note {
         }
     }
 
+    /// What tells this note from any other, in hex.
+    pub fn digest(&self) -> String {
+        use sha2::Digest as _;
+        let mut h = sha2::Sha256::new();
+        h.update(self.tag().as_bytes());
+        h.update([0]);
+        h.update(self.payload());
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// The message to append to [FOLDER], from and to `mailbox`.
     pub fn to_message(&self, mailbox: &str, at: i64) -> Vec<u8> {
         let body = base64::engine::general_purpose::STANDARD.encode(self.payload());

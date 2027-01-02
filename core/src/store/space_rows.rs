@@ -402,7 +402,26 @@ impl Store {
         stale_before: Option<i64>,
     ) -> Result<bool> {
         let adopt = remote.filter(|_| !local.started);
-        let (rows, _) = self.space_rows(secrets, adopt)?;
+        let (mut rows, _) = self.space_rows(secrets, adopt)?;
+        // What the tables hold only because they can't take the space's
+        // value is no change: the space's stands.
+        for (key, shown) in &local.shown {
+            let Some((table, gid)) = key.split_once('/') else {
+                continue;
+            };
+            let theirs = local.doc.get(table).and_then(|t| t.get(gid));
+            let mine = rows.get_mut(table).and_then(|t| t.get_mut(gid));
+            let (Some(theirs), Some(mine)) = (theirs, mine) else {
+                continue;
+            };
+            for (col, here) in shown {
+                if mine.v.get(col) == Some(here) {
+                    if let Some(v) = theirs.v.get(col) {
+                        mine.v.insert(col.clone(), v.clone());
+                    }
+                }
+            }
+        }
         // Accounts whose removal waits (for the person, or to be carried
         // out), with their password and rows: neither stamped nor removed.
         let held_accounts: BTreeSet<String> = local
@@ -448,7 +467,11 @@ impl Store {
                     fresh.insert(spec.table.to_owned(), new);
                 }
             }
-            local.columns.insert(spec.table.to_owned(), now);
+            // Known once the space was asked: a look without it can't tell
+            // what it has in them.
+            if remote.is_some() || !local.columns.contains_key(spec.table) {
+                local.columns.insert(spec.table.to_owned(), now);
+            }
         }
         let mut changed = false;
         let mut present = BTreeSet::new();
@@ -786,7 +809,17 @@ impl Store {
             let Some(&rowid) = index.get(&Local::key("account", gid)) else {
                 continue;
             };
-            if local.held.contains_key(gid) || local.confirmed.contains(gid) {
+            if local.held.contains_key(gid) {
+                continue;
+            }
+            if local.confirmed.contains(gid) {
+                // Said by the person, but mail written since waits again.
+                if super::accounts::unsent_in(&tx, AccountId(rowid))? == (0, 0) {
+                    continue;
+                }
+                local.confirmed.remove(gid);
+                local.removing.remove(gid);
+                local.held.insert(gid.clone(), BTreeSet::new());
                 continue;
             }
             // One already on its way out is looked at again right before it
@@ -842,6 +875,42 @@ impl Store {
                 out.took = true;
             }
         }
+        // The labels' names here. Those that change all step aside first: two
+        // may be trading theirs.
+        let none = BTreeMap::new();
+        let labels = merged.get("label").unwrap_or(&none);
+        let was = |gid: &str| mine.get("label")?.get(gid)?.v.get("name")?.as_str();
+        let names_here = {
+            let unknown = |gid: &&String| labels.get(*gid).is_none_or(|r| r.del);
+            let taken = mine
+                .get("label")
+                .into_iter()
+                .flat_map(|t| t.keys())
+                .filter(unknown)
+                .filter(|gid| index.contains_key(&Local::key("label", gid)))
+                .filter_map(|gid| Some(was(gid)?.to_owned()))
+                .collect();
+            space_merge::label_names(labels, taken)
+        };
+        let mut renamed = BTreeSet::new();
+        for (gid, name) in &names_here {
+            if let Some(rowid) = index.get(&Local::key("label", gid)) {
+                if was(gid) != Some(name) {
+                    tx.execute(
+                        "UPDATE label SET name = char(1) || keyword WHERE rowid = ?1",
+                        [rowid],
+                    )?;
+                    renamed.insert(gid.clone());
+                }
+            }
+        }
+        for gid in &renamed {
+            tx.execute(
+                "UPDATE label SET name = ?2 WHERE rowid = ?1",
+                params![index[&Local::key("label", gid)], names_here[gid]],
+            )?;
+            out.took = true;
+        }
         // Then what is new or changed, first table first.
         for spec in SYNCED {
             let Some(rows) = merged.get(spec.table) else {
@@ -860,7 +929,11 @@ impl Store {
                 let key = Local::key(spec.table, gid);
                 let wanted = won.contains(&(spec.table.to_owned(), gid.clone()))
                     || !local.here.contains(&key)
-                    || local.catchup.contains(&key);
+                    || local.catchup.contains(&key)
+                    // A label's name told apart was set above.
+                    || local.shown.get(&key).is_some_and(|cols| {
+                        spec.table != "label" || cols.keys().any(|c| c != "name")
+                    });
                 if !wanted {
                     continue;
                 }
@@ -908,6 +981,12 @@ impl Store {
                 if !ok || values.is_empty() {
                     continue;
                 }
+                let name = names_here.get(gid).filter(|_| spec.table == "label");
+                if let Some(name) = name {
+                    for (_, v) in values.iter_mut().filter(|(c, _)| c == "name") {
+                        *v = name.clone().into();
+                    }
+                }
                 let names: Vec<&str> = values.iter().map(|(c, _)| c.as_str()).collect();
                 let done = match index.get(&key) {
                     Some(&rowid) => {
@@ -953,31 +1032,27 @@ impl Store {
                             spec.table,
                             names.join(", ")
                         );
-                        let mut done = tx
-                            .execute(&sql, rusqlite::params_from_iter(params.clone()))
-                            .map(|_| tx.last_insert_rowid());
-                        // Another label here has the name (by another
-                        // keyword): both stay, this one as "Work (2)".
-                        if done.is_err() && spec.table == "label" {
-                            if let Some(i) = names.iter().position(|n| *n == "name") {
-                                let base = row.v.get("name").and_then(Value::as_str).unwrap_or("");
-                                for n in 2..10 {
-                                    params[i] = format!("{base} ({n})").into();
-                                    done = tx
-                                        .execute(&sql, rusqlite::params_from_iter(params.clone()))
-                                        .map(|_| tx.last_insert_rowid());
-                                    if done.is_ok() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        done
+                        tx.execute(&sql, rusqlite::params_from_iter(params))
+                            .map(|_| tx.last_insert_rowid())
                     }
                 };
                 // A row this version can't take (a column it lacks a value
-                // for): it stays in the space, for a later version.
-                let Ok(rowid) = done else { continue };
+                // for): it stays in the space, for a later version. One that
+                // is here stays as it is, and doesn't count as changed here.
+                let Ok(rowid) = done else {
+                    let here = mine.get(spec.table).and_then(|t| t.get(gid));
+                    if let Some(here) = here.filter(|_| index.contains_key(&key)) {
+                        let differs = here
+                            .v
+                            .iter()
+                            .filter(|(c, v)| row.v.get(*c).is_some_and(|x| x != *v))
+                            .map(|(c, v)| (c.clone(), v.clone()))
+                            .collect();
+                        local.shown.insert(key, differs);
+                    }
+                    continue;
+                };
+                local.shown.remove(&key);
                 if spec.key == Key::Mapped {
                     tx.execute(
                         "INSERT OR REPLACE INTO space_map (tbl, local, gid) VALUES (?1, ?2, ?3)",
@@ -993,6 +1068,19 @@ impl Store {
                 out.took = true;
             }
         }
+        for (gid, name) in &names_here {
+            let key = Local::key("label", gid);
+            let theirs = labels[gid].v.get("name").and_then(Value::as_str);
+            if theirs != Some(name) && index.contains_key(&key) {
+                let shown = local.shown.entry(key).or_default();
+                shown.insert("name".into(), name.clone().into());
+            } else if let Some(shown) = local.shown.get_mut(&key) {
+                shown.remove("name");
+            }
+        }
+        local
+            .shown
+            .retain(|key, cols| !cols.is_empty() && index.contains_key(key));
         local.catchup.clear();
         // Passwords: for the keychain, once their account or calendar is here.
         // Marked pending until the caller confirms durable keychain storage

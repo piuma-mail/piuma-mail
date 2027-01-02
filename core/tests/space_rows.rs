@@ -3,12 +3,9 @@
 //! to two columns of one row, and a write racing a move of the space.
 
 use piuma_core::groups::{AddressGroup, GroupAddress};
-use piuma_core::outbox::Outgoing;
 use piuma_core::signature::Signature;
-use piuma_core::smtp::{ready, Draft};
 use piuma_core::space::Note;
 use piuma_core::space_sync::{self, Follow, Memory, Round, Transport};
-use piuma_core::store::MessageTemplate;
 use piuma_core::AccountId;
 
 #[path = "support/space.rs"]
@@ -39,33 +36,6 @@ fn signatures(d: &Dev) -> Vec<String> {
         .unwrap()
         .into_iter()
         .map(|s| s.label)
-        .collect();
-    out.sort();
-    out
-}
-
-fn template(d: &Dev, name: &str) {
-    d.store
-        .lock()
-        .unwrap()
-        .save_message_template(&MessageTemplate {
-            id: 0,
-            name: name.into(),
-            subject: String::new(),
-            body: format!("{name} body"),
-        })
-        .unwrap();
-}
-
-fn templates(d: &Dev) -> Vec<String> {
-    let mut out: Vec<String> = d
-        .store
-        .lock()
-        .unwrap()
-        .message_templates()
-        .unwrap()
-        .into_iter()
-        .map(|t| t.name)
         .collect();
     out.sort();
     out
@@ -299,32 +269,13 @@ async fn trying_to_link_again_after_a_failed_write_doubles_nothing() {
     }
 }
 
-/// An email waiting in the outbox of `email`.
-fn queue(d: &Dev, email: &str) {
-    let draft = Draft {
-        from_email: email.into(),
-        to: vec!["luca@example.org".into()],
-        subject: "Offer".into(),
-        body: "Here it is.".into(),
-        ..Draft::default()
-    };
-    let account = d.id(email).unwrap();
-    d.store
-        .lock()
-        .unwrap()
-        .queue_outgoing(
-            &Outgoing {
-                account,
-                ready: ready(&draft).unwrap(),
-                draft,
-                saved: None,
-                send_at: None,
-                undo: false,
-                redirect: false,
-            },
-            1_000,
-        )
-        .unwrap();
+/// What waited in the outbox of `email` went.
+fn send(d: &Dev, email: &str) {
+    let account = d.id(email);
+    let s = d.store.lock().unwrap();
+    for m in s.outbox(account).unwrap() {
+        s.take_outgoing(m.id).unwrap();
+    }
 }
 
 /// The signatures, aliases, calendars and sign-in provider of WORK.
@@ -392,6 +343,7 @@ async fn removing_a_held_account_takes_its_rows_along() {
     let (a, b, mut t) = work_removed().await;
     b.note();
     b.round(&mut t).await;
+    send(&b, WORK);
     space_sync::confirm_removal(&b.store, b.id(WORK).unwrap()).unwrap();
     rounds(&mut t, &[&b, &a]).await;
     for d in [&a, &b] {

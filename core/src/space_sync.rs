@@ -8,6 +8,7 @@
 //! rule live here and in [crate::space_merge], and know nothing of IMAP;
 //! which copies are taken, by who signed them, in [crate::space_trust].
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -267,6 +268,10 @@ impl Opener<'_> {
     }
 }
 
+/// Stored notes, by the id to remove them by, each with its digest
+/// ([Note::digest]): an id alone could name another note one day.
+type Ids = BTreeMap<String, String>;
+
 /// The copies of the space this device takes, merged.
 struct Opened {
     /// The newest copy taken, with the rows of the others merged in, the
@@ -274,7 +279,22 @@ struct Opened {
     /// now trusts it.
     space: Space,
     /// Every stored copy, to replace when writing.
-    ids: Vec<String>,
+    ids: Ids,
+    /// Of those, the ones that hold nothing the newest lacks: they can go
+    /// without writing another.
+    stale: Ids,
+    /// The lowest generation of those that hold something it lacks (its own,
+    /// without any): what this device goes on trusting from until they are
+    /// written as one.
+    floor: u64,
+    /// Some stored copy must be replaced by a new one: it holds something
+    /// the newest lacks, or isn't one to take.
+    replace: bool,
+    /// The names of the devices this one unlinked in a copy whose writing
+    /// it never saw confirmed (the answer got lost).
+    unlinked: Vec<String>,
+    /// That copy, or another like it, changed the recovery phrase.
+    phrased: bool,
     /// Copies left out.
     refused: u32,
     /// What this device trusts after taking them.
@@ -350,20 +370,23 @@ fn open_copies(
             }
         }
     }
-    let ids: Vec<String> = notes
+    let ids: Ids = notes
         .iter()
         .filter(|(_, n)| matches!(n, Note::Space(_)))
-        .map(|(id, _)| id.clone())
+        .map(|(id, n)| (id.clone(), n.digest()))
         .collect();
     let mut failed = 0;
     let mut stored: Vec<(&SealedSpace, Option<Space>)> = Vec::new();
+    // The ids of `stored`.
+    let mut names: Vec<&String> = Vec::new();
     let mut v1 = Vec::new();
-    for (_, note) in notes {
+    for (id, note) in notes {
         let Note::Space(sealed) = note else { continue };
         if sealed.is_v1() {
             v1.push(sealed);
             continue;
         }
+        names.push(id);
         match opener.open(sealed) {
             Ok(s) => stored.push((sealed, Some(s))),
             Err(SpaceError::Newer) => return Err(SpaceError::Newer.into()),
@@ -384,6 +407,11 @@ fn open_copies(
                         return Ok(Opened {
                             space,
                             ids,
+                            stale: Ids::new(),
+                            floor: 0,
+                            replace: true,
+                            unlinked: Vec::new(),
+                            phrased: false,
                             refused: 0,
                             trust: Trust::default(),
                             members: Members::new(),
@@ -484,6 +512,9 @@ fn open_copies(
     }
     let mut refused = verdict.refused + failed;
     let mut quit = Vec::new();
+    let mut cut = Vec::new();
+    let mut phrased = false;
+    let mut trusted = verdict.trust.clone();
     if let Some(me) = me {
         let id = me.device.id.as_str();
         let before = trust.state().members;
@@ -522,6 +553,26 @@ fn open_copies(
             .filter(|d| !members.contains_key(d))
             .filter(|d| verdict.eval.removed_by(d) == Some(d.as_str()))
             .collect();
+        // What this device wrote and never knew it had: the copy went, its
+        // answer didn't come back. It stands by its removals, and the
+        // person is asked what an unlink asks.
+        for e in &verdict.eval.kept {
+            let entry = e.id();
+            if e.by != id
+                || !verdict.eval.accepted.contains(&entry)
+                || trust.log.iter().any(|k| k.id() == entry)
+            {
+                continue;
+            }
+            match &e.op {
+                Op::Remove { device } if !members.contains_key(device) => {
+                    trusted.own.insert(entry);
+                    cut.push(device.clone());
+                }
+                Op::Phrase { .. } => phrased = true,
+                _ => {}
+            }
+        }
     }
     let top = verdict.accepted.iter().copied().max_by(|&a, &b| {
         let (sa, ca) = copies[a];
@@ -529,23 +580,40 @@ fn open_copies(
         let (ca, cb) = (ca.expect("taken"), cb.expect("taken"));
         (ca.content.generation, &sa.signer).cmp(&(cb.content.generation, &sb.signer))
     });
+    // A newest copy with the phrase in force, for members only, has the key
+    // made after the last of those who went: older copies with the key from
+    // before, which the folder may never delete, don't call for another, or
+    // devices would change it for ever.
+    let rotate_for = |top: usize| {
+        let space = |i: usize| copies[i].1.expect("taken");
+        let secrets = |i: usize| (space(i).content_key().0, space(i).content.recovery_sign());
+        let (key, phrase) = secrets(top);
+        verdict.state.recovery.as_ref() != Some(&phrase)
+            || verdict.accepted.iter().any(|&i| {
+                let (k, p) = secrets(i);
+                let outsider = copies[i].0.readers().any(|r| !members.contains_key(r));
+                (k == key && outsider) || (k != key && p == phrase)
+            })
+    };
+    let mut rotate = verdict.rotate && top.is_none_or(rotate_for);
     let own = own
         .filter(|_| linked)
         .and_then(|s| Some((s.clone(), opener.open(s).ok()?)));
     // Their names, from any copy that still lists them.
-    let left: Vec<String> = quit
+    let name_of = |gone: &String| {
+        copies
+            .iter()
+            .filter_map(|(_, s)| *s)
+            .chain(own.as_ref().map(|(_, s)| s))
+            .flat_map(|s| &s.content.devices)
+            .find(|d| &d.id == gone)
+            .map(|d| d.name.clone())
+    };
+    let left: Vec<String> = quit.iter().filter_map(name_of).collect();
+    let unlinked: Vec<String> = cut
         .iter()
-        .filter_map(|gone| {
-            copies
-                .iter()
-                .filter_map(|(_, s)| *s)
-                .chain(own.as_ref().map(|(_, s)| s))
-                .flat_map(|s| &s.content.devices)
-                .find(|d| &d.id == gone)
-                .map(|d| d.name.clone())
-        })
+        .map(|gone| name_of(gone).unwrap_or_default())
         .collect();
-    let mut rotate = verdict.rotate;
     let rewrite = top.is_none();
     if rewrite && verdict.left == 0 {
         // Nothing in the folder could be taken: said, and written over.
@@ -571,6 +639,15 @@ fn open_copies(
             })
         }
     };
+    let mut stale = Ids::new();
+    let mut floor = verdict.trust.generation;
+    let mut replace = ids.len() > verdict.accepted.len()
+        || verdict
+            .trust
+            .log
+            .iter()
+            .any(|e| !space.content.log.contains(e));
+    let newest = space.content.tables.clone();
     for &i in &verdict.accepted {
         let other = copies[i].1.expect("taken");
         space.content.horizon = space.content.horizon.max(other.content.horizon);
@@ -578,6 +655,20 @@ fn open_copies(
             continue;
         }
         space_merge::merge(&mut space.content.tables, &other.content.tables);
+        // Against the newest alone: what another of them has too is in no
+        // written copy yet.
+        let mut both = newest.clone();
+        space_merge::merge(&mut both, &other.content.tables);
+        if space_merge::same(&newest, &both) {
+            stale.extend(
+                ids.get_key_value(names[i])
+                    .map(|(id, d)| (id.clone(), d.clone())),
+            );
+        } else {
+            // Its rows are only there until the merged copy is written.
+            replace = true;
+            floor = floor.min(other.content.generation);
+        }
         for d in &other.content.devices {
             match space.content.devices.iter_mut().find(|x| x.id == d.id) {
                 Some(x) => x.last_seen = x.last_seen.max(d.last_seen),
@@ -593,8 +684,13 @@ fn open_copies(
     Ok(Opened {
         space,
         ids,
+        stale,
+        floor,
+        replace,
+        unlinked,
+        phrased,
         refused,
-        trust: verdict.trust,
+        trust: trusted,
         members,
         rotate,
         sealed: Some(top_sealed),
@@ -611,6 +707,25 @@ fn log_refused(n: u32) {
         "space",
         &format!("refused {n} copies of the sync space: older, or not signed by a linked device"),
     );
+}
+
+/// `notes` without the ones this device replaced already and the folder
+/// didn't delete ([Local::leftover]): they say nothing new, and are no
+/// warning. Forgets those that are gone.
+fn current(mut notes: Vec<(String, Note)>, local: &mut Local) -> Vec<(String, Note)> {
+    if local.leftover.is_empty() {
+        return notes;
+    }
+    let mut there = Ids::new();
+    notes.retain(|(id, n)| match local.leftover.get(id) {
+        Some(d) if *d == n.digest() => {
+            there.insert(id.clone(), d.clone());
+            false
+        }
+        _ => true,
+    });
+    local.leftover = there;
+    notes
 }
 
 /// Opens the space `notes` hold as this device, as its trust (and its own
@@ -668,7 +783,12 @@ fn put_back(local: &Local, me: &Me) -> Option<Opened> {
     );
     Some(Opened {
         space,
-        ids: Vec::new(),
+        ids: Ids::new(),
+        stale: Ids::new(),
+        floor: trust.generation,
+        replace: false,
+        unlinked: Vec::new(),
+        phrased: false,
         refused: 0,
         members: state.members,
         trust,
@@ -681,14 +801,15 @@ fn put_back(local: &Local, me: &Me) -> Option<Opened> {
     })
 }
 
-async fn open_checked(t: &mut impl Transport, me: &Me, local: &Local) -> Result<Opened> {
-    open_notes(&t.notes().await?, me, local)
+async fn open_checked(t: &mut impl Transport, me: &Me, local: &mut Local) -> Result<Opened> {
+    let notes = current(t.notes().await?, local);
+    open_notes(&notes, me, local)
 }
 
 /// Opens the space as this device.
 pub async fn open(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Result<Space> {
-    let local = lock(store).space_local()?;
-    Ok(open_checked(t, me, &local).await?.space)
+    let mut local = lock(store).space_local()?;
+    Ok(open_checked(t, me, &mut local).await?.space)
 }
 
 /// The generation after the newest one `trust` took and `space` claims.
@@ -703,14 +824,14 @@ fn next_generation(trust: &Trust, space: &Space) -> Result<u64> {
 
 /// Seals `space` as `me` for the members `trust` names (and the recovery
 /// phrase), lists this device as seen, writes it and drops the copies it
-/// replaces. Returns it as stored.
+/// replaces. Returns it as stored, and the copies the folder didn't drop.
 async fn put(
     t: &mut impl Transport,
     space: &mut Space,
     me: &Me,
     trust: &Trust,
-    older: &[String],
-) -> Result<SealedSpace> {
+    older: Ids,
+) -> Result<(SealedSpace, Ids)> {
     let members = trust.state().members;
     let dev = device(me);
     space.link(&dev);
@@ -724,8 +845,30 @@ async fn put(
     space.content.log = trust.log.clone();
     let sealed = space.seal_for(&me.device.id, &me.secret, &members);
     t.put(&Note::Space(sealed.clone())).await?;
-    t.remove(older).await?;
-    Ok(sealed)
+    Ok((sealed, drop_notes(t, older).await))
+}
+
+/// Removes `notes` from the folder. Returns them when it couldn't: what
+/// was written stands all the same, and the next round tries again.
+async fn drop_notes(t: &mut impl Transport, notes: Ids) -> Ids {
+    if notes.is_empty() {
+        return notes;
+    }
+    let ids: Vec<String> = notes.keys().cloned().collect();
+    match t.remove(&ids).await {
+        Ok(()) => Ids::new(),
+        Err(_) => {
+            log(
+                Level::Warn,
+                "space",
+                &format!(
+                    "{} replaced notes of the sync space are still there",
+                    ids.len()
+                ),
+            );
+            notes
+        }
+    }
 }
 
 /// An entry by this device, after the newest ones `trust` takes.
@@ -843,6 +986,44 @@ fn save(store: &Mutex<Store>, local: &Local, me: &Me) -> Result<()> {
     Ok(())
 }
 
+/// Keeps what a round wrote: `sealed`, as `trust` allows, leaving
+/// `leftover` behind. `local` is what the round saved before it went to
+/// the server: what changed here since stays, for the next round.
+fn wrote(
+    store: &Mutex<Store>,
+    local: &Local,
+    trust: Trust,
+    sealed: &SealedSpace,
+    leftover: Ids,
+    phrased: bool,
+) -> Result<()> {
+    let s = lock(store);
+    let mut now = s.space_local()?;
+    if now.trust != local.trust {
+        // Linked again, or turned off, meanwhile.
+        return Ok(());
+    }
+    let stamp = |doc: &Tables, key: &str| {
+        let (table, gid) = key.split_once('/')?;
+        Some(doc.get(table)?.get(gid)?.s.clone())
+    };
+    now.base
+        .retain(|key, _| stamp(&now.doc, key) != stamp(&local.doc, key));
+    let rows = |doc: &Tables| doc.values().map(|t| t.len()).sum::<usize>();
+    now.unpushed = rows(&now.doc) != rows(&local.doc)
+        || now.doc.iter().any(|(table, rows)| {
+            let ours = local.doc.get(table);
+            rows.iter()
+                .any(|(gid, r)| ours.and_then(|o| o.get(gid)).is_none_or(|o| o.s != r.s))
+        });
+    now.trust = trust;
+    now.last_copy = b64(&sealed.to_bytes());
+    now.leftover = leftover;
+    now.recovery_changed |= phrased;
+    s.set_space_local(&now)?;
+    Ok(())
+}
+
 /// Merges `opened` with this store, puts in what came from other devices
 /// and keeps the merged state in one transaction, then writes the result
 /// when it holds something the space doesn't (or this device is new to
@@ -859,9 +1040,14 @@ async fn settle(
 ) -> Result<Report> {
     let Opened {
         space: mut remote,
-        ids,
+        mut ids,
+        mut stale,
+        floor,
+        replace,
+        unlinked,
+        phrased,
         refused,
-        mut trust,
+        trust,
         rotate,
         sealed,
         joining,
@@ -936,77 +1122,101 @@ async fn settle(
     let clock_skew = clamped
         || server_now_ms.is_some_and(|s| (now_ms - s).abs() > space_merge::MAX_SKEW)
         || (remote.content.updated_at > 0 && remote.content.updated_at > space::now() + skew_secs);
+    // Tombstones are kept for a while whatever a copy says: a horizon past
+    // that comes from a clock that ran ahead, and would take rows for
+    // removed that never were.
+    remote.content.horizon = remote
+        .content
+        .horizon
+        .min(effective_now_ms - space_merge::TOMBSTONE_MIN);
     local.observe(&remote.content.tables);
     // Away since before the horizon: older rows the space no longer has
     // were removed, their tombstones gone.
-    let stale = (local.started && local.last_merge < remote.content.horizon)
+    let stale_before = (local.started && local.last_merge < remote.content.horizon)
         .then_some(remote.content.horizon);
-    lock(store).space_scan(
-        &mut local,
-        secrets,
-        &digest,
-        &me.device.id,
-        effective_now_ms,
-        Some(&remote.content.tables),
-        stale,
-    )?;
-    hydrate(&mut local.doc, &remote.content.tables);
-    let mut merged = local.doc.clone();
-    let won = space_merge::merge(&mut merged, &remote.content.tables);
-    // What changed here in those rows lost to the space's version: there
-    // is nothing left to tell from what they were.
-    for (table, gid) in &won {
-        local.base.remove(&Local::key(table, gid));
-    }
-    let horizon = space_merge::horizon(
-        remote.content.devices.iter().map(|d| d.last_seen),
-        effective_now_ms,
-    )
-    .max(remote.content.horizon);
-    let mut kept = merged.clone();
-    space_merge::compact(&mut kept, horizon);
-    let outdated = remote.content.schema > SCHEMA;
-    // A device that left or was unlinked may know the key and the phrase:
-    // new ones, before anything is written with them.
-    let rotated = rotate && !outdated;
-    if rotated {
-        remote.rotate();
-        let phrase = entry(
-            &trust,
-            Op::Phrase {
-                recovery: remote.content.recovery_sign(),
-            },
-            me,
-        );
-        trust.push(phrase);
-    }
-    local.trust = trust;
-    local.started = true;
-    local.last_merge = effective_now_ms;
-    local.refused = refused;
-    local.outdated = outdated;
-    local.conflict.clear();
-    local.identity_lost = false;
-    local.clock_skew = clock_skew;
-    local.recovery_changed |= rotated;
-    local.unlinked.clear();
-    // The first device to change the key after a device turned sync off
-    // asks for the passwords it knew, as after an unlink: it may have been
-    // stolen, and turned off by whoever has it.
-    if rotated && !left.is_empty() {
-        let exposed = passwords_in(&remote);
-        if !exposed.is_empty() {
-            local.exposed = exposed;
-            local.exposed_device = left.join(", ");
+    // Held until what came in is kept: nothing changes here in between.
+    let (applied, kept, horizon, outdated, rotated, mut next) = {
+        let mut here = lock(store);
+        here.space_scan(
+            &mut local,
+            secrets,
+            &digest,
+            &me.device.id,
+            effective_now_ms,
+            Some(&remote.content.tables),
+            stale_before,
+        )?;
+        hydrate(&mut local.doc, &remote.content.tables);
+        let mut merged = local.doc.clone();
+        let won = space_merge::merge(&mut merged, &remote.content.tables);
+        // What changed here in those rows lost to the space's version: there
+        // is nothing left to tell from what they were.
+        for (table, gid) in &won {
+            local.base.remove(&Local::key(table, gid));
         }
-    }
-    if let Some(s) = &sealed {
-        local.last_copy = b64(&s.to_bytes());
-    }
-    local.doc = kept.clone();
-    // What came in and what this device now knows of the space, together:
-    // a crash after this never takes merged rows for changes made here.
-    let applied = lock(store).space_apply(&mut local, &merged, &won, home, &digest)?;
+        let horizon = space_merge::horizon(
+            remote.content.devices.iter().map(|d| d.last_seen),
+            effective_now_ms,
+        )
+        .max(remote.content.horizon);
+        let mut kept = merged.clone();
+        space_merge::compact(&mut kept, horizon);
+        let outdated = remote.content.schema > SCHEMA;
+        // A device that left or was unlinked may know the key and the phrase:
+        // new ones, before anything is written with them.
+        let rotated = rotate && !outdated;
+        // Trusted once the copy that says so is in the folder: one that can't
+        // be written leaves no entry behind, and the next round makes its own.
+        let mut next = trust.clone();
+        if rotated {
+            remote.rotate();
+            let phrase = entry(
+                &next,
+                Op::Phrase {
+                    recovery: remote.content.recovery_sign(),
+                },
+                me,
+            );
+            next.push(phrase);
+        }
+        // Until the merged copy is written, those it is made of are still
+        // read: a round that stops here starts from them again.
+        local.trust = trust;
+        local.trust.generation = floor;
+        local.started = true;
+        local.last_merge = effective_now_ms;
+        local.refused = refused;
+        local.outdated = outdated;
+        local.conflict.clear();
+        local.identity_lost = false;
+        local.clock_skew = clock_skew;
+        local.recovery_changed |= phrased;
+        local.unlinked.clear();
+        // The first device to change the key after a device turned sync off
+        // asks for the passwords it knew, as after an unlink: it may have been
+        // stolen, and turned off by whoever has it. So does one that unlinked
+        // another and never got the answer.
+        let mut gone = if rotated { left } else { Vec::new() };
+        gone.extend(unlinked);
+        if !gone.is_empty() {
+            let exposed = passwords_in(&remote);
+            if !exposed.is_empty() {
+                local.exposed = exposed;
+                local.exposed_device = gone.join(", ");
+            }
+        }
+        if let Some(s) = &sealed {
+            local.last_copy = b64(&s.to_bytes());
+        }
+        // What those copies held is kept here with this round: should it end
+        // before they go, they are no warning next time.
+        local.leftover.append(&mut stale);
+        local.doc = kept.clone();
+        // What came in and what this device now knows of the space, together:
+        // a crash after this never takes merged rows for changes made here.
+        let applied = here.space_apply(&mut local, &merged, &won, home, &digest)?;
+        (applied, kept, horizon, outdated, rotated, next)
+    };
     let rows = writable(&kept);
     // Compare against the clamped remote tables without forcing a rewrite
     // solely because `clamped` moved timestamps, so a passive device with a
@@ -1022,24 +1232,35 @@ async fn settle(
         && (joining
             || differs
             || stale_seen
-            || ids.len() > 1
+            || replace
             || remote.converted()
             || rotated
             || rewrite);
     if pushed {
         remote.content.tables = rows;
-        remote.content.generation = next_generation(&local.trust, &remote)?;
+        remote.content.generation = next_generation(&next, &remote)?;
         remote.content.horizon = horizon;
         remote.content.format = FORMAT;
         remote.content.schema = SCHEMA;
         remote.content.updated_at = now;
         remote.content.updated_by.clone_from(&me.device.id);
-        let sealed = put(t, &mut remote, me, &local.trust, &ids).await?;
-        local.trust.generation = remote.content.generation;
-        local.last_copy = b64(&sealed.to_bytes());
-        local.unpushed = false;
-        local.base.clear();
-        save(store, &local, me)?;
+        ids.append(&mut local.leftover.clone());
+        let (sealed, leftover) = put(t, &mut remote, me, &next, ids).await?;
+        next.generation = remote.content.generation;
+        wrote(store, &local, next, &sealed, leftover, rotated)?;
+        local.recovery_changed |= rotated;
+    } else if !outdated {
+        // Nothing to write: copies that hold nothing more only go.
+        let leftover = drop_notes(t, local.leftover.clone()).await;
+        if leftover != local.leftover {
+            let s = lock(store);
+            let mut now = s.space_local()?;
+            // Not if it was linked again, or turned off, meanwhile.
+            if now.trust == local.trust {
+                now.leftover = leftover;
+                s.set_space_local(&now)?;
+            }
+        }
     }
     Ok(Report {
         space: remote,
@@ -1107,8 +1328,9 @@ pub enum Follow {
 /// Whether this device can go on with the space in `t`, where a note says
 /// it was moved. Nothing is taken in or written.
 pub async fn follows(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Result<Follow> {
-    let local = lock(store).space_local()?;
     let notes = t.notes().await?;
+    let mut local = lock(store).space_local()?;
+    let notes = current(notes, &mut local);
     if let Some(to) = moved_to(&notes) {
         return Ok(Follow::Moved(to));
     }
@@ -1130,11 +1352,18 @@ async fn round_in(
     home: Option<&str>,
     follow: bool,
 ) -> Result<Round> {
+    if !lock(store).space_local()?.trust.verified() {
+        return Ok(Round::Unverified);
+    }
+    let notes = t.notes().await?;
+    // Read once the folder answered: what changed here while it was waited
+    // for (this device linked again, an account the person decided on) is
+    // what the round goes by, and never written over with what was before.
     let mut local = lock(store).space_local()?;
     if !local.trust.verified() {
         return Ok(Round::Unverified);
     }
-    let notes = t.notes().await?;
+    let notes = current(notes, &mut local);
     if let Some(to) = moved_to(&notes) {
         let copies = notes.iter().any(|(_, n)| matches!(n, Note::Space(_)));
         if follow || !copies {
@@ -1270,13 +1499,23 @@ pub fn exposed_done(store: &Mutex<Store>) -> Result<()> {
 }
 
 /// The person confirmed removing an account another device removed: the
-/// next round lists it in [Applied::remove].
+/// next round lists it in [Applied::remove]. Refused, as
+/// [StoreError::Unsent](crate::StoreError::Unsent), while mail written in
+/// it hasn't gone: the account waits on, for the person to send or delete
+/// it.
 pub fn confirm_removal(store: &Mutex<Store>, account: crate::AccountId) -> Result<()> {
     let s = lock(store);
     let Some(gid) = s.account_gid(account)? else {
         return Ok(());
     };
     let mut local = s.space_local()?;
+    if !local.held.contains_key(&gid) {
+        return Ok(());
+    }
+    let (outbox, drafts) = s.unsent(account)?;
+    if outbox + drafts > 0 {
+        return Err(crate::StoreError::Unsent { outbox, drafts }.into());
+    }
     if local.held.remove(&gid).is_some() {
         local.removing.insert(gid.clone());
         local.confirmed.insert(gid);
@@ -1332,10 +1571,10 @@ pub async fn create(
         return Err(SyncError::Taken);
     }
     // With the note an earlier space left when it moved on: this one is here.
-    let older: Vec<String> = existing
+    let older: Ids = existing
         .into_iter()
         .filter(|(_, n)| matches!(n, Note::Space(_) | Note::Moved(_)))
-        .map(|(id, _)| id)
+        .map(|(id, n)| (id, n.digest()))
         .collect();
     let digest = digest_for(me);
     let mut local = {
@@ -1370,7 +1609,8 @@ pub async fn create(
     );
     let root = space.content.log[0].id();
     let trust = Trust::from_log(space.content.log.clone(), &root, 1);
-    let sealed = put(t, &mut space, me, &trust, &older).await?;
+    let (sealed, leftover) = put(t, &mut space, me, &trust, older).await?;
+    local.leftover = leftover;
     local.started = true;
     local.unpushed = false;
     local.last_merge = now_ms;
@@ -1399,7 +1639,7 @@ pub async fn relocate(
     me: &Me,
 ) -> Result<Space> {
     let mut local = lock(store).space_local()?;
-    let opened = open_checked(from, me, &local).await?;
+    let opened = open_checked(from, me, &mut local).await?;
     let mut space = opened.space;
     let there = to.notes().await?;
     if let Some(sealed) = newest(&there) {
@@ -1411,10 +1651,18 @@ pub async fn relocate(
     let stale: Vec<String> = there.into_iter().map(|(id, _)| id).collect();
     to.remove(&stale).await?;
     space.content.generation = next_generation(&opened.trust, &space)?;
-    let sealed = put(to, &mut space, me, &opened.trust, &[]).await?;
-    let old: Vec<String> = from.notes().await?.into_iter().map(|(id, _)| id).collect();
+    let (sealed, _) = put(to, &mut space, me, &opened.trust, Ids::new()).await?;
+    let old: Ids = from
+        .notes()
+        .await?
+        .into_iter()
+        .map(|(id, n)| (id, n.digest()))
+        .collect();
     from.put(&Note::Moved(to_mailbox.to_owned())).await?;
-    from.remove(&old).await?;
+    // The note is what counts there: what it leaves behind is not read.
+    drop_notes(from, old).await;
+    let mut local = lock(store).space_local()?;
+    local.leftover.clear();
     local.trust = opened.trust;
     local.trust.generation = space.content.generation;
     local.last_copy = b64(&sealed.to_bytes());
@@ -1635,8 +1883,8 @@ pub async fn requests(t: &mut impl Transport) -> Result<Vec<PairRequest>> {
 /// The space as this device's trust allows, to hand a new device: the
 /// content key, and the log to start from.
 async fn to_hand_over(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Result<Opened> {
-    let local = lock(store).space_local()?;
-    open_checked(t, me, &local).await
+    let mut local = lock(store).space_local()?;
+    open_checked(t, me, &mut local).await
 }
 
 /// This device's answer to `request` with `code`: the content key, its
@@ -1804,7 +2052,7 @@ pub async fn unlink(
     me: &Me,
 ) -> Result<Unlinked> {
     let mut local = lock(store).space_local()?;
-    let opened = open_checked(t, me, &local).await?;
+    let opened = open_checked(t, me, &mut local).await?;
     let mut trust = opened.trust;
     let mut space = opened.space;
     let exposed = passwords_in(&space);
@@ -1837,8 +2085,12 @@ pub async fn unlink(
     space.content.generation = next_generation(&trust, &space)?;
     space.content.updated_at = space::now();
     space.content.updated_by.clone_from(&me.device.id);
-    let sealed = put(t, &mut space, me, &trust, &opened.ids).await?;
+    let mut older = opened.ids;
+    older.append(&mut local.leftover);
+    let (sealed, leftover) = put(t, &mut space, me, &trust, older).await?;
     trust.generation = space.content.generation;
+    let mut local = lock(store).space_local()?;
+    local.leftover = leftover;
     local.trust = trust;
     local.last_copy = b64(&sealed.to_bytes());
     local.recovery_changed = false;
@@ -1865,7 +2117,7 @@ pub async fn unlink(
 /// saved state is unreadable, writes nothing: it forgets the space here.
 pub async fn leave(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Result<bool> {
     let saved = lock(store).space_local();
-    let local = match saved {
+    let mut local = match saved {
         Ok(l) if l.trust.verified() && l.conflict.is_empty() && l.unlinked.is_empty() => l,
         Ok(_) | Err(crate::StoreError::SpaceState(_)) => {
             lock(store).space_forget()?;
@@ -1873,7 +2125,7 @@ pub async fn leave(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> Res
         }
         Err(e) => return Err(e.into()),
     };
-    let opened = match open_checked(t, me, &local).await {
+    let opened = match open_checked(t, me, &mut local).await {
         Ok(o) => o,
         Err(
             SyncError::Conflict(_)

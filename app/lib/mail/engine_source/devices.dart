@@ -150,7 +150,12 @@ mixin _EngineDevices on _EngineState, _EngineSync, _EngineAccounts {
 
   @override
   Future<void> confirmRemoval(int accountId) async {
-    await _syncing(() => sync.syncConfirmRemoval(accountId: accountId));
+    try {
+      await sync.syncConfirmRemoval(accountId: accountId);
+    } on engine.EngineError catch (e) {
+      if (e.kind == engine.ErrorKind.unsent) throw const UnsentMailLeft();
+      throw _syncError(e);
+    }
     await AndroidPasswords.forget(accountId);
     // Its contacts went with it: their photos too.
     pictures.clear();
