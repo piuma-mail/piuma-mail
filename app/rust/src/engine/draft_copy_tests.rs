@@ -25,6 +25,7 @@ use crate::api::engine::{DeliveryKind, MessageRef, OutgoingMessage};
 struct Servers {
     commands: Arc<Mutex<Vec<String>>>,
     up: Arc<AtomicBool>,
+    reject_append: Arc<AtomicBool>,
 }
 
 impl Servers {
@@ -59,6 +60,7 @@ fn account(email: &str) -> (AccountId, Servers) {
     let servers = Servers {
         commands: Arc::default(),
         up: Arc::new(AtomicBool::new(true)),
+        reject_append: Arc::new(AtomicBool::new(false)),
     };
     let listen = |smtp: bool| {
         let servers = servers.clone();
@@ -143,6 +145,12 @@ async fn imap_session(tcp: TcpStream, servers: Servers) -> std::io::Result<()> {
                 read.read_exact(&mut message).await?;
                 read.read_line(&mut line).await?;
                 line.clear();
+                if servers.reject_append.load(Ordering::SeqCst) {
+                    write
+                        .write_all(format!("{tag} NO [OVERQUOTA] mailbox full\r\n").as_bytes())
+                        .await?;
+                    continue;
+                }
                 ""
             }
             _ => "",
@@ -331,4 +339,63 @@ fn a_waiting_draft_opens_in_the_account_it_moved_to() {
     assert_eq!(open.account_id, b.0);
     assert_eq!(open.draft.unwrap().account_id, b.0);
     assert_eq!(open.body, "We start Monday.");
+}
+
+#[test]
+fn a_draft_rejected_by_the_server_is_kept_on_this_device() {
+    let (a, servers) = account("quota.a@example.org");
+    servers.reject_append.store(true, Ordering::SeqCst);
+    let runtime = &engine().unwrap().runtime;
+    let kept = runtime.block_on(save_draft(message(a, None))).unwrap();
+    assert!(kept.mailbox.is_empty());
+    let waiting = store()
+        .unwrap()
+        .waiting_draft(kept.uid.into())
+        .unwrap()
+        .expect("draft kept locally after server refusal");
+    assert_eq!(waiting.account, a);
+    let open = runtime.block_on(open_draft(kept.clone())).unwrap();
+    assert_eq!(open.body, "We start Monday.");
+
+    // Once the server accepts drafts again, the waiting draft uploads.
+    servers.reject_append.store(false, Ordering::SeqCst);
+    until("draft uploaded", || {
+        send_outbox_now().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        store()
+            .unwrap()
+            .waiting_draft(kept.uid.into())
+            .unwrap()
+            .is_none()
+    });
+    assert!(servers.count("APPEND") >= 2);
+}
+
+#[test]
+fn a_draft_without_credentials_is_kept_on_this_device_and_unclaimed() {
+    let (a, _servers) = account("locked.a@example.org");
+    crate::credentials::forget(a);
+    let runtime = &engine().unwrap().runtime;
+    let first = runtime.block_on(save_draft(message(a, None))).unwrap();
+    assert!(first.mailbox.is_empty());
+    // Saving again while still signed out updates the waiting draft and
+    // leaves no stale upload claim behind.
+    let mut edited = message(a, Some(first.clone()));
+    edited.body = "We start Tuesday.".into();
+    let second = runtime.block_on(save_draft(edited)).unwrap();
+    assert_eq!(second.uid, first.uid);
+    let waiting = store()
+        .unwrap()
+        .waiting_draft(second.uid.into())
+        .unwrap()
+        .expect("waiting draft still kept");
+    assert!(
+        store()
+            .unwrap()
+            .claim_waiting_draft(&waiting, "next-upload", now_secs())
+            .unwrap(),
+        "waiting draft must not stay claimed after missing credentials"
+    );
+    let open = runtime.block_on(open_draft(second)).unwrap();
+    assert_eq!(open.body, "We start Tuesday.");
 }

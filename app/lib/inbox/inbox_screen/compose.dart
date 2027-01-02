@@ -8,17 +8,20 @@ extension _InboxCompose on _InboxScreenState {
   /// Opens compose on [draft], or on an empty message. While another is
   /// being written, [draft] waits for that one to be closed: whatever took
   /// its time to get here never replaces what is being typed.
-  void _openCompose([Draft? draft, String? error]) {
+  void _openCompose([Draft? draft, String? error, bool unsaved = false]) {
     final accounts = widget.source.accounts;
     if (accounts.isEmpty) return;
     if (_composing != null) {
       // Compose pressed again: it is open.
-      if (draft != null) _composeLater(() => _openCompose(draft, error));
+      if (draft != null) {
+        _composeLater(() => _openCompose(draft, error, unsaved));
+      }
       return;
     }
     setState(() {
       _composing = draft ?? Draft(accountId: accounts.first.id);
       _composeError = error;
+      _composeUnsaved = unsaved;
       _composeRound++;
       _composeKey = GlobalKey();
     });
@@ -55,16 +58,20 @@ extension _InboxCompose on _InboxScreenState {
   /// waits in Drafts too, so closing the app loses nothing.
   void _openUnsent(Draft draft, [String? error]) {
     if (_composing == null) {
-      _openCompose(draft, error);
+      _openCompose(draft, error, true);
       return;
     }
+    var saved = false;
     final kept = widget.source
         .saveDraft(draft)
-        .then(draft.withCopy)
+        .then((c) {
+          saved = true;
+          return draft.withCopy(c);
+        })
         .catchError((Object _) => draft);
     _composeLater(() async {
       final back = await kept;
-      if (mounted) _openCompose(back, error);
+      if (mounted) _openCompose(back, error, !saved);
     }, error);
   }
 
@@ -112,6 +119,7 @@ extension _InboxCompose on _InboxScreenState {
       onManageTemplates: () =>
           _openSettings(section: SettingsSection.templates),
       phone: phone,
+      unsaved: _composeUnsaved,
     );
   }
 
@@ -152,14 +160,16 @@ extension _InboxCompose on _InboxScreenState {
     final l = AppLocalizations.of(context);
     final source = widget.source;
     final copy = draft.copy;
-    if (copy == null) return;
-    try {
-      await source.discardDraft(copy);
-    } catch (_) {
-      if (mounted) _toast(AppLocalizations.of(context).actionFailed);
-      return;
+    if (copy == null && draft.isEmpty) return;
+    if (copy != null) {
+      try {
+        await source.discardDraft(copy);
+      } catch (_) {
+        if (mounted) _toast(AppLocalizations.of(context).actionFailed);
+        return;
+      }
+      if (!mounted) return;
     }
-    if (!mounted) return;
     _toast(
       l.draftDiscarded,
       action: l.undo,
@@ -169,7 +179,7 @@ extension _InboxCompose on _InboxScreenState {
           final restored = await source.saveDraft(draft.withCopy(null));
           if (mounted) _openCompose(draft.withCopy(restored));
         } catch (_) {
-          if (mounted) _toast(AppLocalizations.of(context).actionFailed);
+          if (mounted) _openUnsent(draft.withCopy(null));
         }
       },
     );

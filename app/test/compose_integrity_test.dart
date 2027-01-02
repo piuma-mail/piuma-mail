@@ -392,6 +392,105 @@ void main() {
       await tester.pumpAndSettle();
       expect(source.drafts.single.body, 'We start Monday.');
     });
+
+    testWidgets('closing without edits after Undo send still saves the draft', (
+      tester,
+    ) async {
+      final source = await _pump(tester);
+      await _write(tester);
+      await tester.tap(find.text('Send'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(_text(tester, 1), 'Mockups approved');
+
+      await _close(tester);
+      expect(find.text('Draft saved'), findsOneWidget);
+      expect(source.drafts.single.subject, 'Mockups approved');
+      expect(source.drafts.single.body, 'We start Monday.');
+      await tester.pump(const Duration(seconds: 11));
+      expect(source.sent, isEmpty);
+    });
+
+    testWidgets(
+      'closing without edits after Undo send keeps edits made after autosave',
+      (tester) async {
+        final source = await _pump(tester);
+        await _write(tester, body: 'First version.');
+        await tester.pump(autosaveDelay);
+        await tester.pumpAndSettle();
+        expect(source.drafts.single.body, 'First version.');
+
+        await tester.enterText(_field(2), 'First version, with more.');
+        await tester.pump();
+        await tester.tap(find.text('Send'));
+        await tester.pumpAndSettle(const Duration(milliseconds: 100));
+        await tester.tap(find.text('Undo'));
+        await tester.pumpAndSettle();
+        expect(_text(tester, 2), 'First version, with more.');
+
+        await _close(tester);
+        expect(find.text('Draft saved'), findsOneWidget);
+        expect(source.drafts.single.body, 'First version, with more.');
+        await tester.pump(const Duration(seconds: 11));
+        expect(source.sent, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'taken off screen after a refused send reopens still saves the draft',
+      (tester) async {
+        final source = await _pump(tester);
+        source.failNextSend = const SendException(SendError.rejected, '550 no');
+        await _write(tester);
+        await tester.tap(find.text('Send'));
+        await tester.pump(const Duration(seconds: 11));
+        await tester.pumpAndSettle();
+        expect(_text(tester, 1), 'Mockups approved');
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+        expect(source.drafts.single.body, 'We start Monday.');
+      },
+    );
+
+    testWidgets(
+      'closing without edits after Reopen from failed save saves once possible',
+      (tester) async {
+        final source = await _pump(tester);
+        source.failDraftSaves = true;
+        await _write(tester);
+        await tester.pump(autosaveDelay);
+        await tester.pumpAndSettle();
+        await _close(tester);
+        expect(find.text('Draft not saved'), findsOneWidget);
+        await tester.tap(find.text('Reopen'));
+        await tester.pumpAndSettle();
+
+        source.failDraftSaves = false;
+        await _close(tester);
+        expect(find.text('Draft saved'), findsOneWidget);
+        expect(source.drafts.single.subject, 'Mockups approved');
+      },
+    );
+
+    testWidgets('discarding an unsaved non-empty draft offers Undo', (
+      tester,
+    ) async {
+      final source = await _pump(tester);
+      await _write(tester);
+      await tester.tap(find.byTooltip('Discard draft'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposePane), findsNothing);
+      expect(find.text('Draft discarded'), findsOneWidget);
+
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ComposePane), findsOneWidget);
+      expect(_text(tester, 1), 'Mockups approved');
+      expect(_text(tester, 2), 'We start Monday.');
+      expect(source.drafts.single.body, 'We start Monday.');
+    });
   });
 
   group('ending', () {

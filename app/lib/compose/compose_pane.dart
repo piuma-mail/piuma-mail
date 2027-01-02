@@ -79,6 +79,7 @@ class ComposePane extends StatefulWidget {
     this.groups = const [],
     this.suggest,
     this.extras,
+    this.unsaved = false,
   });
 
   /// Pictures, contact groups, the writing settings and the spell
@@ -140,6 +141,11 @@ class ComposePane extends StatefulWidget {
 
   /// The `PhoneCompose` layout: Cancel, the title and Send on top.
   final bool phone;
+
+  /// True when [initial] holds changes that are not saved in Drafts yet
+  /// (e.g. taken back from the outbox or reopened after a failed save), so
+  /// closing or leaving saves it even without further edits.
+  final bool unsaved;
 
   @override
   State<ComposePane> createState() => _ComposePaneState();
@@ -334,7 +340,8 @@ class _ComposePaneState extends State<ComposePane> {
   /// Goes up with every change; [_savedRevision] is the last one a save
   /// kept. A save says which one it took, so what is written while it
   /// runs still counts as not saved.
-  int _revision = 0, _savedRevision = 0;
+  late int _revision = widget.unsaved && !widget.initial.isEmpty ? 1 : 0;
+  int _savedRevision = 0;
 
   /// Something changed since the last save.
   bool get _dirty => _revision != _savedRevision;
@@ -485,6 +492,7 @@ class _ComposePaneState extends State<ComposePane> {
     if (!widget.phone) _pill.show();
     _body.addListener(_languageTyped);
     _loadExtras();
+    if (_dirty) _planSave();
   }
 
   /// The window was resized, or the tablet turned, across the phone and
