@@ -358,6 +358,7 @@ fn open_copies(
     anchor: Anchor<'_>,
     own: Option<&SealedSpace>,
     seen: &BTreeMap<String, i64>,
+    now_ms: i64,
 ) -> Result<Opened> {
     let me = match opener {
         Opener::Me(me) => Some(me),
@@ -631,23 +632,17 @@ fn open_copies(
         .map(|gone| name_of(gone).unwrap_or_default())
         .collect();
     // Of the older copies, those their writer wrote after the last this
-    // device knows of it.
+    // device saw of it. The copies beside it may know of later ones: others
+    // merged it already, and the folder still has it.
     let wrote_at = |s: &Space, id: &str| {
         let d = s.content.devices.iter().find(|d| d.id == id)?;
         Some(d.last_seen)
     };
     let (late, old): (Vec<usize>, Vec<usize>) = verdict.older.iter().partition(|&&i| {
         let signer = copies[i].0.signer.as_str();
-        let known = verdict
-            .accepted
-            .iter()
-            .filter_map(|&a| copies[a].1)
-            .chain(own.as_ref().map(|(_, s)| s))
-            .filter_map(|s| wrote_at(s, signer))
-            .chain(seen.get(signer).copied())
-            .max();
-        me.is_some_and(|me| me.device.id != signer)
-            && copies[i].1.and_then(|s| wrote_at(s, signer)) > known
+        let at = copies[i].1.and_then(|s| wrote_at(s, signer));
+        let mine = own.as_ref().and_then(|(_, s)| wrote_at(s, signer));
+        me.is_some_and(|me| me.device.id != signer) && at > mine.max(seen.get(signer).copied())
     });
     refused += old.len() as u32;
     let rewrite = top.is_none();
@@ -715,7 +710,7 @@ fn open_copies(
     let horizon = space
         .content
         .horizon
-        .min(space_merge::now_ms() - space_merge::TOMBSTONE_MIN);
+        .min(now_ms - space_merge::TOMBSTONE_MIN);
     let devices = &space.content.devices;
     let taken = devices
         .iter()
@@ -790,9 +785,24 @@ fn current(mut notes: Vec<(String, Note)>, local: &mut Local) -> Vec<(String, No
     notes
 }
 
+/// The time in milliseconds, by the server's clock when it tells.
+fn now_ms(t: &impl Transport) -> i64 {
+    t.server_now()
+        .map_or_else(space_merge::now_ms, |s| s.saturating_mul(1000))
+}
+
+/// Takes in when each of `devices` last wrote: what was seen of one is
+/// not forgotten, whatever a later copy says.
+fn learn(seen: &mut BTreeMap<String, i64>, devices: &[Device]) {
+    for d in devices {
+        let at = seen.entry(d.id.clone()).or_insert(d.last_seen);
+        *at = d.last_seen.max(*at);
+    }
+}
+
 /// Opens the space `notes` hold as this device, as its trust (and its own
 /// newest copy) allow.
-fn open_notes(notes: &[(String, Note)], me: &Me, local: &Local) -> Result<Opened> {
+fn open_notes(notes: &[(String, Note)], me: &Me, local: &Local, now_ms: i64) -> Result<Opened> {
     if !notes.iter().any(|(_, n)| matches!(n, Note::Space(_))) {
         return Err(SyncError::NoSpace);
     }
@@ -804,6 +814,7 @@ fn open_notes(notes: &[(String, Note)], me: &Me, local: &Local) -> Result<Opened
         Anchor::Linked,
         own.as_ref(),
         &local.seen,
+        now_ms,
     )?;
     // [open_copies] says Unlinked, with proof, before it gets here.
     if !opened.members.contains_key(&me.device.id) {
@@ -868,7 +879,7 @@ fn put_back(local: &Local, me: &Me) -> Option<Opened> {
 
 async fn open_checked(t: &mut impl Transport, me: &Me, local: &mut Local) -> Result<Opened> {
     let notes = current(t.notes().await?, local);
-    open_notes(&notes, me, local)
+    open_notes(&notes, me, local, now_ms(t))
 }
 
 /// Opens the space as this device.
@@ -890,19 +901,26 @@ fn next_generation(trust: &Trust, space: &Space) -> Result<u64> {
 /// Seals `space` as `me` for the members `trust` names (and the recovery
 /// phrase), lists this device as seen, writes it and drops the copies it
 /// replaces. Returns it as stored, and the copies the folder didn't drop.
+/// When it was last seen only goes forward, so that no copy it wrote before
+/// says a later time, whatever the clocks did since (`seen`: [Local::seen]).
 async fn put(
     t: &mut impl Transport,
     space: &mut Space,
     me: &Me,
     trust: &Trust,
+    seen: &BTreeMap<String, i64>,
     older: Ids,
 ) -> Result<(SealedSpace, Ids)> {
     let members = trust.state().members;
     let dev = device(me);
+    let listed = space.content.devices.iter().find(|d| d.id == dev.id);
+    let before = listed
+        .map(|d| d.last_seen)
+        .max(seen.get(&dev.id).copied())
+        .unwrap_or_default();
     space.link(&dev);
-    if let Some(now) = t.server_now() {
-        space.content.touch(&dev, now);
-    }
+    let now = t.server_now().unwrap_or_else(space::now);
+    space.content.touch(&dev, now.max(before.saturating_add(1)));
     space
         .content
         .devices
@@ -1059,6 +1077,7 @@ fn wrote(
     local: &Local,
     trust: Trust,
     sealed: &SealedSpace,
+    devices: &[Device],
     leftover: Ids,
     phrased: bool,
 ) -> Result<()> {
@@ -1084,6 +1103,7 @@ fn wrote(
     now.trust = trust;
     now.last_copy = b64(&sealed.to_bytes());
     now.leftover = leftover;
+    learn(&mut now.seen, devices);
     now.recovery_changed |= phrased;
     s.set_space_local(&now)?;
     Ok(())
@@ -1138,7 +1158,7 @@ async fn settle(
     let ahead = remote.content.tables.iter().any(|(table, rows)| {
         let known = local.doc.get(table);
         rows.iter().any(|(gid, r)| {
-            r.s.t > limit && known.and_then(|k| k.get(gid)).is_none_or(|k| k.s < r.s)
+            r.s.t > limit && known.and_then(|k| k.get(gid)).is_none_or(|k| k.s.t < r.s.t)
         })
     });
     let now = t.server_now().unwrap_or_else(space::now);
@@ -1213,14 +1233,13 @@ async fn settle(
         local.started = true;
         local.last_merge = effective_now_ms;
         local.refused = refused;
-        // Only of those that still belong.
-        let mut known = seen;
-        for (id, at) in std::mem::take(&mut local.seen) {
-            let to = known.entry(id).or_insert(at);
-            *to = at.max(*to);
+        for (id, at) in seen {
+            let known = local.seen.entry(id).or_insert(at);
+            *known = at.max(*known);
         }
-        known.retain(|id, _| remote.content.devices.iter().any(|d| d.id == *id));
-        local.seen = known;
+        // Of those that still belong, listed in this copy or not.
+        let members = local.trust.state().members;
+        local.seen.retain(|id, _| members.contains_key(id));
         local.outdated = outdated;
         local.conflict.clear();
         local.identity_lost = false;
@@ -1277,9 +1296,17 @@ async fn settle(
         remote.content.updated_at = now;
         remote.content.updated_by.clone_from(&me.device.id);
         ids.append(&mut local.leftover.clone());
-        let (sealed, leftover) = put(t, &mut remote, me, &next, ids).await?;
+        let (sealed, leftover) = put(t, &mut remote, me, &next, &local.seen, ids).await?;
         next.generation = remote.content.generation;
-        wrote(store, &local, next, &sealed, leftover, rotated)?;
+        wrote(
+            store,
+            &local,
+            next,
+            &sealed,
+            &remote.content.devices,
+            leftover,
+            rotated,
+        )?;
         local.recovery_changed |= rotated;
     } else if !outdated {
         // Nothing to write: copies that hold nothing more only go.
@@ -1366,7 +1393,7 @@ pub async fn follows(t: &mut impl Transport, store: &Mutex<Store>, me: &Me) -> R
     if let Some(to) = moved_to(&notes) {
         return Ok(Follow::Moved(to));
     }
-    Ok(match open_notes(&notes, me, &local) {
+    Ok(match open_notes(&notes, me, &local, now_ms(t)) {
         Ok(opened) if !opened.rewrite => Follow::Here,
         // Only copies by a device that turned sync off after moving it, whose
         // leaving this one learns here; or the one it was moved with, while
@@ -1405,7 +1432,7 @@ async fn round_in(
             return Ok(Round::Moved(to));
         }
     }
-    let opened = match open_notes(&notes, me, &local) {
+    let opened = match open_notes(&notes, me, &local, now_ms(t)) {
         Err(SyncError::Unlinked(by)) => {
             local.unlinked.clone_from(&by);
             save(store, &local, me)?;
@@ -1647,13 +1674,14 @@ pub async fn create(
     );
     let root = space.content.log[0].id();
     let trust = Trust::from_log(space.content.log.clone(), &root, 1);
-    let (sealed, leftover) = put(t, &mut space, me, &trust, older).await?;
+    let (sealed, leftover) = put(t, &mut space, me, &trust, &local.seen, older).await?;
     local.leftover = leftover;
     local.started = true;
     local.unpushed = false;
     local.last_merge = now_ms;
     local.trust = trust;
     local.last_copy = b64(&sealed.to_bytes());
+    learn(&mut local.seen, &space.content.devices);
     save(store, &local, me)?;
     Ok((recovery, space))
 }
@@ -1689,7 +1717,7 @@ pub async fn relocate(
     let stale: Vec<String> = there.into_iter().map(|(id, _)| id).collect();
     to.remove(&stale).await?;
     space.content.generation = next_generation(&opened.trust, &space)?;
-    let (sealed, _) = put(to, &mut space, me, &opened.trust, Ids::new()).await?;
+    let (sealed, _) = put(to, &mut space, me, &opened.trust, &local.seen, Ids::new()).await?;
     let old: Ids = from
         .notes()
         .await?
@@ -1704,6 +1732,7 @@ pub async fn relocate(
     local.trust = opened.trust;
     local.trust.generation = space.content.generation;
     local.last_copy = b64(&sealed.to_bytes());
+    learn(&mut local.seen, &space.content.devices);
     save(store, &local, me)?;
     Ok(space)
 }
@@ -1801,6 +1830,7 @@ pub async fn finish_join(
         },
         None,
         &BTreeMap::new(),
+        now_ms(t),
     )?;
     let report = start(t, store, &secrets, me, home, opened, None).await?;
     let _ = clean_pairing(t, &request).await;
@@ -1849,6 +1879,7 @@ pub async fn recover(
         Anchor::Phrase(&public),
         None,
         &BTreeMap::new(),
+        now_ms(t),
     )?;
     start(t, store, &secrets, me, home, opened, Some(&recovery)).await
 }
@@ -2127,12 +2158,13 @@ pub async fn unlink(
     space.content.updated_by.clone_from(&me.device.id);
     let mut older = opened.ids;
     older.append(&mut local.leftover);
-    let (sealed, leftover) = put(t, &mut space, me, &trust, older).await?;
+    let (sealed, leftover) = put(t, &mut space, me, &trust, &local.seen, older).await?;
     trust.generation = space.content.generation;
     let mut local = lock(store).space_local()?;
     local.leftover = leftover;
     local.trust = trust;
     local.last_copy = b64(&sealed.to_bytes());
+    learn(&mut local.seen, &space.content.devices);
     local.recovery_changed = false;
     if !exposed.is_empty() {
         local.exposed.clone_from(&exposed);

@@ -308,8 +308,7 @@ async fn run(seed: u64) {
             9 => {
                 // One writes what it read before another did. Rows changed by
                 // both at once are told by row, not by column, so each
-                // changes its own; and when a device last wrote is kept in
-                // seconds, so one goes by.
+                // changes its own.
                 let other = (i + 1 + r.below(2)) % 3;
                 log.push(format!("{step}: {i} syncs slowly, {other} meanwhile"));
                 sync(d, &mut t, fast && i == 0).await;
@@ -319,10 +318,14 @@ async fn run(seed: u64) {
                     write(&devices[who], "label", &name, 0, &value, false);
                     expected.insert(format!("label/{name}/0"), value);
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
                 let before: Vec<String> = t.snapshot().into_iter().map(|(id, _)| id).collect();
                 let mut late = fork(&t).await;
                 assert!(sync(d, &mut late, fast && i == 0).await.pushed);
+                // Twice, so the slow copy is older than the newest.
+                sync(&devices[other], &mut t, fast && other == 0).await;
+                let (name, value) = (format!("own{other}b"), format!("#{step:06} again"));
+                write(&devices[other], "label", &name, 0, &value, false);
+                expected.insert(format!("label/{name}/0"), value);
                 sync(&devices[other], &mut t, fast && other == 0).await;
                 for (_, n) in spaces(&late) {
                     t.put(&n).await.unwrap();
@@ -332,7 +335,7 @@ async fn run(seed: u64) {
             _ => {
                 log.push(format!("{step}: {i} syncs"));
                 let r = sync(d, &mut t, fast && i == 0).await;
-                assert!(r.refused == 0);
+                assert_eq!(r.refused, 0, "seed {seed}:\n{}", log.join("\n"));
             }
         }
         tick().await;

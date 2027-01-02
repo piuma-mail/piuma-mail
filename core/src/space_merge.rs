@@ -930,10 +930,13 @@ impl Local {
         }
         match seen.c.checked_add(1) {
             Some(c) => Stamp { t: seen.t, c, ..s },
-            None => Stamp {
-                t: seen.t.saturating_add(1),
-                c: 0,
-                ..s
+            None => match seen.t.checked_add(1) {
+                Some(t) => Stamp { t, c: 0, ..s },
+                None => Stamp {
+                    t: seen.t,
+                    c: seen.c,
+                    ..s
+                },
             },
         }
     }
@@ -1026,8 +1029,10 @@ pub fn clamp_own(mine: &mut Tables, space: &Tables, device: &str, limit: i64) {
             match theirs.and_then(|t| t.get(gid)) {
                 Some(r) if r.s.t > limit => {}
                 Some(r) if r.s.t == limit => {
-                    row.s.t = limit;
-                    row.s.c = row.s.c.max(r.s.c.saturating_add(1));
+                    if let Some(c) = r.s.c.checked_add(1) {
+                        row.s.t = limit;
+                        row.s.c = row.s.c.max(c);
+                    }
                 }
                 _ => row.s.t = limit,
             }
@@ -1116,6 +1121,12 @@ mod tests {
             d: "z".into(),
         };
         assert!(l.tick_after(&last, "a", 400) > last);
+        // None comes after the last there can be: never one before it.
+        let end = Stamp {
+            t: i64::MAX,
+            ..last
+        };
+        assert_eq!(l.tick_after(&end, "z", 400), end);
         l.observe(&far, 5_000);
         assert!(l.tick("a", 100).t >= 5_000);
     }
