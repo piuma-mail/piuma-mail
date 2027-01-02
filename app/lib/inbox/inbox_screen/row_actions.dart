@@ -271,13 +271,17 @@ extension _InboxRowActions on _InboxScreenState {
       anchor: anchor,
       phone: phoneLayout(MediaQuery.sizeOf(context)),
       // The rows keep what they carry now: the reader's pills, the next L.
-      onToggle: (keyword, add) {
+      onToggle: (keyword, on) {
         if (!mounted) return;
+        final had = {
+          for (final r in rows)
+            if (r.labels.contains(keyword)) r.key,
+        };
         MailRow mark(MailRow r) => r.copyWith(
           labels: [
             for (final k in r.labels)
               if (k != keyword) k,
-            if (add) keyword,
+            if (on ?? had.contains(r.key)) keyword,
           ],
         );
         final keys = {for (final r in rows) r.key};
@@ -303,7 +307,12 @@ extension _InboxRowActions on _InboxScreenState {
   Future<void> _side(MailRow row) async {
     final source = widget.source;
     final people = !source.byPerson(row);
-    await source.setSenderSide(row.fromEmail, people);
+    if (!await trySaving(
+      context,
+      () => source.setSenderSide(row.fromEmail, people),
+    )) {
+      return;
+    }
     await _refreshTabs();
     if (!mounted) return;
     final l = AppLocalizations.of(context);
@@ -313,7 +322,11 @@ extension _InboxRowActions on _InboxScreenState {
           : l.movedToNotifications(bidiArg(context, row.sender)),
       action: l.undo,
       onAction: () async {
-        await source.setSenderSide(row.fromEmail, null);
+        if (!mounted) return;
+        await trySaving(
+          context,
+          () => source.setSenderSide(row.fromEmail, null),
+        );
         await _refreshTabs();
       },
     );

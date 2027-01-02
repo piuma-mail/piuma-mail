@@ -121,14 +121,9 @@ class _MessageViewState extends State<MessageView> {
   @override
   void initState() {
     super.initState();
-    final row = widget.row;
-    _slowTimer = Timer(PiumaMotion.enter, () {
-      if (mounted) setState(() => _slow = true);
-    });
     // Drawn before: the text is there on the first frame.
-    final known = _lastReadable[widget.source]?[row.key];
+    final known = _lastReadable[widget.source]?[widget.row.key];
     if (known != null) {
-      _slowTimer?.cancel();
       _readable = SynchronousFuture(known);
       if (_opensOriginal(known)) _original = _originalOf(known);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -139,7 +134,18 @@ class _MessageViewState extends State<MessageView> {
       });
       return;
     }
-    _readable = widget.source.readable(row).then((r) {
+    _readable = _read();
+  }
+
+  /// Reads the message, downloading it when it isn't on the device yet.
+  Future<Readable> _read() {
+    final row = widget.row;
+    _slow = false;
+    _slowTimer?.cancel();
+    _slowTimer = Timer(PiumaMotion.enter, () {
+      if (mounted) setState(() => _slow = true);
+    });
+    final read = widget.source.readable(row).then((r) {
       _slowTimer?.cancel();
       _remember(row.key, r);
       if (mounted && _original == null && _opensOriginal(r)) {
@@ -150,6 +156,8 @@ class _MessageViewState extends State<MessageView> {
       if (mounted) _checkSender();
       return r;
     });
+    // It may fail before the page draws again and listens.
+    return read..ignore();
   }
 
   @override
@@ -188,10 +196,20 @@ class _MessageViewState extends State<MessageView> {
   void _showOriginal() {
     _readable.then((r) {
       if (!mounted || _original != null) return;
+      final doc = _originalOf(r);
       setState(() {
-        _original = _originalOf(r);
+        _original = doc;
       });
       _tellLayout(r);
+      // Asked for, so its failure is said; the clean view comes back.
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      final failed = AppLocalizations.of(context).couldNotLoadMessage;
+      doc.then<void>(
+        (_) {},
+        onError: (Object _) {
+          if (mounted) settingsNotice(messenger, failed);
+        },
+      );
     }, onError: (Object _) {});
   }
 
@@ -355,10 +373,15 @@ class _MessageViewState extends State<MessageView> {
     final doc = hit ?? widget.source.original(widget.row, loadImages: key.$2);
     known[key] = doc;
     if (known.length > 12) known.remove(known.keys.first);
-    doc.catchError((Object _) {
-      known.remove(key);
-      return doc;
-    });
+    // The clean view in place of an original that can't be made, rather
+    // than an empty sheet.
+    doc.then<void>(
+      (_) {},
+      onError: (Object _) {
+        if (identical(known[key], doc)) known.remove(key);
+        if (mounted && _original == doc) _showClean();
+      },
+    );
     return doc;
   }
 
@@ -373,12 +396,16 @@ class _MessageViewState extends State<MessageView> {
     return FutureBuilder<Readable>(
       future: _readable,
       builder: (context, snap) {
-        if (snap.hasError) {
+        // While it is read again the last error is still in [snap].
+        if (snap.hasError && snap.connectionState == ConnectionState.done) {
           return Padding(
             padding: const EdgeInsets.only(top: 22),
-            child: Text(
-              l.couldNotLoadMessage,
-              style: TextStyle(fontSize: 15, color: c.danger),
+            child: LoadFailed(
+              text: l.couldNotLoadMessage,
+              onRetry: () => setState(() {
+                _readable = _read();
+              }),
+              phone: phone,
             ),
           );
         }

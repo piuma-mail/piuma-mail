@@ -8,6 +8,7 @@ import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import 'pictures.dart';
+import '../settings/saving.dart';
 import '../widgets/dialog.dart';
 import '../widgets/message_row.dart';
 import '../widgets/route.dart';
@@ -178,13 +179,25 @@ class _SenderCardState extends State<SenderCard> {
   Future<void> _mute() async {
     final muted = !_muted;
     setState(() => _muted = muted);
-    await widget.source.setMuted(_email, muted);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setMuted(_email, muted),
+      tell: () => _muted == muted,
+    );
+    if (!saved && mounted && _muted == muted) setState(() => _muted = !muted);
   }
 
   Future<void> _block() async {
     final blocked = !_blocked;
     setState(() => _blocked = blocked);
-    await widget.source.setBlocked(_email, blocked);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setBlocked(_email, blocked),
+      tell: () => _blocked == blocked,
+    );
+    if (!saved && mounted && _blocked == blocked) {
+      setState(() => _blocked = !blocked);
+    }
   }
 
   void _pick(SenderPick pick) => Navigator.of(context).pop(pick);
@@ -212,17 +225,18 @@ class _SenderCardState extends State<SenderCard> {
   /// Trash or spam stays where it is, and isn't counted.
   Future<void> _clear() async {
     final source = widget.source;
-    final found = await source.search('from:$_email', limit: 1000);
-    final rows = [
-      for (final h in found.hits)
-        if (h.row.fromEmail.toLowerCase() == _email.toLowerCase() &&
-            !source.deletesForGood(h.row.accountId, h.row.mailbox))
-          h.row,
-    ];
-    if (rows.isNotEmpty) {
-      await source.apply(rows, MessageAction.delete);
-    }
-    if (!mounted) return;
+    var rows = const <MailRow>[];
+    final done = await trySaving(context, () async {
+      final found = await source.search('from:$_email', limit: 1000);
+      rows = [
+        for (final h in found.hits)
+          if (h.row.fromEmail.toLowerCase() == _email.toLowerCase() &&
+              !source.deletesForGood(h.row.accountId, h.row.mailbox))
+            h.row,
+      ];
+      if (rows.isNotEmpty) await source.apply(rows, MessageAction.delete);
+    });
+    if (!done || !mounted) return;
     setState(() {
       _cleared = rows.length;
       _leaving = _Leaving.cleared;
@@ -232,10 +246,17 @@ class _SenderCardState extends State<SenderCard> {
   Future<void> _move() async {
     final moved = !_inNewsletters;
     setState(() => _inNewsletters = moved);
-    await widget.source.setSenderZone(
-      _email,
-      moved ? MailFolder.newsletters : MailFolder.inbox,
+    final saved = await trySaving(
+      context,
+      () => widget.source.setSenderZone(
+        _email,
+        moved ? MailFolder.newsletters : MailFolder.inbox,
+      ),
+      tell: () => _inNewsletters == moved,
     );
+    if (!saved && mounted && _inNewsletters == moved) {
+      setState(() => _inNewsletters = !moved);
+    }
   }
 
   MailAccount? get _account {
