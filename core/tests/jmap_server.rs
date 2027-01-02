@@ -58,6 +58,11 @@ struct Server {
     drop_submission: bool,
     /// The next submission is refused (`notCreated`).
     refuse_submission: bool,
+    /// The next submission's method call fails with this error.
+    submission_error: Option<&'static str>,
+    /// The next request for an address starting so is answered with this
+    /// HTTP status, and not served.
+    unavailable: Option<(&'static str, &'static str)>,
     /// The identities (id, address) when not the usual three; an address
     /// may be a wildcard, `*@domain`.
     identities: Option<Vec<(String, String)>>,
@@ -193,6 +198,15 @@ impl Server {
             let value = match p.as_str() {
                 "size" => json!(e.raw.len()),
                 "attachments" => json!(attachments),
+                "header:Resent-Message-ID:asMessageIds:all" => m
+                    .headers()
+                    .iter()
+                    .filter(|h| h.name().as_str().eq_ignore_ascii_case("Resent-Message-ID"))
+                    .map(|h| {
+                        let id = std::str::from_utf8(h.raw_value()).unwrap().trim();
+                        json!([id.trim_matches(['<', '>'])])
+                    })
+                    .collect(),
                 header if header.starts_with("header:") && header.ends_with(":asAddresses") => {
                     let name = &header["header:".len()..header.len() - ":asAddresses".len()];
                     match m.headers().get(name) {
@@ -453,6 +467,10 @@ impl Server {
                 .into_iter()
                 .map(|(id, email)| json!({ "id": id, "email": email }))
                 .collect::<Vec<_>>() })),
+            "EmailSubmission/set" if self.submission_error.is_some() => vec![(
+                "error".to_owned(),
+                json!({ "type": self.submission_error.take() }),
+            )],
             "EmailSubmission/set" if self.refuse_submission => {
                 self.refuse_submission = false;
                 one(json!({ "notCreated": { "send": { "type": "forbiddenToSend" } } }))
@@ -596,6 +614,15 @@ async fn respond(tcp: &mut TcpStream, status: &str, kind: &str, body: &[u8]) {
 async fn serve(state: Arc<Mutex<Server>>, mut tcp: TcpStream, port: u16) {
     while let Some((method, path, body)) = read_request(&mut tcp).await {
         let base = format!("http://127.0.0.1:{port}");
+        let refused = state
+            .lock()
+            .unwrap()
+            .unavailable
+            .take_if(|(prefix, _)| path.starts_with(*prefix));
+        if let Some((_, status)) = refused {
+            respond(&mut tcp, status, "text/plain", b"").await;
+            continue;
+        }
         match (method.as_str(), path.as_str()) {
             (_, "/unauthorized") => {
                 let _ = tcp
@@ -1162,7 +1189,14 @@ async fn a_send_whose_answer_was_lost_is_not_sent_twice() {
 
     // The server can tell it went; sending again does nothing.
     let mut client = Client::open(&cfg).await.unwrap();
-    assert!(client.sent_state(ONCE).await.unwrap().unwrap().submitted);
+    assert!(
+        client
+            .sent_state("Message-ID", ONCE)
+            .await
+            .unwrap()
+            .unwrap()
+            .submitted
+    );
     let emails = server.lock().unwrap().emails.len();
     let sent = client
         .send(once().as_bytes(), USER, &rcpt, ONCE)
@@ -1179,14 +1213,18 @@ async fn a_send_tried_again_uses_the_copy_it_left_in_drafts() {
     let (server, cfg) = start().await;
     let mut client = Client::open(&cfg).await.unwrap();
     let rcpt = ["julia@example.org".to_owned()];
-    assert_eq!(client.sent_state(ONCE).await.unwrap(), None);
+    assert_eq!(client.sent_state("Message-ID", ONCE).await.unwrap(), None);
     server.lock().unwrap().refuse_submission = true;
     client
         .send(once().as_bytes(), USER, &rcpt, ONCE)
         .await
         .unwrap_err();
     let emails = server.lock().unwrap().emails.len();
-    let state = client.sent_state(ONCE).await.unwrap().unwrap();
+    let state = client
+        .sent_state("Message-ID", ONCE)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!state.submitted, "the server can tell it never went");
     assert!(state.draft.is_some());
     client
@@ -1223,7 +1261,7 @@ async fn a_message_id_that_only_contains_ours_is_not_taken_for_it() {
         (other, shouted)
     };
     let mut client = Client::open(&cfg).await.unwrap();
-    assert_eq!(client.sent_state(ONCE).await.unwrap(), None);
+    assert_eq!(client.sent_state("Message-ID", ONCE).await.unwrap(), None);
     let emails = server.lock().unwrap().emails.len();
     client
         .send(
@@ -1443,6 +1481,124 @@ async fn redirect_from(
         "{outcome:?}"
     );
     server.lock().unwrap().senders.last().unwrap().clone()
+}
+
+/// The account of a store, and a redirect of a small message waiting in its
+/// outbox.
+fn queued_redirect(cfg: &JmapConfig) -> (Arc<Mutex<Store>>, Account, i64) {
+    let (store, account) = store_with_account(cfg);
+    let raw = b"From: Anna <anna@x.it>\r\nTo: team@x.it\r\nSubject: Hi\r\n\
+                Message-ID: <hi@x.it>\r\nContent-Type: text/plain\r\n\r\nHi.\r\n";
+    let to = vec!["eve@x.it".to_owned()];
+    let (draft, ready) =
+        piuma_core::envelope::redirect(raw, "Hi", None, &[USER.to_owned()], &to, 1_790_000_000)
+            .unwrap();
+    let out = piuma_core::outbox::Outgoing {
+        account,
+        draft,
+        ready,
+        saved: None,
+        send_at: None,
+        undo: false,
+        redirect: true,
+    };
+    let id = store.lock().unwrap().queue_outgoing(&out, 0).unwrap();
+    let account = store.lock().unwrap().account(account).unwrap().unwrap();
+    (store, account, id)
+}
+
+#[tokio::test]
+async fn a_redirect_whose_answer_was_lost_is_not_sent_twice() {
+    use piuma_core::outbox::{send, send_one, Outcome};
+    use piuma_core::remote::AccountCourier;
+    let (server, cfg) = start().await;
+    let (store, account, id) = queued_redirect(&cfg);
+    let password = PASSWORD.into();
+    let mut courier = AccountCourier::new(&account, &password);
+    server.lock().unwrap().drop_submission = true;
+    let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+    assert!(matches!(outcome, Outcome::Sent(_)), "{outcome:?}");
+    // Nothing is left to send, now or in a later batch.
+    send(&store, &account, &mut courier, "test").await.unwrap();
+    assert_eq!(server.lock().unwrap().sent.len(), 1, "sent once");
+    assert_eq!(store.lock().unwrap().outgoing_state(id).unwrap(), None);
+
+    // The same message redirected again is another send: the copy in Sent
+    // of the first, or of the message itself, is not taken for it.
+    let (store, account, id) = queued_redirect(&cfg);
+    let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+    assert!(matches!(outcome, Outcome::Sent(_)), "{outcome:?}");
+    assert_eq!(server.lock().unwrap().sent.len(), 2);
+    drop(account);
+}
+
+#[tokio::test]
+async fn a_redirect_tried_again_uses_the_copy_it_left_in_drafts() {
+    use piuma_core::outbox::{send_one, Outcome};
+    use piuma_core::remote::AccountCourier;
+    let (server, cfg) = start().await;
+    let (store, account, id) = queued_redirect(&cfg);
+    let password = PASSWORD.into();
+    let mut courier = AccountCourier::new(&account, &password);
+    server.lock().unwrap().refuse_submission = true;
+    let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+    assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?}");
+    let emails = server.lock().unwrap().emails.len();
+    assert!(store.lock().unwrap().retry_outgoing(id).unwrap());
+    let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+    assert!(matches!(outcome, Outcome::Sent(_)), "{outcome:?}");
+    let s = server.lock().unwrap();
+    assert_eq!((s.sent.len(), s.emails.len()), (1, emails));
+}
+
+#[tokio::test]
+async fn a_server_that_is_busy_gets_the_message_later() {
+    use piuma_core::outbox::{send_one, Outcome, State};
+    use piuma_core::remote::AccountCourier;
+    use piuma_core::smtp::SendError;
+    let (server, cfg) = start().await;
+    let password = PASSWORD.into();
+    // Before the submission is asked for: nothing went, it waits.
+    for (path, status) in [
+        ("/jmap/session", "429 Too Many Requests"),
+        ("/jmap/api", "503 Service Unavailable"),
+        ("/jmap/upload", "502 Bad Gateway"),
+    ] {
+        let (store, account, id) = queued_redirect(&cfg);
+        let mut courier = AccountCourier::new(&account, &password);
+        let before = server.lock().unwrap().sent.len();
+        server.lock().unwrap().unavailable = Some((path, status));
+        let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+        assert!(
+            matches!(outcome, Outcome::Waiting(SendError::Deferred(_))),
+            "{path} {status}: {outcome:?}"
+        );
+        let row = store.lock().unwrap().outbox(None).unwrap().remove(0);
+        assert_eq!((row.state, row.error), (State::Waiting, None));
+        let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+        assert!(matches!(outcome, Outcome::Sent(_)), "{path}: {outcome:?}");
+        assert_eq!(server.lock().unwrap().sent.len(), before + 1);
+    }
+    // The submission itself, answered with an error that says nothing was
+    // done and to try later.
+    let (store, account, id) = queued_redirect(&cfg);
+    let mut courier = AccountCourier::new(&account, &password);
+    server.lock().unwrap().submission_error = Some("serverUnavailable");
+    let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+    assert!(
+        matches!(outcome, Outcome::Waiting(SendError::Deferred(_))),
+        "{outcome:?}"
+    );
+    // One it refuses for good is shown, not tried forever.
+    server.lock().unwrap().unavailable = Some(("/jmap/upload", "413 Content Too Large"));
+    let (store, account, id) = {
+        drop((store, account, id));
+        // Another message: the first left its copy in Drafts.
+        queued_redirect(&cfg)
+    };
+    let mut courier = AccountCourier::new(&account, &password);
+    let outcome = send_one(&store, id, &mut courier, "test").await.unwrap();
+    assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?}");
 }
 
 #[tokio::test]

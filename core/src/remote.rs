@@ -883,6 +883,7 @@ fn jmap_send_error(e: JmapError) -> SendError {
         JmapError::Auth => SendError::Auth,
         JmapError::Certificate(r) => SendError::Certificate(r),
         JmapError::Uncertain(detail) => SendError::Uncertain(detail),
+        JmapError::Unavailable(detail) => SendError::Deferred(detail),
         // The server would take the password only unencrypted: as a
         // certificate error, shown, never waited on.
         JmapError::Insecure => SendError::Tls {
@@ -941,7 +942,11 @@ impl Courier for AccountCourier<'_> {
     async fn was_sent(&mut self, ready: &Ready) -> Option<bool> {
         if let Some(cfg) = self.jmap() {
             let mut client = jmap::Client::open(&cfg).await.ok()?;
-            return match client.sent_state(&ready.message_id).await.ok()? {
+            return match client
+                .sent_state(ready.id_header(), &ready.message_id)
+                .await
+                .ok()?
+            {
                 Some(state) => Some(state.submitted),
                 None => Some(false),
             };
@@ -950,7 +955,10 @@ impl Courier for AccountCourier<'_> {
         // file sent mail themselves, nor on one that is slow to.
         let imap = ImapConfig::for_account(self.account, self.login)?;
         let mut conn = imap::Connection::open(&imap).await.ok()?;
-        let found = conn.sent_has(&ready.message_id).await.ok()?;
+        let found = conn
+            .sent_has(ready.id_header(), &ready.message_id)
+            .await
+            .ok()?;
         conn.logout().await.ok();
         found.map(|_| true)
     }

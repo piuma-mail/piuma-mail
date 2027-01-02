@@ -16,6 +16,7 @@ use mail_parser::MessageParser;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::envelope::RESENT_MESSAGE_ID;
 use crate::groups;
 use crate::imap::{
     attachment_data, clean_preview, parse_body, FolderRole, SyncReport, WatchEvent, FILES_LOOK,
@@ -251,6 +252,10 @@ pub enum JmapError {
     NoFolder,
     #[error("JMAP: {0}")]
     Protocol(String),
+    /// The server can't do it now (overloaded, too many requests), or its
+    /// answer was cut off: the same request may work later.
+    #[error("JMAP: {0}")]
+    Unavailable(String),
     /// A send was asked for and no answer came: it may have gone.
     #[error("the server may have taken the message: {0}")]
     Uncertain(String),
@@ -1837,7 +1842,18 @@ impl Client {
     ) -> Result<String> {
         let sent = self.folder(FolderRole::Sent).await?;
         let drafts = self.folder(FolderRole::Drafts).await?;
-        let email = match self.sent_state(message_id).await? {
+        let header = crate::envelope::id_header(raw, message_id);
+        let earlier = match self.sent_state(header, message_id).await {
+            // A server that can't search this header: nothing is known of
+            // an earlier try, which was then left to the person.
+            Err(JmapError::Protocol(p))
+                if header == RESENT_MESSAGE_ID && p.starts_with("Email/query:") =>
+            {
+                None
+            }
+            found => found?,
+        };
+        let email = match earlier {
             Some(SentState {
                 submitted: true, ..
             }) => return Ok(sent),
@@ -1873,6 +1889,13 @@ impl Client {
             .await
             .map_err(|e| match e {
                 JmapError::Auth => JmapError::Auth,
+                // Done in part, by its own word: it may have gone.
+                JmapError::Protocol(p) if p == "EmailSubmission/set: serverPartialFail" => {
+                    JmapError::Uncertain(p)
+                }
+                JmapError::Unavailable(p) if p.starts_with("EmailSubmission/set:") => {
+                    JmapError::Unavailable(p)
+                }
                 // The server answered and refused it.
                 JmapError::Protocol(p) if p.starts_with("EmailSubmission/set:") => {
                     JmapError::Protocol(p)
@@ -1886,12 +1909,17 @@ impl Client {
         Ok(sent)
     }
 
-    /// Where the message with this Message-ID stands on the server: in
-    /// Drafts (a copy an earlier try left there) or Sent (where a
-    /// submission moves it), matched on the whole Message-ID, never on a
-    /// part of another's; and whether one of those copies was submitted.
-    /// None when neither folder has it.
-    pub async fn sent_state(&mut self, message_id: &str) -> Result<Option<SentState>> {
+    /// Where the message with this id in `header`
+    /// ([crate::envelope::id_header]) stands on the server: in Drafts (a
+    /// copy an earlier try left there) or Sent (where a submission moves
+    /// it), matched on the whole id, never on a part of another's; and
+    /// whether one of those copies was submitted. None when neither folder
+    /// has it.
+    pub async fn sent_state(
+        &mut self,
+        header: &str,
+        message_id: &str,
+    ) -> Result<Option<SentState>> {
         let id = message_id
             .trim()
             .trim_start_matches('<')
@@ -1905,14 +1933,14 @@ impl Client {
         let (drafts, sent) = (self.remote(&drafts)?, self.remote(&sent)?);
         // The header filter matches a part of the value, ignoring case
         // (RFC 8621 4.4.1): it only narrows the search; each candidate's
-        // own Message-ID decides.
+        // own id decides.
         let [found] = self
             .call([(
                 "Email/query",
                 json!({
                     "accountId": self.account_id,
                     "filter": { "operator": "AND", "conditions": [
-                        { "header": ["Message-ID", id] },
+                        { "header": [header, id] },
                         { "operator": "OR", "conditions": [
                             { "inMailbox": drafts },
                             { "inMailbox": sent },
@@ -1931,13 +1959,21 @@ impl Client {
         if ids.is_empty() {
             return Ok(None);
         }
+        // A message redirected more than once has one Resent-Message-ID for
+        // each, the last on top (RFC 5322 3.6.6).
+        let resent = header == RESENT_MESSAGE_ID;
+        let property = if resent {
+            "header:Resent-Message-ID:asMessageIds:all"
+        } else {
+            "messageId"
+        };
         let [got] = self
             .call([(
                 "Email/get",
                 json!({
                     "accountId": self.account_id,
                     "ids": ids,
-                    "properties": ["id", "messageId", "mailboxIds"],
+                    "properties": ["id", property, "mailboxIds"],
                 }),
             )])
             .await?;
@@ -1946,8 +1982,12 @@ impl Client {
             .into_iter()
             .flatten()
             .filter(|e| {
-                e["messageId"]
-                    .as_array()
+                let own = if resent {
+                    &e[property][0]
+                } else {
+                    &e[property]
+                };
+                own.as_array()
                     .is_some_and(|m| m.len() == 1 && m[0].as_str() == Some(id))
             })
             .filter_map(|e| {
@@ -2472,7 +2512,7 @@ pub(crate) fn method_responses<const N: usize>(
             let kind = r[1]["type"].as_str().unwrap_or("unknown");
             // The call id is the server's word: a made-up one names no call.
             let call = names.get(i).copied().unwrap_or("unknown call");
-            return Err(JmapError::Protocol(format!("{call}: {kind}")));
+            return Err(refused(kind, format!("{call}: {kind}")));
         }
         if i < N && out[i].is_null() {
             out[i] = r[1].clone();
@@ -2882,13 +2922,28 @@ fn not_done(answer: &Value, key: &str) -> JmapError {
         .and_then(|m| m.values().next())
         .and_then(|e| e["type"].as_str())
         .unwrap_or("refused");
-    JmapError::Protocol(kind.to_owned())
+    refused(kind, kind.to_owned())
+}
+
+/// A JMAP error of this type (RFC 8620 3.6.2 and 5.3): one that did
+/// nothing and may pass, or one that stays.
+fn refused(kind: &str, detail: String) -> JmapError {
+    match kind {
+        "serverUnavailable" | "serverFail" | "rateLimit" => JmapError::Unavailable(detail),
+        _ => JmapError::Protocol(detail),
+    }
 }
 
 fn check_status(response: &reqwest::Response) -> Result<()> {
     match response.status() {
         s if s == reqwest::StatusCode::UNAUTHORIZED || s == reqwest::StatusCode::FORBIDDEN => {
             Err(JmapError::Auth)
+        }
+        s if s.is_server_error()
+            || s == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || s == reqwest::StatusCode::REQUEST_TIMEOUT =>
+        {
+            Err(JmapError::Unavailable(format!("HTTP {s}")))
         }
         s if !s.is_success() => Err(JmapError::Protocol(format!("HTTP {s}"))),
         _ => Ok(()),
@@ -2922,7 +2977,8 @@ async fn read_capped(mut response: reqwest::Response, max: usize) -> Result<Vec<
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| JmapError::Protocol(e.to_string()))?
+        // Cut off on the way.
+        .map_err(|e| JmapError::Unavailable(e.to_string()))?
     {
         check_size(bytes.len() + chunk.len(), max)?;
         bytes.extend_from_slice(&chunk);
@@ -3067,10 +3123,10 @@ mod tests {
     fn an_error_for_a_call_that_was_never_made_is_an_error() {
         let answer = json!({ "methodResponses": [["error", { "type": "serverFail" }, "7"]] });
         let got = method_responses(&answer, ["Email/get"]);
-        assert!(matches!(got, Err(JmapError::Protocol(m)) if m == "unknown call: serverFail"));
+        assert!(matches!(got, Err(JmapError::Unavailable(m)) if m == "unknown call: serverFail"));
         let answer = json!({ "methodResponses": [["error", { "type": "serverFail" }, "0"]] });
         let got = method_responses(&answer, ["Email/get"]);
-        assert!(matches!(got, Err(JmapError::Protocol(m)) if m == "Email/get: serverFail"));
+        assert!(matches!(got, Err(JmapError::Unavailable(m)) if m == "Email/get: serverFail"));
         let answer = json!({ "methodResponses": [["Email/get", { "list": [] }, "0"], 5, "x"] });
         assert!(method_responses(&answer, ["Email/get"]).is_ok());
     }

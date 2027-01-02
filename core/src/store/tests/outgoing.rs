@@ -514,7 +514,19 @@ fn a_claim_left_by_a_dead_sender_becomes_unknown_not_queued() {
         store.outbox(None).unwrap()[0].state,
         crate::outbox::State::Unknown
     );
-    // The person can still take it back.
+    // The person asks for it to go again: queued, and free to be claimed.
+    assert!(store.retry_outgoing(id).unwrap());
+    assert_eq!(store.outgoing_claim(id).unwrap(), None);
+    assert_eq!(store.due_outgoing(a, 9_999).unwrap(), [id]);
+    // The sender that only seemed dead finishes after all: it went, and
+    // is not sent a second time.
+    store.sent_outgoing(id, "crashed", true).unwrap();
+    assert_eq!(store.outgoing_state(id).unwrap(), None);
+
+    // The person can also take it back.
+    let id = queued(&store, a, None);
+    assert!(store.claim_outgoing(id, "crashed", 1_000).unwrap());
+    store.expire_claims(a, "me", 5_000).unwrap();
     assert!(store.take_outgoing(id).unwrap().is_some());
 }
 
