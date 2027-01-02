@@ -67,7 +67,7 @@ impl Connection {
         }
         if !idle {
             tokio::time::sleep(timeout.min(Duration::from_secs(60))).await;
-            session.noop().await?;
+            session.run_command_and_check_ok("NOOP").await?;
             let mut changed = false;
             while session.unsolicited_responses.try_recv().is_ok() {
                 changed = true;

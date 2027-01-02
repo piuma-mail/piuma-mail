@@ -4,15 +4,16 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use async_imap::types::{Fetch, Flag};
-use futures::TryStreamExt;
+use async_imap::types::Flag;
 
 use crate::model::{AccountId, Flags, Folder};
 use crate::store::Store;
 
 use super::folder_names::FolderRole;
 use super::sync_round::Round;
-use super::uid_commands::{expunge_only, store_checked, uid_set};
+use super::uid_commands::{
+    expunge_only, is_server_refusal, store_checked, uid_fetch_checked, uid_search_ok, uid_set,
+};
 use super::{lock, Connection, Result, Session};
 
 /// Which messages [`Connection::empty`] may delete.
@@ -129,8 +130,7 @@ impl Connection {
         }
         let waiting = lock(store).pending_uids(account, mailbox)?;
         let session = self.session()?;
-        let mut uids: Vec<u32> = session
-            .uid_search("ALL")
+        let mut uids: Vec<u32> = uid_search_ok(session, "ALL")
             .await?
             .into_iter()
             .filter(|u| limit.allows(*u) && !waiting.contains(u))
@@ -195,21 +195,28 @@ impl Connection {
         let old = snooze_keywords(session, uids).await?;
         // A server without keywords keeps the time on this device only.
         if !old.is_empty() {
-            if let Ok(stream) = session
-                .uid_store(uid_set(uids), format!("-FLAGS.SILENT ({})", old.join(" ")))
-                .await
-            {
-                let _: std::result::Result<Vec<_>, _> = stream.try_collect().await;
-            }
-        }
-        if let Ok(stream) = session
-            .uid_store(
-                uid_set(uids),
-                format!("+FLAGS.SILENT ({})", snooze_keyword(until)),
+            if let Err(e) = store_checked(
+                session,
+                &uid_set(uids),
+                &format!("-FLAGS.SILENT ({})", old.join(" ")),
             )
             .await
+            {
+                if !is_server_refusal(&e) {
+                    return Err(e);
+                }
+            }
+        }
+        if let Err(e) = store_checked(
+            session,
+            &uid_set(uids),
+            &format!("+FLAGS.SILENT ({})", snooze_keyword(until)),
+        )
+        .await
         {
-            let _: std::result::Result<Vec<_>, _> = stream.try_collect().await;
+            if !is_server_refusal(&e) {
+                return Err(e);
+            }
         }
         if mailbox == target {
             let store = lock(store);
@@ -241,24 +248,22 @@ impl Connection {
         }
         self.select_checked(store, account, mailbox).await?;
         let session = self.session()?;
-        let _: Vec<_> = session
-            .uid_store(uid_set(uids), "-FLAGS.SILENT (\\Seen)")
-            .await?
-            .try_collect()
-            .await?;
+        store_checked(session, &uid_set(uids), "-FLAGS.SILENT (\\Seen)").await?;
         // Every time keyword goes, in case another app snoozed it again.
         let mut keywords = snooze_keywords(session, uids).await?;
         keywords.push(snooze_keyword(until));
         keywords.sort();
         keywords.dedup();
-        if let Ok(stream) = session
-            .uid_store(
-                uid_set(uids),
-                format!("-FLAGS.SILENT ({})", keywords.join(" ")),
-            )
-            .await
+        if let Err(e) = store_checked(
+            session,
+            &uid_set(uids),
+            &format!("-FLAGS.SILENT ({})", keywords.join(" ")),
+        )
+        .await
         {
-            let _: std::result::Result<Vec<_>, _> = stream.try_collect().await;
+            if !is_server_refusal(&e) {
+                return Err(e);
+            }
         }
         lock(store).forget_snoozes(account, mailbox, uids)?;
         self.move_to(store, account, mailbox, uids, "INBOX").await
@@ -277,19 +282,12 @@ impl Connection {
             return Ok(());
         }
         self.select_checked(store, account, mailbox).await?;
-        let session = self.session()?;
-        let set: Vec<String> = uids.iter().map(u32::to_string).collect();
         let op = if seen {
             "+FLAGS.SILENT (\\Seen)"
         } else {
             "-FLAGS.SILENT (\\Seen)"
         };
-        let _: Vec<_> = session
-            .uid_store(set.join(","), op)
-            .await?
-            .try_collect()
-            .await?;
-        Ok(())
+        store_checked(self.session()?, &uid_set(uids), op).await
     }
 
     /// Puts a label's keyword on messages of one folder, or takes it off.
@@ -312,14 +310,8 @@ impl Connection {
             lock(store).set_labels_local(account)?;
             return Ok(());
         }
-        let session = self.session()?;
         let op = format!("{}FLAGS.SILENT ({keyword})", if add { "+" } else { "-" });
-        let _: Vec<_> = session
-            .uid_store(uid_set(uids), op)
-            .await?
-            .try_collect()
-            .await?;
-        Ok(())
+        store_checked(self.session()?, &uid_set(uids), &op).await
     }
 
     /// Tells the server's spam filter what the person said: `$Junk` on
@@ -350,11 +342,7 @@ impl Connection {
             format!("+FLAGS.SILENT ({on})"),
             format!("-FLAGS.SILENT ({off})"),
         ] {
-            let _: Vec<_> = session
-                .uid_store(uid_set(uids), op)
-                .await?
-                .try_collect()
-                .await?;
+            store_checked(session, &uid_set(uids), &op).await?;
         }
         Ok(())
     }
@@ -450,11 +438,7 @@ pub fn snooze_keyword(until: i64) -> String {
 
 /// The snooze time keywords messages of the selected folder carry.
 async fn snooze_keywords(session: &mut Session, uids: &[u32]) -> Result<Vec<String>> {
-    let fetched: Vec<Fetch> = session
-        .uid_fetch(uid_set(uids), "FLAGS")
-        .await?
-        .try_collect()
-        .await?;
+    let fetched = uid_fetch_checked(session, &uid_set(uids), "FLAGS").await?;
     let mut keywords: Vec<String> = fetched
         .iter()
         .flat_map(|f| f.flags())
