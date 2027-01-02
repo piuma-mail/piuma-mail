@@ -42,6 +42,20 @@ struct Script {
     idle_drops: Option<Arc<Mutex<usize>>>,
     /// Answers SELECT with NO once more than this many logins came.
     refuse_select_after: Option<usize>,
+    /// Answers UID SEARCH with this raw reply (e.g. `NO [UNAVAILABLE]`).
+    search_reply: Option<&'static str>,
+    /// Sends `* BYE` and closes the socket during UID SEARCH.
+    bye_on_search: bool,
+    /// Answers UID STORE with NO.
+    refuse_store: bool,
+    /// Answers UID FETCH BODY.PEEK[] with NO.
+    refuse_body_fetch: bool,
+    /// Answers LIST with NO.
+    refuse_list: bool,
+    /// Omits UIDPLUS from CAPABILITY.
+    no_uidplus: bool,
+    /// Answers UID EXPUNGE / EXPUNGE with NO.
+    refuse_expunge: bool,
 }
 
 /// What the server saw: every command, and when each login came.
@@ -123,7 +137,8 @@ async fn session(stream: tokio::net::TcpStream, script: Script, seen: Seen) {
                 format!("* CAPABILITY IMAP4rev1 MOVE UIDPLUS IDLE\r\n{tag} OK done\r\n")
             }
             "CAPABILITY" => {
-                format!("* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n{tag} OK done\r\n")
+                let uidplus = if script.no_uidplus { "" } else { " UIDPLUS" };
+                format!("* CAPABILITY IMAP4rev1 MOVE{uidplus}\r\n{tag} OK done\r\n")
             }
             "IDLE" => {
                 if let Some(drops) = &script.idle_drops {
@@ -173,11 +188,17 @@ async fn session(stream: tokio::net::TcpStream, script: Script, seen: Seen) {
                      {tag} OK [READ-WRITE] done\r\n"
                 )
             }
+            "LIST" if script.refuse_list => {
+                format!("{tag} NO [UNAVAILABLE] list failed\r\n")
+            }
             "LIST" => format!(
                 "* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Archive) \"/\" \"Archive\"\r\n\
                  * LIST (\\Trash) \"/\" \"Trash\"\r\n* LIST () \"/\" \"Projects\"\r\n\
                  {tag} OK done\r\n"
             ),
+            "UID FETCH" if script.refuse_body_fetch && rest.contains("BODY.PEEK[]") => {
+                format!("{tag} NO [UNAVAILABLE] body unavailable\r\n")
+            }
             "UID FETCH" if rest.contains("RFC822.SIZE") => {
                 format!("* 1 FETCH (UID 1 RFC822.SIZE 100000)\r\n{tag} OK done\r\n")
             }
@@ -191,6 +212,12 @@ async fn session(stream: tokio::net::TcpStream, script: Script, seen: Seen) {
                 std::future::pending::<()>().await;
                 unreachable!()
             }
+            "UID STORE" if script.refuse_store => {
+                format!("{tag} NO permission denied\r\n")
+            }
+            "UID EXPUNGE" | "EXPUNGE" if script.refuse_expunge => {
+                format!("{tag} NO expunge refused\r\n")
+            }
             "UID MOVE" => {
                 let next = script.moves.lock().unwrap().pop_front();
                 match next {
@@ -198,7 +225,14 @@ async fn session(stream: tokio::net::TcpStream, script: Script, seen: Seen) {
                     None => format!("{tag} OK moved\r\n"),
                 }
             }
-            "UID SEARCH" => format!("* SEARCH\r\n{tag} OK done\r\n"),
+            "UID SEARCH" if script.bye_on_search => {
+                let _ = write.write_all(b"* BYE shutting down\r\n").await;
+                return;
+            }
+            "UID SEARCH" => match script.search_reply {
+                Some(r) => format!("{tag} {r}\r\n"),
+                None => format!("* SEARCH\r\n{tag} OK done\r\n"),
+            },
             "LOGOUT" => format!("* BYE\r\n{tag} OK bye\r\n"),
             _ => format!("{tag} OK done\r\n"),
         };
@@ -669,4 +703,214 @@ async fn a_dropped_connection_that_cannot_reconnect_is_offline() {
         ),
         "{events:?}"
     );
+}
+
+#[tokio::test]
+async fn no_on_uid_search_does_not_wipe_folder() {
+    let (cfg, _) = serve(Script {
+        search_reply: Some("NO [UNAVAILABLE] search busy"),
+        ..Script::default()
+    })
+    .await;
+    let (store, account) = store_with_account();
+    {
+        let mut s = store.lock().unwrap();
+        s.set_mailbox_state(
+            account,
+            "INBOX",
+            MailboxState {
+                uid_validity: 1,
+                highest_modseq: None,
+            },
+        )
+        .unwrap();
+        s.upsert_messages(&[message(account, "INBOX", 1), message(account, "INBOX", 2)])
+            .unwrap();
+    }
+    let mut conn = Connection::open_timed(&cfg, quick()).await.unwrap();
+    assert!(conn
+        .sync_mailbox(&store, account, "INBOX", |_, _| {})
+        .await
+        .is_err());
+    assert_eq!(
+        store.lock().unwrap().uids(account, "INBOX").unwrap(),
+        [1, 2]
+    );
+}
+
+#[tokio::test]
+async fn bye_during_uid_search_does_not_wipe_folder() {
+    let (cfg, _) = serve(Script {
+        bye_on_search: true,
+        ..Script::default()
+    })
+    .await;
+    let (store, account) = store_with_account();
+    {
+        let mut s = store.lock().unwrap();
+        s.set_mailbox_state(
+            account,
+            "INBOX",
+            MailboxState {
+                uid_validity: 1,
+                highest_modseq: None,
+            },
+        )
+        .unwrap();
+        s.upsert_messages(&[message(account, "INBOX", 1), message(account, "INBOX", 2)])
+            .unwrap();
+    }
+    let mut conn = Connection::open_timed(&cfg, quick()).await.unwrap();
+    assert!(conn
+        .sync_mailbox(&store, account, "INBOX", |_, _| {})
+        .await
+        .is_err());
+    assert_eq!(
+        store.lock().unwrap().uids(account, "INBOX").unwrap(),
+        [1, 2]
+    );
+}
+
+#[tokio::test]
+async fn no_on_uid_store_reports_error() {
+    let (cfg, _) = serve(Script {
+        refuse_store: true,
+        ..Script::default()
+    })
+    .await;
+    let (store, account) = store_with_account();
+    store
+        .lock()
+        .unwrap()
+        .set_mailbox_state(
+            account,
+            "INBOX",
+            MailboxState {
+                uid_validity: 1,
+                highest_modseq: None,
+            },
+        )
+        .unwrap();
+    let mut conn = Connection::open_timed(&cfg, quick()).await.unwrap();
+    assert!(conn
+        .set_seen(&store, account, "INBOX", &[1], true)
+        .await
+        .is_err());
+    assert!(conn
+        .set_keyword(&store, account, "INBOX", &[1], "$Important", true)
+        .await
+        .is_err());
+    assert!(conn
+        .mark_junk(&store, account, "INBOX", &[1], true)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn no_on_body_fetch_does_not_cache_empty_body() {
+    let (cfg, _) = serve(Script {
+        refuse_body_fetch: true,
+        ..Script::default()
+    })
+    .await;
+    let (store, account) = store_with_account();
+    {
+        let mut s = store.lock().unwrap();
+        s.set_mailbox_state(
+            account,
+            "INBOX",
+            MailboxState {
+                uid_validity: 1,
+                highest_modseq: None,
+            },
+        )
+        .unwrap();
+        s.upsert_messages(&[message(account, "INBOX", 1)]).unwrap();
+    }
+    let mut conn = Connection::open_timed(&cfg, quick()).await.unwrap();
+    assert!(conn.full_body(&store, account, "INBOX", 1).await.is_err());
+    assert!(store
+        .lock()
+        .unwrap()
+        .full_body(account, "INBOX", 1)
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn no_on_list_does_not_wipe_folders() {
+    let (cfg, _) = serve(Script {
+        refuse_list: true,
+        ..Script::default()
+    })
+    .await;
+    let (store, account) = store_with_account();
+    store
+        .lock()
+        .unwrap()
+        .set_server_folders(account, &[("Projects".into(), "Projects".into())])
+        .unwrap();
+    let mut conn = Connection::open_timed(&cfg, quick()).await.unwrap();
+    assert!(conn.refresh_folder_list(&store, account).await.is_err());
+    assert_eq!(
+        store.lock().unwrap().server_folders(account).unwrap(),
+        [("Projects".into(), "Projects".into())]
+    );
+}
+
+#[tokio::test]
+async fn no_on_search_deleted_stops_plain_expunge() {
+    let (cfg, seen) = serve(Script {
+        no_uidplus: true,
+        search_reply: Some("NO search failed"),
+        ..Script::default()
+    })
+    .await;
+    let (store, account) = store_with_account();
+    {
+        let mut s = store.lock().unwrap();
+        s.set_mailbox_state(
+            account,
+            "INBOX",
+            MailboxState {
+                uid_validity: 1,
+                highest_modseq: None,
+            },
+        )
+        .unwrap();
+        s.upsert_messages(&[message(account, "INBOX", 1)]).unwrap();
+    }
+    let mut conn = Connection::open_timed(&cfg, quick()).await.unwrap();
+    assert!(conn.erase(&store, account, "INBOX", &[1]).await.is_err());
+    assert!(
+        !seen.any("EXPUNGE"),
+        "plain EXPUNGE must not run when UID SEARCH DELETED failed"
+    );
+    assert_eq!(store.lock().unwrap().uids(account, "INBOX").unwrap(), [1]);
+}
+
+#[tokio::test]
+async fn no_on_uid_expunge_reports_error() {
+    let (cfg, _) = serve(Script {
+        refuse_expunge: true,
+        ..Script::default()
+    })
+    .await;
+    let (store, account) = store_with_account();
+    {
+        let mut s = store.lock().unwrap();
+        s.set_mailbox_state(
+            account,
+            "INBOX",
+            MailboxState {
+                uid_validity: 1,
+                highest_modseq: None,
+            },
+        )
+        .unwrap();
+        s.upsert_messages(&[message(account, "INBOX", 1)]).unwrap();
+    }
+    let mut conn = Connection::open_timed(&cfg, quick()).await.unwrap();
+    assert!(conn.erase(&store, account, "INBOX", &[1]).await.is_err());
+    assert_eq!(store.lock().unwrap().uids(account, "INBOX").unwrap(), [1]);
 }

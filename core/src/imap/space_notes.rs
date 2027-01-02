@@ -1,10 +1,7 @@
 //! The notes of the sync space, kept in a hidden folder.
 
-use async_imap::types::Fetch;
-use futures::TryStreamExt;
-
 use super::folder_names::{new_folder_name, space_folder_in};
-use super::uid_commands::{expunge_only, uid_set};
+use super::uid_commands::{expunge_only, fetch_checked, uid_fetch_checked, uid_set};
 use super::{Connection, Result, RESPONSE_BUDGET};
 
 /// One note of the sync space; bigger ones are skipped.
@@ -28,11 +25,7 @@ impl Connection {
         // Notes are small: one that says it is big is not ours, and all of
         // them together have a budget whatever their sizes claim (the
         // newest first, as the space is the newest note).
-        let sizes: Vec<Fetch> = session
-            .fetch("1:*", "(UID RFC822.SIZE)")
-            .await?
-            .try_collect()
-            .await?;
+        let sizes = fetch_checked(session, "1:*", "(UID RFC822.SIZE)").await?;
         let wanted = space_notes_within(
             sizes
                 .iter()
@@ -44,17 +37,14 @@ impl Connection {
         }
         let _cap = self.limits.cap(SPACE_NOTES_BUDGET, RESPONSE_BUDGET);
         let session = self.session()?;
-        let fetches: Vec<Fetch> = session
-            .uid_fetch(uid_set(&wanted), "(UID INTERNALDATE BODY.PEEK[])")
-            .await?
-            .try_collect()
-            .await?;
+        let fetches =
+            uid_fetch_checked(session, &uid_set(&wanted), "(UID INTERNALDATE BODY.PEEK[])").await?;
         let mut notes: Vec<(u32, crate::space::Note)> = fetches
             .iter()
             .filter_map(|f| {
                 let mut note = crate::space::Note::from_message(f.body()?)?;
                 if let crate::space::Note::Request(ref mut r) = note {
-                    r.server_at = f.internal_date().map(|d| d.timestamp());
+                    r.server_at = f.internal_date_timestamp();
                 }
                 Some((f.uid?, note))
             })
@@ -80,11 +70,7 @@ impl Connection {
             "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({})])",
             crate::space::HEADER
         );
-        let headers: Vec<Fetch> = session
-            .fetch("1:*", &header_query)
-            .await?
-            .try_collect()
-            .await?;
+        let headers = fetch_checked(session, "1:*", &header_query).await?;
         let pairing_sizes: Vec<(u32, u32)> = headers
             .iter()
             .filter_map(|f| {
@@ -101,17 +87,14 @@ impl Connection {
         }
         let _cap = self.limits.cap(SPACE_NOTES_BUDGET, RESPONSE_BUDGET);
         let session = self.session()?;
-        let fetches: Vec<Fetch> = session
-            .uid_fetch(uid_set(&wanted), "(UID INTERNALDATE BODY.PEEK[])")
-            .await?
-            .try_collect()
-            .await?;
+        let fetches =
+            uid_fetch_checked(session, &uid_set(&wanted), "(UID INTERNALDATE BODY.PEEK[])").await?;
         let mut notes: Vec<(u32, crate::space::Note)> = fetches
             .iter()
             .filter_map(|f| {
                 let mut note = crate::space::Note::from_message(f.body()?)?;
                 if let crate::space::Note::Request(ref mut r) = note {
-                    r.server_at = f.internal_date().map(|d| d.timestamp());
+                    r.server_at = f.internal_date_timestamp();
                 }
                 Some((f.uid?, note))
             })
@@ -134,11 +117,7 @@ impl Connection {
             return Ok(None);
         }
         let uv = mailbox.uid_validity.unwrap_or(0);
-        let fetches: Vec<Fetch> = session
-            .fetch("1:*", "(UID RFC822.SIZE)")
-            .await?
-            .try_collect()
-            .await?;
+        let fetches = fetch_checked(session, "1:*", "(UID RFC822.SIZE)").await?;
         let mut items: Vec<(u32, u32)> = fetches
             .iter()
             .filter_map(|f| Some((f.uid?, f.size?)))

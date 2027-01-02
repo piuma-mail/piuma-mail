@@ -3,8 +3,7 @@
 use std::collections::HashMap;
 
 use async_imap::imap_proto::{BodyStructure, ContentEncoding, SectionPath};
-use async_imap::types::{Fetch, Flag};
-use futures::TryStreamExt;
+use async_imap::types::Flag;
 use mail_parser::MessageParser;
 
 use crate::groups;
@@ -13,7 +12,7 @@ use crate::newsletter;
 use crate::notify;
 
 use super::preview_line::{first_html, preview_of, reader_preview};
-use super::uid_commands::uid_set;
+use super::uid_commands::{uid_fetch_checked, uid_set, Fetched};
 use super::{Result, Session};
 
 /// Bytes of the body fetched for the preview line.
@@ -23,7 +22,7 @@ pub(super) const PREVIEW_BYTES: usize = 2048;
 const LONG_PREVIEW_BYTES: usize = 32 * 1024;
 
 /// When a message's keywords say it comes back, if it is snoozed.
-pub(super) fn snooze_until(f: &Fetch) -> Option<i64> {
+pub(super) fn snooze_until(f: &Fetched) -> Option<i64> {
     f.flags().find_map(|flag| match flag {
         Flag::Custom(k) => k
             .strip_prefix("$SnoozeUntil-")
@@ -34,7 +33,7 @@ pub(super) fn snooze_until(f: &Fetch) -> Option<i64> {
 }
 
 /// The keywords each fetched message carries, for its labels.
-pub(super) fn labels_of(fetches: &[Fetch]) -> Vec<(u32, Vec<String>)> {
+pub(super) fn labels_of(fetches: &[Fetched]) -> Vec<(u32, Vec<String>)> {
     fetches
         .iter()
         .filter_map(|f| {
@@ -50,7 +49,7 @@ pub(super) fn labels_of(fetches: &[Fetch]) -> Vec<(u32, Vec<String>)> {
         .collect()
 }
 
-pub(super) fn flags(f: &Fetch) -> Flags {
+pub(super) fn flags(f: &Fetched) -> Flags {
     let mut out = Flags::default();
     for flag in f.flags() {
         match flag {
@@ -64,7 +63,7 @@ pub(super) fn flags(f: &Fetch) -> Flags {
 }
 
 /// Whether the fetched headers say a machine sent it.
-pub(super) fn is_automated(f: &Fetch) -> bool {
+pub(super) fn is_automated(f: &Fetched) -> bool {
     crate::guard::shielded(
         "automated check",
         || false,
@@ -79,7 +78,7 @@ pub(super) fn is_automated(f: &Fetch) -> bool {
 /// A message's summary, with the preview made from its HTML part when
 /// that was fetched on its own.
 pub(super) fn summary_with(
-    f: &Fetch,
+    f: &Fetched,
     account: AccountId,
     mailbox: &str,
     html: &HashMap<u32, String>,
@@ -92,7 +91,7 @@ pub(super) fn summary_with(
 }
 
 /// Turns a FETCH of headers and the start of the body into a list row.
-fn summary(f: &Fetch, account: AccountId, mailbox: &str) -> Option<MessageSummary> {
+fn summary(f: &Fetched, account: AccountId, mailbox: &str) -> Option<MessageSummary> {
     let uid = f.uid?;
     let mut raw = f.header().unwrap_or_default().to_vec();
     raw.extend_from_slice(f.text().unwrap_or_default());
@@ -109,7 +108,7 @@ fn summary(f: &Fetch, account: AccountId, mailbox: &str) -> Option<MessageSummar
         to,
         subject,
         preview,
-        received_at: f.internal_date().map(|d| d.timestamp()).unwrap_or_default(),
+        received_at: f.internal_date_timestamp().unwrap_or_default(),
         flags: flags(f),
         reply,
         list,
@@ -273,7 +272,7 @@ pub(super) async fn fetch_heads(
     account: AccountId,
     mailbox: &str,
     uids: &[u32],
-) -> Result<(Vec<Fetch>, HashMap<u32, String>)> {
+) -> Result<(Vec<Fetched>, HashMap<u32, String>)> {
     let query = |bytes: usize| {
         format!(
             "(UID FLAGS INTERNALDATE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING {} {} {} {} {})] BODY.PEEK[TEXT]<0.{bytes}>)",
@@ -284,11 +283,7 @@ pub(super) async fn fetch_heads(
             groups::HEADER_FIELDS
         )
     };
-    let mut fetches: Vec<Fetch> = session
-        .uid_fetch(uid_set(uids), query(PREVIEW_BYTES))
-        .await?
-        .try_collect()
-        .await?;
+    let mut fetches = uid_fetch_checked(session, &uid_set(uids), &query(PREVIEW_BYTES)).await?;
     let wordless: Vec<u32> = fetches
         .iter()
         .filter(|f| f.text().is_some_and(|t| t.len() >= PREVIEW_BYTES))
@@ -296,11 +291,8 @@ pub(super) async fn fetch_heads(
         .filter_map(|f| f.uid)
         .collect();
     if !wordless.is_empty() {
-        let longer: Vec<Fetch> = session
-            .uid_fetch(uid_set(&wordless), query(LONG_PREVIEW_BYTES))
-            .await?
-            .try_collect()
-            .await?;
+        let longer =
+            uid_fetch_checked(session, &uid_set(&wordless), &query(LONG_PREVIEW_BYTES)).await?;
         fetches.retain(|f| f.uid.is_none_or(|u| !wordless.contains(&u)));
         fetches.extend(longer);
     }
@@ -312,14 +304,11 @@ pub(super) async fn fetch_heads(
 /// their text part. Senders make that text from the HTML with every
 /// picture's description in it ("Focusrite Logo", "User avatar"), so it
 /// isn't what the reader shows first.
-async fn html_previews(session: &mut Session, fetches: &[Fetch]) -> Result<HashMap<u32, String>> {
+async fn html_previews(session: &mut Session, fetches: &[Fetched]) -> Result<HashMap<u32, String>> {
     // One command per section: most messages keep their HTML in the same one.
     let mut wanted: HashMap<String, Vec<(u32, HtmlPart)>> = HashMap::new();
     for f in fetches {
-        let (Some(uid), Some(structure)) = (f.uid, f.bodystructure()) else {
-            continue;
-        };
-        let Some(part) = html_part(structure, &mut Vec::new()) else {
+        let (Some(uid), Some(part)) = (f.uid, f.html_part()) else {
             continue;
         };
         let mut raw = f.header().unwrap_or_default().to_vec();
@@ -355,14 +344,12 @@ async fn html_previews(session: &mut Session, fetches: &[Fetch]) -> Result<HashM
             if ask.is_empty() {
                 break;
             }
-            let fetched: Vec<Fetch> = session
-                .uid_fetch(
-                    uid_set(&ask),
-                    format!("(UID BODY.PEEK[{section}]<0.{bytes}>)"),
-                )
-                .await?
-                .try_collect()
-                .await?;
+            let fetched = uid_fetch_checked(
+                session,
+                &uid_set(&ask),
+                &format!("(UID BODY.PEEK[{section}]<0.{bytes}>)"),
+            )
+            .await?;
             ask.clear();
             for f in &fetched {
                 let Some(uid) = f.uid else { continue };
@@ -428,7 +415,7 @@ impl HtmlPart {
 
 /// The first HTML part that is the message's own text: not attached and
 /// not inside a forwarded message.
-fn html_part(part: &BodyStructure<'_>, path: &mut Vec<u32>) -> Option<HtmlPart> {
+pub(super) fn html_part(part: &BodyStructure<'_>, path: &mut Vec<u32>) -> Option<HtmlPart> {
     match part {
         BodyStructure::Multipart { bodies, .. } => {
             for (i, body) in bodies.iter().enumerate() {

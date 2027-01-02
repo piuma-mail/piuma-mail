@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use async_imap::types::NameAttribute;
-use futures::TryStreamExt;
 
 use crate::model::{AccountId, Folder};
 use crate::store::Store;
@@ -15,13 +14,16 @@ use super::folder_names::{
     space_folder_in, utf7_encode, FolderRole, Listed,
 };
 use super::sync_round::Round;
-use super::uid_commands::{expunge_only, uid_set};
+use super::uid_commands::{
+    expunge_only, is_server_refusal, list_checked, lsub_checked, uid_search_ok, uid_set,
+    MailboxName,
+};
 use super::{lock, Connection, ImapError, Result};
 
 impl Connection {
     /// The folder for `role` among `names`: the person's choice when it
     /// is still there, else the one marked for it, else a usual name.
-    fn pick(&self, names: &[async_imap::types::Name], role: FolderRole) -> Option<String> {
+    fn pick(&self, names: &[MailboxName], role: FolderRole) -> Option<String> {
         let chosen = self.roles.iter().find(|(r, _)| *r == role);
         if let Some((_, m)) = chosen {
             if names.iter().any(|n| n.name() == m) {
@@ -88,13 +90,8 @@ impl Connection {
         Ok(self.pick(&names, role))
     }
 
-    pub(super) async fn list(&mut self) -> Result<Vec<async_imap::types::Name>> {
-        Ok(self
-            .session()?
-            .list(Some(""), Some("*"))
-            .await?
-            .try_collect()
-            .await?)
+    pub(super) async fn list(&mut self) -> Result<Vec<MailboxName>> {
+        list_checked(self.session()?).await
     }
 
     /// Finds Sent, Archive and Drafts, remembers them, and brings them up
@@ -138,15 +135,10 @@ impl Connection {
         let names = self.list().await?;
         // Subscribed folders show; the others on demand. A server where
         // nothing is subscribed shows everything, as before.
-        let subscribed: HashSet<String> = match self.session()?.lsub(Some(""), Some("*")).await {
-            Ok(stream) => stream
-                .try_collect::<Vec<_>>()
-                .await
-                .unwrap_or_default()
-                .iter()
-                .map(|n| n.name().to_owned())
-                .collect(),
-            Err(_) => HashSet::new(),
+        let subscribed: HashSet<String> = match lsub_checked(self.session()?, "*").await {
+            Ok(list) => list.iter().map(|n| n.name().to_owned()).collect(),
+            Err(e) if is_server_refusal(&e) => HashSet::new(),
+            Err(e) => return Err(e),
         };
         let trash = self.pick(&names, FolderRole::Trash);
         let junk = self.pick(&names, FolderRole::Junk);
@@ -245,14 +237,10 @@ impl Connection {
                 }
                 // Subscriptions don't follow the name on every server: a
                 // shown folder stays shown, a hidden one hidden.
-                let subscribed = match self.session()?.lsub(Some(""), Some(mailbox)).await {
-                    Ok(stream) => stream
-                        .try_collect::<Vec<_>>()
-                        .await
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|n| n.name() == mailbox),
-                    Err(_) => false,
+                let subscribed = match lsub_checked(self.session()?, mailbox).await {
+                    Ok(list) => list.iter().any(|n| n.name() == mailbox),
+                    Err(e) if is_server_refusal(&e) => false,
+                    Err(e) => return Err(e),
                 };
                 self.session()?.rename(mailbox, to).await?;
                 if subscribed {
@@ -330,7 +318,7 @@ impl Connection {
                     if moves {
                         session.uid_mv("1:*", &trash).await?;
                     } else {
-                        let uids: Vec<u32> = session.uid_search("ALL").await?.into_iter().collect();
+                        let uids = uid_search_ok(session, "ALL").await?;
                         session.uid_copy(uid_set(&uids), &trash).await?;
                         expunge_only(session, &uids, uidplus).await?;
                     }

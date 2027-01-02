@@ -6,6 +6,8 @@ use std::collections::HashSet;
 
 use async_imap::types::NameAttribute;
 
+use super::uid_commands::MailboxName;
+
 /// Folders with a job, found by their RFC 6154 marker or a usual name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FolderRole {
@@ -130,7 +132,7 @@ pub(super) fn is_special(a: &NameAttribute<'_>) -> bool {
 
 /// What people read for a folder: its whole path, decoded, without a
 /// leading INBOX on servers that keep everything under it.
-pub(super) fn shown_name(n: &async_imap::types::Name) -> String {
+pub(super) fn shown_name(n: &MailboxName) -> String {
     let name = n.name();
     let shown = match n.delimiter() {
         Some(d) if !d.is_empty() && inside_inbox(name) => {
@@ -276,7 +278,7 @@ pub fn utf7_decode(name: &str) -> String {
 
 /// The sync space's folder among `names`: at the top, or under INBOX on
 /// servers that keep every folder there (Aruba, many cPanel hosts).
-pub(super) fn space_folder_in(names: &[async_imap::types::Name]) -> Option<String> {
+pub(super) fn space_folder_in(names: &[MailboxName]) -> Option<String> {
     names
         .iter()
         .map(|n| n.name())
@@ -300,8 +302,8 @@ pub(crate) fn inside_inbox(name: &str) -> bool {
     name.len() > 6 && crate::guard::strip_prefix_ci(name, "INBOX").is_some()
 }
 
-pub(super) fn new_folder_name(names: &[async_imap::types::Name], base: &str) -> String {
-    let under_inbox = |n: &&async_imap::types::Name| {
+pub(super) fn new_folder_name(names: &[MailboxName], base: &str) -> String {
+    let under_inbox = |n: &&MailboxName| {
         let name = n.name();
         inside_inbox(name) && n.delimiter().is_some()
     };
@@ -317,7 +319,7 @@ pub(super) fn new_folder_name(names: &[async_imap::types::Name], base: &str) -> 
     }
 }
 
-pub(super) fn pick_folder(names: &[async_imap::types::Name], role: FolderRole) -> Option<String> {
+pub(super) fn pick_folder(names: &[MailboxName], role: FolderRole) -> Option<String> {
     let listed: Vec<(&str, &[NameAttribute<'_>])> =
         names.iter().map(|n| (n.name(), n.attributes())).collect();
     pick_named(&listed, role)

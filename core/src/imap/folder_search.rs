@@ -6,7 +6,6 @@ use std::sync::Mutex;
 use crate::model::{AccountId, MessageSummary};
 use crate::store::{Attachment, Store};
 
-use super::attachments::listed_files;
 use super::summary::{fetch_heads, labels_of, summary_with};
 use super::uid_commands::uid_search;
 use super::{lock, Connection, ImapError, Result, BATCH};
@@ -114,7 +113,7 @@ impl Connection {
             let found: Vec<u32> = summaries.iter().map(|s| s.uid).collect();
             let listed: Vec<(u32, Vec<Attachment>)> = fetches
                 .iter()
-                .filter_map(|f| Some((f.uid?, listed_files(f.bodystructure()?))))
+                .filter_map(|f| Some((f.uid?, f.listed_files()?)))
                 .collect();
             let mut store = lock(store);
             store.upsert_messages(&summaries)?;

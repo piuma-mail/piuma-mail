@@ -5,8 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use async_imap::imap_proto::SectionPath;
-use async_imap::types::Fetch;
-use futures::TryStreamExt;
 
 use crate::model::AccountId;
 use crate::store::{Body, Store};
@@ -14,7 +12,7 @@ use crate::store::{Body, Store};
 use super::attachments::{attachment_data, decode_part};
 use super::folder_names::FolderRole;
 use super::message_body::parse_body;
-use super::uid_commands::uid_set;
+use super::uid_commands::{uid_fetch_checked, uid_search_ok, uid_set};
 use super::{lock, Connection, ImapError, Result, Session, MESSAGE_BUDGET, RESPONSE_BUDGET};
 
 /// A whole message asked for by an export.
@@ -87,11 +85,12 @@ impl Connection {
         let _cap = self.limits.cap(MESSAGE_BUDGET, RESPONSE_BUDGET);
         let session = self.session()?;
         session.examine(mailbox).await?;
-        let fetches: Vec<Fetch> = session
-            .uid_fetch(uid.to_string(), format!("(UID BODY.PEEK[{section}])"))
-            .await?
-            .try_collect()
-            .await?;
+        let fetches = uid_fetch_checked(
+            session,
+            &uid.to_string(),
+            &format!("(UID BODY.PEEK[{section}])"),
+        )
+        .await?;
         let data = fetches
             .iter()
             .find_map(|f| f.section(&SectionPath::Part(path.clone(), None)))
@@ -113,22 +112,14 @@ impl Connection {
         let _cap = self.limits.cap(MESSAGE_BUDGET, RESPONSE_BUDGET);
         let session = self.session()?;
         session.examine(mailbox).await?;
-        let sizes: Vec<Fetch> = session
-            .uid_fetch(uid.to_string(), "(UID RFC822.SIZE)")
-            .await?
-            .try_collect()
-            .await?;
+        let sizes = uid_fetch_checked(session, &uid.to_string(), "(UID RFC822.SIZE)").await?;
         if sizes.iter().any(|f| {
             f.size
                 .is_some_and(|n| n as usize > crate::guard::MESSAGE_MAX)
         }) {
             return Err(ImapError::TooLarge);
         }
-        let fetches: Vec<Fetch> = session
-            .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")
-            .await?
-            .try_collect()
-            .await?;
+        let fetches = uid_fetch_checked(session, &uid.to_string(), "(UID BODY.PEEK[])").await?;
         Ok(fetches.iter().find_map(|f| f.body().map(<[u8]>::to_vec)))
     }
 
@@ -139,15 +130,16 @@ impl Connection {
         const PAGE: usize = 2_000;
         let session = self.session()?;
         session.examine(folder).await?;
-        let mut uids: Vec<u32> = session.uid_search("ALL").await?.into_iter().collect();
+        let mut uids = uid_search_ok(session, "ALL").await?;
         uids.sort_unstable();
         let mut ids = HashSet::new();
         for page in uids.chunks(PAGE) {
-            let fetches: Vec<Fetch> = session
-                .uid_fetch(uid_set(page), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
-                .await?
-                .try_collect()
-                .await?;
+            let fetches = uid_fetch_checked(
+                session,
+                &uid_set(page),
+                "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+            )
+            .await?;
             for f in &fetches {
                 let header = f.header().or_else(|| f.body()).unwrap_or_default();
                 if let Some(id) = crate::mbox::header_value(header, "Message-ID") {
@@ -188,11 +180,7 @@ impl Connection {
         if stored.is_none_or(|s| s.uid_validity != now) {
             return Err(ImapError::Renumbered);
         }
-        let sizes: Vec<Fetch> = session
-            .uid_fetch(uid_set(uids), "(UID RFC822.SIZE)")
-            .await?
-            .try_collect()
-            .await?;
+        let sizes = uid_fetch_checked(session, &uid_set(uids), "(UID RFC822.SIZE)").await?;
         let size: HashMap<u32, u64> = sizes
             .iter()
             .filter_map(|f| Some((f.uid?, u64::from(f.size?))))
@@ -217,12 +205,8 @@ impl Connection {
                     continue;
                 }
             }
-            let fetches: Vec<Fetch> = self
-                .session()?
-                .uid_fetch(uid_set(&batch), "(UID BODY.PEEK[])")
-                .await?
-                .try_collect()
-                .await?;
+            let fetches =
+                uid_fetch_checked(self.session()?, &uid_set(&batch), "(UID BODY.PEEK[])").await?;
             for f in &fetches {
                 if let (Some(uid), Some(body)) = (f.uid, f.body()) {
                     if body.len() as u64 <= max {
@@ -262,9 +246,7 @@ impl Connection {
         let folder = self.folder(FolderRole::Sent).await?;
         let session = self.session()?;
         session.examine(&folder).await?;
-        let found = session
-            .uid_search(format!("HEADER Message-ID \"{id}\""))
-            .await?;
+        let found = uid_search_ok(session, &format!("HEADER Message-ID \"{id}\"")).await?;
         Ok((!found.is_empty()).then_some(folder))
     }
 }
@@ -289,11 +271,7 @@ pub(super) async fn fetch_bodies(
     if uids.is_empty() {
         return Ok(Vec::new());
     }
-    let sizes: Vec<Fetch> = session
-        .uid_fetch(uid_set(uids), "(UID RFC822.SIZE)")
-        .await?
-        .try_collect()
-        .await?;
+    let sizes = uid_fetch_checked(session, &uid_set(uids), "(UID RFC822.SIZE)").await?;
     let small: Vec<u32> = sizes
         .iter()
         .filter(|f| f.size.is_some_and(|n| n as usize <= max_bytes))
@@ -302,11 +280,7 @@ pub(super) async fn fetch_bodies(
     if small.is_empty() {
         return Ok(Vec::new());
     }
-    let fetches: Vec<Fetch> = session
-        .uid_fetch(uid_set(&small), "(UID BODY.PEEK[])")
-        .await?
-        .try_collect()
-        .await?;
+    let fetches = uid_fetch_checked(session, &uid_set(&small), "(UID BODY.PEEK[])").await?;
     let mut cached = Vec::new();
     for f in &fetches {
         if let (Some(uid), Some(raw)) = (f.uid, f.body()) {

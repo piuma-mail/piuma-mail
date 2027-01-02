@@ -3,8 +3,6 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use async_imap::types::Fetch;
-use futures::TryStreamExt;
 use mail_parser::MessageParser;
 
 use crate::groups;
@@ -13,11 +11,10 @@ use crate::newsletter;
 use crate::notify::{self, Arrival};
 use crate::store::{Attachment, MailboxState, Store};
 
-use super::attachments::listed_files;
 use super::changes::keeps_keywords;
 use super::fetch_message::fetch_bodies;
 use super::summary::{fetch_heads, flags, is_automated, labels_of, snooze_until, summary_with};
-use super::uid_commands::uid_set;
+use super::uid_commands::{uid_fetch_checked, uid_search_ok, uid_set};
 use super::{lock, Connection, ImapError, Result, Selected, BATCH};
 
 /// Whether `now` differs from what the last sync of the mailbox saw
@@ -189,10 +186,10 @@ impl Connection {
         };
 
         // 1. Forget what the server no longer has.
-        let server = if unchanged {
+        let server: HashSet<u32> = if unchanged {
             HashSet::new()
         } else {
-            session.uid_search("ALL").await?
+            uid_search_ok(session, "ALL").await?.into_iter().collect()
         };
         let gone: Vec<u32> = local.difference(&server).copied().collect();
         if !gone.is_empty() {
@@ -309,7 +306,7 @@ impl Connection {
                 }
             };
             if let Some((set, q)) = flags_query {
-                let fetches: Vec<Fetch> = session.uid_fetch(set, q).await?.try_collect().await?;
+                let fetches = uid_fetch_checked(session, &set, &q).await?;
                 let changes: Vec<(u32, Flags)> = fetches
                     .iter()
                     .filter_map(|f| Some((f.uid?, flags(f))))
@@ -329,20 +326,18 @@ impl Connection {
         if mailbox == "INBOX" {
             let unchecked = lock(store).unchecked_lists(account, mailbox, round.limit as u32)?;
             for batch in unchecked.chunks(BATCH) {
-                let fetches: Vec<Fetch> = session
-                    .uid_fetch(
-                        uid_set(batch),
-                        format!(
-                            "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT {} {} {} {})])",
-                            notify::HEADER_FIELDS,
-                            crate::automation::HEADER_FIELDS,
-                            newsletter::HEADER_FIELDS,
-                            groups::HEADER_FIELDS
-                        ),
-                    )
-                    .await?
-                    .try_collect()
-                    .await?;
+                let fetches = uid_fetch_checked(
+                    session,
+                    &uid_set(batch),
+                    &format!(
+                        "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT {} {} {} {})])",
+                        notify::HEADER_FIELDS,
+                        crate::automation::HEADER_FIELDS,
+                        newsletter::HEADER_FIELDS,
+                        groups::HEADER_FIELDS
+                    ),
+                )
+                .await?;
                 let mut recipients = Vec::new();
                 let mut lists: Vec<(u32, ListInfo)> = fetches
                     .iter()
@@ -407,14 +402,11 @@ impl Connection {
         // of it, for the Attachments board.
         let unlisted = lock(store).files_unchecked(account, mailbox, FILES_LOOK)?;
         for batch in unlisted.chunks(FILES_BATCH) {
-            let fetches: Vec<Fetch> = session
-                .uid_fetch(uid_set(batch), "(UID BODYSTRUCTURE)")
-                .await?
-                .try_collect()
-                .await?;
+            let fetches =
+                uid_fetch_checked(session, &uid_set(batch), "(UID BODYSTRUCTURE)").await?;
             let listed: Vec<(u32, Vec<Attachment>)> = fetches
                 .iter()
-                .filter_map(|f| Some((f.uid?, listed_files(f.bodystructure()?))))
+                .filter_map(|f| Some((f.uid?, f.listed_files()?)))
                 .collect();
             report.listed += listed.iter().filter(|(_, files)| !files.is_empty()).count();
             lock(store).set_listed_files(account, mailbox, &listed)?;
