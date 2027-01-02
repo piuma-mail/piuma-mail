@@ -3066,6 +3066,10 @@ class AppLocalizationsDe extends AppLocalizations {
       'Noch keine Vorlagen. Speichere, was du schreibst, als Vorlage.';
 
   @override
+  String get templatesFailed =>
+      'Deine Vorlagen konnten nicht angezeigt werden.';
+
+  @override
   String templatesNoMatch(String query) {
     return 'Keine Vorlage namens „$query“';
   }
@@ -3401,6 +3405,9 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get groupsNone =>
       'Noch keine Gruppen. Eine Gruppe fasst Adressen, auch aus verschiedenen Konten, unter einer Farbe und einer Signatur zusammen.';
+
+  @override
+  String get groupsFailed => 'Deine Gruppen konnten nicht angezeigt werden.';
 
   @override
   String groupAddresses(int count) {

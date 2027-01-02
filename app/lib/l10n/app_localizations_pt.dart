@@ -3060,6 +3060,9 @@ class AppLocalizationsPt extends AppLocalizations {
       'Nenhum modelo ainda. Salve o que você escreve como um.';
 
   @override
+  String get templatesFailed => 'Não foi possível mostrar os seus modelos.';
+
+  @override
   String templatesNoMatch(String query) {
     return 'Nenhum modelo chamado “$query”';
   }
@@ -3392,6 +3395,9 @@ class AppLocalizationsPt extends AppLocalizations {
   @override
   String get groupsNone =>
       'Nenhum grupo ainda. Um grupo reúne endereços, mesmo de contas diferentes, sob uma cor e uma assinatura.';
+
+  @override
+  String get groupsFailed => 'Não foi possível mostrar os seus grupos.';
 
   @override
   String groupAddresses(int count) {

@@ -3063,6 +3063,9 @@ class AppLocalizationsIt extends AppLocalizations {
       'Ancora nessun modello. Salva quello che scrivi come modello.';
 
   @override
+  String get templatesFailed => 'Impossibile mostrare i tuoi modelli.';
+
+  @override
   String templatesNoMatch(String query) {
     return 'Nessun modello “$query”';
   }
@@ -3398,6 +3401,9 @@ class AppLocalizationsIt extends AppLocalizations {
   @override
   String get groupsNone =>
       'Ancora nessun gruppo. Un gruppo riunisce indirizzi, anche di account diversi, sotto un colore e una firma.';
+
+  @override
+  String get groupsFailed => 'Impossibile mostrare i tuoi gruppi.';
 
   @override
   String groupAddresses(int count) {

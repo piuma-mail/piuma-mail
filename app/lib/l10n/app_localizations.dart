@@ -4762,6 +4762,12 @@ abstract class AppLocalizations {
   /// **'No templates yet. Save what you write as one.'**
   String get templatesNone;
 
+  /// No description provided for @templatesFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t show your templates.'**
+  String get templatesFailed;
+
   /// No description provided for @templatesNoMatch.
   ///
   /// In en, this message translates to:
@@ -5301,6 +5307,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No groups yet. A group gathers addresses, even from different accounts, under one color and one signature.'**
   String get groupsNone;
+
+  /// No description provided for @groupsFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t show your groups.'**
+  String get groupsFailed;
 
   /// No description provided for @groupAddresses.
   ///

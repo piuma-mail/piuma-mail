@@ -8,6 +8,7 @@ import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
+import '../widgets/load_failed.dart';
 import '../widgets/switch.dart';
 import 'saving.dart';
 import 'settings_screen.dart' show SettingsHeader;
@@ -29,6 +30,9 @@ class GroupsPage extends StatefulWidget {
 
 class _GroupsPageState extends State<GroupsPage> {
   List<MailGroup>? _groups;
+
+  /// The groups couldn't be read; what was shown before stays.
+  bool _failed = false;
   List<MailSignature> _signatures = const [];
   Map<int, List<String>> _aliases = const {};
   Map<int, List<String>> _hints = const {};
@@ -50,16 +54,23 @@ class _GroupsPageState extends State<GroupsPage> {
 
   Future<void> _load() async {
     final source = widget.source;
-    final groups = await source.groups();
-    final signatures = await source.signatures();
-    final aliases = {
-      for (final a in _accounts) a.id: await source.aliases(a.id),
-    };
-    final hints = {
-      for (final a in _accounts) a.id: await source.aliasSuggestions(a.id),
-    };
+    final List<MailGroup> groups;
+    final List<MailSignature> signatures;
+    final Map<int, List<String>> aliases, hints;
+    try {
+      groups = await source.groups();
+      signatures = await source.signatures();
+      aliases = {for (final a in _accounts) a.id: await source.aliases(a.id)};
+      hints = {
+        for (final a in _accounts) a.id: await source.aliasSuggestions(a.id),
+      };
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+      return;
+    }
     if (!mounted) return;
     setState(() {
+      _failed = false;
       _open ??= groups.firstOrNull?.id;
       _groups = groups;
       _signatures = signatures;
@@ -78,14 +89,27 @@ class _GroupsPageState extends State<GroupsPage> {
     setState(() => _replyAsWritten = !on);
   }
 
-  Future<void> _save(MailGroup g) async {
-    setState(() {
-      _groups = [
-        for (final o in _groups ?? const <MailGroup>[]) o.id == g.id ? g : o,
-      ];
+  /// Shows [g] in place of the group it was.
+  void _show(MailGroup g) => setState(() {
+    _groups = [
+      for (final o in _groups ?? const <MailGroup>[]) o.id == g.id ? g : o,
+    ];
+  });
+
+  /// Saves [g], shown at once; when that fails the group goes back to what
+  /// it was. [first] is saved before it.
+  Future<void> _save(MailGroup g, {Future<void> Function()? first}) async {
+    final before = _groups?.where((o) => o.id == g.id).firstOrNull;
+    _show(g);
+    final saved = await trySaving(context, () async {
+      await first?.call();
+      await widget.source.saveGroup(g);
     });
-    await widget.source.saveGroup(g);
-    await _load();
+    if (!mounted) return;
+    if (saved) return _load();
+    // Unless it changed again meanwhile.
+    final now = _groups?.where((o) => o.id == g.id).firstOrNull;
+    if (before != null && identical(now, g)) _show(before);
   }
 
   Future<void> _newGroup() async {
@@ -95,9 +119,13 @@ class _GroupsPageState extends State<GroupsPage> {
         .where((c) => !used.contains(c))
         .followedBy(PiumaAccountColors.all)
         .first;
-    final id = await widget.source.saveGroup(
-      MailGroup(name: l.groupNewName, color: color),
-    );
+    int? id;
+    final added = await trySaving(context, () async {
+      id = await widget.source.saveGroup(
+        MailGroup(name: l.groupNewName, color: color),
+      );
+    });
+    if (!added) return;
     _open = id;
     _fresh = id;
     await _load();
@@ -145,9 +173,10 @@ class _GroupsPageState extends State<GroupsPage> {
         ],
       ),
     );
-    if (yes != true) return;
-    await widget.source.deleteGroup(g.id);
-    await _load();
+    if (yes != true || !mounted) return;
+    if (await trySaving(context, () => widget.source.deleteGroup(g.id))) {
+      await _load();
+    }
   }
 
   /// "Add address": a free address of any account, an alias Sent mail
@@ -199,10 +228,13 @@ class _GroupsPageState extends State<GroupsPage> {
     final own = _accounts
         .where((a) => a.id == picked.accountId)
         .any((a) => a.email.toLowerCase() == picked.email.toLowerCase());
-    if (!own && !known.contains(picked.email.toLowerCase())) {
-      await widget.source.addAlias(picked.accountId, picked.email);
-    }
-    await _save(g.copyWith(addresses: [...g.addresses, picked]));
+    if (!mounted) return;
+    await _save(
+      g.copyWith(addresses: [...g.addresses, picked]),
+      first: own || known.contains(picked.email.toLowerCase())
+          ? null
+          : () => widget.source.addAlias(picked.accountId, picked.email),
+    );
   }
 
   @override
@@ -220,6 +252,15 @@ class _GroupsPageState extends State<GroupsPage> {
       children: [
         SettingsHeader(title: l.groupsTitle, subtitle: l.groupsSubtitle),
         const SizedBox(height: 24),
+        if (_failed)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 20),
+            child: LoadFailed(
+              text: l.groupsFailed,
+              onRetry: _load,
+              phone: widget.phone,
+            ),
+          ),
         if (groups != null && groups.isEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 14),
