@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
@@ -154,6 +156,47 @@ class _SingleBrief extends _LongThread {
     yourTurn: 'Please send a quote.',
     askedBy: 'Sara',
   );
+}
+
+/// A conversation that grows while it is open.
+class _Growing extends _LongThread {
+  _Growing(super.n, super.unread);
+
+  int arrived = 0, reads = 0;
+
+  /// Reads wait for this, when set.
+  Completer<void>? gate;
+
+  @override
+  MailRow message(int i) => i < n
+      ? super.message(i)
+      : MailRow(
+          accountId: 2,
+          mailbox: 'INBOX',
+          uid: i + 1,
+          fromName: 'Carla Neri',
+          fromEmail: 'carla@studio.it',
+          subject: 'Re: Print quote',
+          preview: 'Just arrived ${i + 1}',
+          receivedAt: _now,
+          seen: false,
+          messageId: '<long-$i@x>',
+          thread: '<long-0@x>',
+          messages: i + 1,
+        );
+
+  @override
+  Future<List<MailRow>> conversation(MailRow row) async {
+    reads++;
+    await gate?.future;
+    return [for (var i = 0; i < n + arrived; i++) message(i)];
+  }
+
+  /// The mail changed: [count] replies came.
+  Future<void> grow(int count) {
+    arrived += count;
+    return super.setSeen(const [], true);
+  }
 }
 
 void main() {
@@ -316,6 +359,77 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Message number 5'), findsOneWidget);
     expect(find.text('7 read messages'), findsNothing);
+  });
+
+  for (final phone in [false, true]) {
+    final where = phone ? 'phone' : 'desktop';
+
+    testWidgets('$where: a reply joins the open conversation', (tester) async {
+      final source = _Growing(4, 0);
+      await _pumpReader(tester, source, phone: phone);
+      final last = find.byKey(ValueKey(source.message(3).key)).first;
+      expect(find.text('4 messages · Sara, Luca'), findsOneWidget);
+      expect(tester.widgetList(find.byType(MessageView)), hasLength(1));
+      final reading = tester.state(find.byType(MessageView));
+
+      await source.grow(1);
+      await tester.pumpAndSettle();
+      expect(find.text('5 messages · Sara, Luca, Carla'), findsOneWidget);
+      expect(find.text('1 NEW'), findsOneWidget);
+      // The new one is open, and so is still the one being read.
+      expect(last, findsOneWidget);
+      final open = tester.stateList(find.byType(MessageView)).toList();
+      expect(open, hasLength(2));
+      expect(open.first, same(reading));
+
+      // Marking it read elsewhere changes nothing on screen.
+      await source.grow(0);
+      await tester.pumpAndSettle();
+      expect(find.text('1 NEW'), findsOneWidget);
+      expect(find.byType(MessageView), findsNWidgets(2));
+    });
+
+    testWidgets('$where: an email on its own becomes a conversation', (
+      tester,
+    ) async {
+      final source = _Growing(1, 0);
+      await _pumpReader(tester, source, phone: phone);
+      expect(find.textContaining('messages ·'), findsNothing);
+      await source.grow(1);
+      await tester.pumpAndSettle();
+      expect(find.text('2 messages · Sara, Carla'), findsOneWidget);
+      expect(find.byType(MessageView), findsNWidgets(2));
+    });
+  }
+
+  testWidgets('the mail changing often is read one at a time', (tester) async {
+    final source = _Growing(4, 0);
+    await _pumpReader(tester, source);
+    final before = source.reads;
+    source.gate = Completer();
+    for (var i = 0; i < 20; i++) {
+      await source.grow(i == 19 ? 1 : 0);
+      await tester.pump();
+    }
+    expect(source.reads - before, 1);
+    source.gate!.complete();
+    await tester.pumpAndSettle();
+    // Once more, for what changed meanwhile.
+    expect(source.reads - before, 2);
+    expect(find.text('1 NEW'), findsOneWidget);
+  });
+
+  testWidgets('messages on screen don’t fold away when one arrives', (
+    tester,
+  ) async {
+    final source = _Growing(12, 0);
+    await _pumpReader(tester, source);
+    expect(find.text('Message number 11'), findsOneWidget);
+    expect(find.text('8 read messages'), findsOneWidget);
+    await source.grow(1);
+    await tester.pumpAndSettle();
+    expect(find.text('Message number 11'), findsOneWidget);
+    expect(find.text('8 read messages'), findsOneWidget);
   });
 
   testWidgets('on the phone, Summary and the files are buttons', (

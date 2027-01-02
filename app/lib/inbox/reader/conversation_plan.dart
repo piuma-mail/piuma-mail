@@ -49,7 +49,7 @@ extension _ConversationPlan on _ReaderState {
     final picked = m.indexWhere((r) => r.key == widget.row?.key);
     final keep = <int>{0, 1, n - 2, n - 1, if (picked >= 0) picked};
     for (var i = 0; i < n; i++) {
-      if (!m[i].seen) keep.add(i);
+      if (!m[i].seen || _opened.containsKey(m[i].key)) keep.add(i);
     }
     if (firstUnread > 0) keep.add(firstUnread - 1);
     final out = <_Entry>[];

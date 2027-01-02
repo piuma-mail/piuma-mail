@@ -8,6 +8,7 @@ class _ReaderState extends State<Reader> {
   Future<List<MailRow>>? _thread;
   ThreadBrief? _brief;
   StreamSubscription<ThreadBrief?>? _briefs;
+  StreamSubscription<void>? _changes;
 
   /// Messages opened or closed by hand, by key.
   final _opened = <Object, bool>{};
@@ -61,6 +62,7 @@ class _ReaderState extends State<Reader> {
     super.initState();
     HardwareKeyboard.instance.addHandler(_printKey);
     HardwareKeyboard.instance.addHandler(_seenKey);
+    _changes = widget.source.changes.listen((_) => unawaited(_readAgain()));
     _load();
   }
 
@@ -69,6 +71,7 @@ class _ReaderState extends State<Reader> {
     HardwareKeyboard.instance.removeHandler(_printKey);
     HardwareKeyboard.instance.removeHandler(_seenKey);
     _briefs?.cancel();
+    _changes?.cancel();
     _replyText.dispose();
     super.dispose();
   }
@@ -194,12 +197,64 @@ class _ReaderState extends State<Reader> {
         ? widget.source.conversation(row)
         : null;
     _brief = null;
+    _readBrief(row);
+  }
+
+  void _readBrief(MailRow? row) {
     _briefs?.cancel();
     _briefs = row != null && widget.source.features.value.inShort
         ? _briefOf(row).listen((b) {
             if (mounted) setState(() => _brief = b);
           })
         : null;
+  }
+
+  /// The conversation is being read again, and the mail changed since.
+  bool _reading = false, _changedSince = false;
+
+  /// The mail changed: replies that came join the open conversation. One
+  /// read at a time, however often the mail changes during a sync.
+  Future<void> _readAgain() async {
+    _changedSince = true;
+    if (_reading) return;
+    _reading = true;
+    while (_changedSince && mounted) {
+      _changedSince = false;
+      await _addArrived();
+    }
+    _reading = false;
+  }
+
+  Future<void> _addArrived() async {
+    final row = widget.row;
+    if (row == null || row.thread.isEmpty || row.folder == MailFolder.drafts) {
+      return;
+    }
+    final thread = _thread;
+    final List<MailRow> shown, now;
+    try {
+      // An email on its own may have become a conversation.
+      shown = await (thread?.catchError((Object _) => [row]) ?? [row]);
+      now = await widget.source.conversation(row);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || widget.row?.key != row.key || _thread != thread) return;
+    final before = {for (final m in shown) m.key: m};
+    final after = {for (final m in now) m.key};
+    // The same messages; or the one opened left, and the list says so.
+    if (setEquals(before.keys.toSet(), after) || !after.contains(row.key)) {
+      return;
+    }
+    setState(() {
+      // What was on screen stays as it was, open or closed, and read or
+      // not as when it opened.
+      for (final e in _plan(shown)) {
+        if (e is _Shown) _opened[e.row.key] = e.open;
+      }
+      _thread = Future.value([for (final m in now) before[m.key] ?? m]);
+    });
+    _readBrief(row);
   }
 
   /// The rules' brief at once, then the device model's words when it has
