@@ -9,6 +9,7 @@ import '../compose/remind_me.dart';
 import '../design/icons.dart';
 import '../design/look.dart';
 import '../design/motion.dart';
+import '../design/text_room.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
@@ -26,7 +27,8 @@ import '../widgets/button.dart';
 import '../widgets/bidi.dart';
 
 /// Row and header heights are fixed, so a 50,000-message inbox lays out
-/// without measuring rows it does not show.
+/// without measuring rows it does not show. Larger text only adds the same
+/// room to each ([rowExtent], [headerExtent]).
 const double kRowExtent = 110;
 
 /// A row with a chip of `Main` ("4 messages", "2 attachments"): taller.
@@ -40,13 +42,29 @@ const double _compactTrim = 5;
 const double _previewLine = 20;
 
 /// [kRowExtent] or [kConversationRowExtent] as Settings › Appearance
-/// makes them.
+/// makes them, with the room [scaler]'s larger text takes.
 /// [oneLine]: the row has one line under the subject whatever the look
 /// says ("No reply yet" in Waiting).
-double rowExtent(Appearance look, {bool chip = false, bool oneLine = false}) =>
-    (chip ? kConversationRowExtent : kRowExtent) -
-    (look.compact ? 2 * _compactTrim : 0) -
-    (look.previewLines == 1 || oneLine ? _previewLine : 0);
+double rowExtent(
+  Appearance look, {
+  bool chip = false,
+  bool oneLine = false,
+  TextScaler scaler = TextScaler.noScaling,
+}) {
+  final one = look.previewLines == 1 || oneLine;
+  return (chip ? kConversationRowExtent : kRowExtent) -
+      (look.compact ? 2 * _compactTrim : 0) -
+      (one ? _previewLine : 0) +
+      // Sender and subject, the preview, the chips.
+      2 * textRoom(scaler, PiumaFontSize.body) +
+      (one ? 1 : 2) * textRoom(scaler, PiumaFontSize.medium) +
+      (chip ? textRoom(scaler, PiumaFontSize.small) : 0);
+}
+
+/// [kHeaderExtent] with the room [scaler]'s larger text takes.
+double headerExtent(TextScaler scaler) =>
+    kHeaderExtent + textRoom(scaler, PiumaFontSize.label);
+
 const int _pageSize = 100;
 
 /// Each list as last read, per source: shown at once when it opens
@@ -848,6 +866,9 @@ class MessageListState extends State<MessageList>
     }
     final l = AppLocalizations.of(context);
     final look = PiumaLook.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    double extentOf({bool chip = false, bool oneLine = false}) =>
+        rowExtent(look, chip: chip, oneLine: oneLine, scaler: scaler);
     return CustomScrollView(
       slivers: [
         ...widget.top,
@@ -914,22 +935,21 @@ class MessageListState extends State<MessageList>
             itemCount: _itemCount,
             itemExtentBuilder: (index, _) {
               final item = _item(index);
-              if (item.header != null) return kHeaderExtent;
+              if (item.header != null) return headerExtent(scaler);
               if (_hiddenNotice(item.row)) return 0;
               final run = _noticeRun(item.row);
               if (run.length > 1) {
-                final extent = rowExtent(look, chip: true);
+                final extent = extentOf(chip: true);
                 return extent +
                     (_expandedNotices.contains(run.first.key)
                         ? run.fold<double>(
                             0,
-                            (sum, r) => sum + rowExtent(look, chip: _chips(r)),
+                            (sum, r) => sum + extentOf(chip: _chips(r)),
                           )
                         : 0);
               }
               final row = _loadedRow(item.row);
-              final extent = rowExtent(
-                look,
+              final extent = extentOf(
                 chip: row != null && _chips(row),
                 oneLine: widget.folder == MailFolder.waiting,
               );
@@ -1006,7 +1026,7 @@ class MessageListState extends State<MessageList>
                 return Column(
                   children: [
                     SizedBox(
-                      height: rowExtent(look, chip: true),
+                      height: extentOf(chip: true),
                       child:
                           archive == null ||
                               widget.onSwipe == null ||
@@ -1023,7 +1043,7 @@ class MessageListState extends State<MessageList>
                     if (expanded)
                       for (final notice in run)
                         SizedBox(
-                          height: rowExtent(look, chip: _chips(notice)),
+                          height: extentOf(chip: _chips(notice)),
                           child: InboxRowTile(
                             row: notice,
                             account: _account(notice.accountId),
@@ -1121,8 +1141,7 @@ class MessageListState extends State<MessageList>
                     );
               if (!_folding.contains(row.key)) return shown;
               // Folding: the row keeps its height inside, clipped, and fades.
-              final full = rowExtent(
-                look,
+              final full = extentOf(
                 chip: _chips(row),
                 oneLine: widget.folder == MailFolder.waiting,
               );

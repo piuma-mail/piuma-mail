@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../design/icons.dart';
 import '../design/motion.dart';
+import '../design/text_room.dart';
 import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
@@ -73,9 +74,11 @@ class LabelPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final (tint, ink) = labelTint(context, label.color);
     final l = AppLocalizations.of(context);
-    final height = large ? 26.0 : (phone ? 20.0 : 22.0);
     final dot = large ? 7.0 : (phone ? 5.0 : 6.0);
     final size = large ? 13.0 : (phone ? 11.0 : 12.0);
+    final height =
+        (large ? 26.0 : (phone ? 20.0 : 22.0)) +
+        textRoom(MediaQuery.textScalerOf(context), size, height: 1.2);
     final pill = Container(
       height: height,
       padding: EdgeInsets.symmetric(horizontal: large ? 10 : (phone ? 7 : 8)),
