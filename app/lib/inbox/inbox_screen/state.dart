@@ -154,6 +154,7 @@ class _InboxScreenState extends State<InboxScreen> {
   /// The open compose pane's starting point, or null when reading.
   Draft? _composing;
   String? _composeError;
+  bool _composeUnsaved = false;
 
   /// Bumped so a reopened pane starts from its new draft, and so what a
   /// pane closed since still has to say doesn't close the one open now.

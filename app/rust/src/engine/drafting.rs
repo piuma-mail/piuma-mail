@@ -22,7 +22,9 @@ use crate::api::engine::{
 pub(crate) async fn save_draft(message: OutgoingMessage) -> Result<MessageRef, EngineError> {
     let engine = engine()?;
     let id = AccountId(message.account_id);
-    let (account, password) = signed_in(id)?;
+    let account = store()?
+        .account(id)?
+        .ok_or_else(|| EngineError::new(ErrorKind::Other, "unknown account"))?;
     let before = message.draft.clone();
     let waiting = before.as_ref().and_then(waiting_id);
     let picked = message.signature_picked.then(|| {
@@ -67,6 +69,16 @@ pub(crate) async fn save_draft(message: OutgoingMessage) -> Result<MessageRef, E
             (None, None) => (None, None),
         }
     };
+    let password = match crate::login::load(id) {
+        Ok(password) => password,
+        Err(_) => {
+            if let Some(d) = &held {
+                store()?.release_waiting_draft(d.id, &me)?;
+            }
+            let kept = keep_offline(draft, held.map(|d| d.id), earlier)?;
+            return Ok(waiting_ref(id, kept));
+        }
+    };
     let shared = engine.store.clone();
     let (sent, in_place_of, ours) = (draft.clone(), earlier.clone(), held.clone());
     let saved = engine
@@ -95,11 +107,12 @@ pub(crate) async fn save_draft(message: OutgoingMessage) -> Result<MessageRef, E
         .await
         .map_err(|e| EngineError::new(ErrorKind::Other, e.to_string()))?;
     let saved = match saved {
-        Err(e) if e.is_offline() => {
+        Err(RemoteError::Store(e)) => return Err(e.into()),
+        Err(_) => {
             let kept = keep_offline(draft, held.map(|d| d.id), earlier)?;
             return Ok(waiting_ref(id, kept));
         }
-        other => other?,
+        Ok(saved) => saved,
     };
     if let Some(e) = earlier.filter(|_| saved.replaced) {
         store()?.remove_setting(&draft_signature_key(&copy_ref(&e)))?;
