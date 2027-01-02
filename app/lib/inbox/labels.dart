@@ -7,6 +7,7 @@ import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
+import '../settings/saving.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/text_field.dart';
@@ -211,8 +212,9 @@ class _ReaderLabelsState extends State<ReaderLabels> {
     }
   }
 
-  void _set(String keyword, bool add) {
+  void _set(String keyword, bool? on) {
     if (!mounted) return;
+    final add = on ?? widget.row.labels.contains(keyword);
     setState(
       () => _keywords = [
         for (final k in _keywords)
@@ -236,9 +238,15 @@ class _ReaderLabelsState extends State<ReaderLabels> {
           LabelPill(
             label: label,
             large: true,
-            onRemove: () {
+            onRemove: () async {
               _set(label.keyword, false);
-              widget.source.setLabel([row], label.keyword, false);
+              final saved = await trySaving(
+                context,
+                () => widget.source.setLabel([row], label.keyword, false),
+              );
+              if (!saved && widget.row.key == row.key) {
+                _set(label.keyword, true);
+              }
             },
           ),
         Builder(
@@ -317,7 +325,7 @@ Future<void> showLabelPicker(
   required List<MailRow> rows,
   Rect? anchor,
   bool phone = false,
-  void Function(String keyword, bool add)? onToggle,
+  void Function(String keyword, bool? on)? onToggle,
 }) async {
   if (rows.isEmpty) return;
   final l = AppLocalizations.of(context);
@@ -364,8 +372,9 @@ class LabelPicker extends StatefulWidget {
     this.onToggle,
   });
 
-  /// Told of each label put on or taken off.
-  final void Function(String keyword, bool add)? onToggle;
+  /// Told of each label put on or taken off, and again when that couldn't
+  /// be saved; null then means each row carries what it did at first.
+  final void Function(String keyword, bool? on)? onToggle;
 
   final MailSource source;
   final List<MailRow> rows;
@@ -389,6 +398,9 @@ class _LabelPickerState extends State<LabelPicker> {
       if (widget.rows.every((r) => r.labels.contains(l.keyword))) l.keyword,
   };
 
+  /// What was last saved here, by keyword.
+  final _kept = <String, bool>{};
+
   @override
   void dispose() {
     _field.dispose();
@@ -411,16 +423,43 @@ class _LabelPickerState extends State<LabelPicker> {
       _query.isNotEmpty &&
       !_labels.any((l) => l.name.toLowerCase() == _query.toLowerCase());
 
-  void _toggle(MailLabel label) {
-    final add = !_on.contains(label.keyword);
-    setState(() => add ? _on.add(label.keyword) : _on.remove(label.keyword));
-    widget.source.setLabel(widget.rows, label.keyword, add);
-    widget.onToggle?.call(label.keyword, add);
+  Future<void> _toggle(MailLabel label) async {
+    final keyword = label.keyword;
+    final add = !_on.contains(keyword);
+    void mark(bool on) => on ? _on.add(keyword) : _on.remove(keyword);
+    setState(() => mark(add));
+    widget.onToggle?.call(keyword, add);
+    final saved = await trySaving(
+      context,
+      () => widget.source.setLabel(widget.rows, keyword, add),
+      tell: () => _on.contains(keyword) == add,
+    );
+    if (saved) {
+      _kept[keyword] = add;
+      return;
+    }
+    // Toggled again meanwhile: that one says how it ends.
+    if (_on.contains(keyword) != add) return;
+    final carried = widget.rows.where((r) => r.labels.contains(keyword)).length;
+    final back =
+        _kept[keyword] ??
+        switch (carried) {
+          0 => false,
+          _ when carried == widget.rows.length => true,
+          _ => null,
+        };
+    mark(back ?? false);
+    if (mounted) setState(() {});
+    widget.onToggle?.call(keyword, back);
   }
 
   Future<void> _create() async {
-    final label = await widget.source.addLabel(_query);
-    if (!mounted) return;
+    MailLabel? made;
+    final saved = await trySaving(context, () async {
+      made = await widget.source.addLabel(_query);
+    });
+    final label = made;
+    if (!mounted || !saved || label == null) return;
     setState(() {
       if (!_labels.any((l) => l.id == label.id)) {
         _labels = [..._labels, label];
