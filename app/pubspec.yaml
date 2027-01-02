@@ -14,12 +14,12 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_contacts: ^2.6.4
-  flutter_local_notifications: ^23.0.4
+  flutter_local_notifications: ^23.2.0
   flutter_localizations:
     sdk: flutter
   flutter_rust_bridge: 2.13.0
   intl: any
-  local_auth: ^3.0.2
+  local_auth: ^3.0.4
   path_parsing: ^1.1.0
   path_provider: ^2.1.6
   pdf: ^3.13.1
