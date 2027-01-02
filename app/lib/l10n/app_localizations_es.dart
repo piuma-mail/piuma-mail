@@ -3058,6 +3058,9 @@ class AppLocalizationsEs extends AppLocalizations {
       'Aún no hay plantillas. Guarda lo que escribes como una.';
 
   @override
+  String get templatesFailed => 'No se pudieron mostrar tus plantillas.';
+
+  @override
   String templatesNoMatch(String query) {
     return 'Ninguna plantilla llamada “$query”';
   }
@@ -3393,6 +3396,9 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get groupsNone =>
       'Aún no hay grupos. Un grupo reúne direcciones, incluso de cuentas distintas, bajo un color y una firma.';
+
+  @override
+  String get groupsFailed => 'No se pudieron mostrar tus grupos.';
 
   @override
   String groupAddresses(int count) {

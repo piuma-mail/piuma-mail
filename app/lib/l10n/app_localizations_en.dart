@@ -3042,6 +3042,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get templatesNone => 'No templates yet. Save what you write as one.';
 
   @override
+  String get templatesFailed => 'Couldn’t show your templates.';
+
+  @override
   String templatesNoMatch(String query) {
     return 'No template called “$query”';
   }
@@ -3375,6 +3378,9 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get groupsNone =>
       'No groups yet. A group gathers addresses, even from different accounts, under one color and one signature.';
+
+  @override
+  String get groupsFailed => 'Couldn’t show your groups.';
 
   @override
   String groupAddresses(int count) {

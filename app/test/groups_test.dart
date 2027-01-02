@@ -46,6 +46,58 @@ Future<DemoMailSource> _settings(
   return source;
 }
 
+/// Groups that can't be read or written while [broken].
+class _Broken extends DemoMailSource {
+  _Broken() : super(now: _now, groups: true);
+  bool broken = false;
+
+  void _check() {
+    if (broken) throw StateError('disk full');
+  }
+
+  @override
+  Future<List<MailGroup>> groups() async {
+    _check();
+    return super.groups();
+  }
+
+  @override
+  Future<int> saveGroup(MailGroup group) async {
+    _check();
+    return super.saveGroup(group);
+  }
+
+  @override
+  Future<void> deleteGroup(int id) async {
+    _check();
+    return super.deleteGroup(id);
+  }
+}
+
+Future<void> _page(
+  WidgetTester tester,
+  MailSource source, {
+  bool phone = false,
+}) async {
+  tester.view.physicalSize = phone
+      ? const Size(390, 1400)
+      : const Size(1000, 1400);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    PiumaApp(
+      home: (_, _) => Scaffold(
+        body: SingleChildScrollView(
+          child: GroupsPage(source: source, phone: phone),
+        ),
+      ),
+    ),
+  );
+  await _settle(tester);
+}
+
+const _putBack = 'That change wasn’t saved, so it’s back as it was. Try again.';
+
 Future<DemoMailSource> _inbox(
   WidgetTester tester, {
   bool phone = false,
@@ -454,5 +506,49 @@ void main() {
     );
     expect(g.sender?.email, 'info@studio.it');
     expect(g.copyWith(sendFrom: 'x@y.z').sender?.email, 'matteo@studio.it');
+  });
+
+  for (final phone in [false, true]) {
+    final where = phone ? 'phone' : 'desktop';
+
+    testWidgets('$where: groups that can’t be read say so', (tester) async {
+      final source = _Broken()..broken = true;
+      await _page(tester, source, phone: phone);
+      expect(find.text('Couldn’t show your groups.'), findsOneWidget);
+      source.broken = false;
+      await tester.tap(find.text('Try again'));
+      await _settle(tester);
+      expect(find.text('Couldn’t show your groups.'), findsNothing);
+      expect(find.text((await source.groups()).first.name), findsWidgets);
+    });
+
+    testWidgets('$where: a group that can’t be saved goes back', (
+      tester,
+    ) async {
+      final source = _Broken();
+      await _page(tester, source, phone: phone);
+      final first = (await source.groups()).first;
+      source.broken = true;
+      // The first group is open: its first switch is "separate inbox".
+      final toggle = find.byType(PiumaSwitch).first;
+      await tester.ensureVisible(toggle);
+      expect(tester.widget<PiumaSwitch>(toggle).value, first.separateInbox);
+      await tester.tap(toggle);
+      await _settle(tester);
+      expect(tester.widget<PiumaSwitch>(toggle).value, first.separateInbox);
+      expect(find.text(_putBack), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('New group that fails says so', (tester) async {
+    final source = _Broken();
+    await _page(tester, source);
+    source.broken = true;
+    await tester.ensureVisible(find.text('New group'));
+    await tester.tap(find.text('New group'));
+    await _settle(tester);
+    expect(find.text(_putBack), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

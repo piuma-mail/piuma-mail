@@ -7,7 +7,10 @@ import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
+import '../widgets/button.dart';
+import '../widgets/load_failed.dart';
 import '../widgets/text_field.dart';
+import 'saving.dart';
 import 'settings_screen.dart' show SettingsHeader;
 import '../widgets/bidi.dart';
 
@@ -40,6 +43,21 @@ class _TemplatesPageState extends State<TemplatesPage> {
   final _text = TextEditingController();
   Timer? _saveTimer;
 
+  /// The list couldn't be read; what was shown before stays.
+  bool _failed = false;
+
+  /// Templates whose last save failed: their text stays on the page, which
+  /// says it isn't saved.
+  final _unsaved = <int>{};
+
+  /// Saves are numbered: only a template's last one says how it ended.
+  int _saves = 0;
+  final _lastSave = <int, int>{};
+
+  /// Who to tell, and in what words, when a save on the way out fails.
+  ScaffoldMessengerState? _messenger;
+  String _notSaved = '';
+
   /// Writing into the fields from code, not from the person.
   bool _filling = false;
 
@@ -60,8 +78,14 @@ class _TemplatesPageState extends State<TemplatesPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _messenger = ScaffoldMessenger.maybeOf(context);
+    _notSaved = AppLocalizations.of(context).settingNotSaved;
+  }
+
+  @override
   void dispose() {
-    _saveTimer?.cancel();
     _flush();
     _name.dispose();
     _text.dispose();
@@ -69,15 +93,24 @@ class _TemplatesPageState extends State<TemplatesPage> {
   }
 
   Future<void> _load({int? open}) async {
-    List<MailTemplate> templates;
+    _flush();
+    final List<MailTemplate> templates;
     try {
       templates = await widget.source.templates();
     } catch (_) {
-      templates = const [];
+      if (mounted) setState(() => _failed = true);
+      return;
     }
     if (!mounted) return;
+    // Words not kept yet stay as typed.
+    final typing = _saveTimer?.isActive ?? false;
+    final typed = {
+      for (final t in _templates ?? const <MailTemplate>[])
+        if (_unsaved.contains(t.id) || (typing && t.id == _open)) t.id: t,
+    };
     setState(() {
-      _templates = templates;
+      _failed = false;
+      _templates = [for (final t in templates) typed[t.id] ?? t];
       _pick(open ?? _open ?? templates.firstOrNull?.id);
     });
   }
@@ -114,34 +147,48 @@ class _TemplatesPageState extends State<TemplatesPage> {
   void _saveNow() {
     final t = _current;
     if (t == null) return;
+    unawaited(_save(t));
+  }
+
+  Future<void> _save(MailTemplate t) async {
     final name = t.name.trim().isEmpty ? _untitled : t.name.trim();
-    unawaited(
-      widget.source.saveTemplate(t.copyWith(name: name)).catchError((_) => 0),
-    );
+    final turn = _lastSave[t.id] = ++_saves;
+    var saved = true;
+    try {
+      await widget.source.saveTemplate(t.copyWith(name: name));
+    } catch (_) {
+      saved = false;
+    }
+    if (turn != _lastSave[t.id]) return;
+    if (!mounted) {
+      if (!saved) settingsNotice(_messenger, _notSaved);
+      return;
+    }
+    setState(() => saved ? _unsaved.remove(t.id) : _unsaved.add(t.id));
   }
 
   Future<void> _new() async {
     final l = AppLocalizations.of(context);
     _flush();
-    try {
-      final id = await widget.source.saveTemplate(
+    int? id;
+    final added = await trySaving(context, () async {
+      id = await widget.source.saveTemplate(
         MailTemplate(name: l.templateUntitled),
       );
-      await _load(open: id);
-    } catch (_) {
-      // Nothing was added.
-    }
+    });
+    if (added) await _load(open: id);
   }
 
   Future<void> _delete(MailTemplate t) async {
-    _saveTimer?.cancel();
-    try {
-      await widget.source.deleteTemplate(t.id);
-    } catch (_) {
+    _flush();
+    if (!await trySaving(context, () => widget.source.deleteTemplate(t.id))) {
       return;
     }
     if (!mounted) return;
-    setState(() => _open = null);
+    setState(() {
+      _open = null;
+      _unsaved.remove(t.id);
+    });
     await _load(open: _templates?.where((x) => x.id != t.id).firstOrNull?.id);
   }
 
@@ -175,6 +222,14 @@ class _TemplatesPageState extends State<TemplatesPage> {
             subtitle: l.templatesSubtitle,
           ),
           const SizedBox(height: 24),
+        ],
+        if (_failed) ...[
+          LoadFailed(
+            text: l.templatesFailed,
+            onRetry: _load,
+            phone: widget.phone,
+          ),
+          const SizedBox(height: 20),
         ],
         if (templates != null) ...[
           Container(
@@ -239,11 +294,31 @@ class _TemplatesPageState extends State<TemplatesPage> {
           Row(
             children: [
               Expanded(
-                child: Text(
-                  l.templateSavedAsYouType,
-                  style: PiumaType.small.copyWith(color: c.muted),
-                ),
+                child: _unsaved.contains(current.id)
+                    ? Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          l.templateNotSaved,
+                          style: PiumaType.small.copyWith(color: c.warn),
+                        ),
+                      )
+                    : Text(
+                        l.templateSavedAsYouType,
+                        style: PiumaType.small.copyWith(color: c.muted),
+                      ),
               ),
+              if (_unsaved.contains(current.id)) ...[
+                const SizedBox(width: PiumaSpace.s12),
+                PiumaButton(
+                  label: l.tryAgain,
+                  kind: PiumaButtonKind.secondary,
+                  size: widget.phone
+                      ? PiumaButtonSize.touch
+                      : PiumaButtonSize.compact,
+                  onPressed: _saveNow,
+                ),
+                const SizedBox(width: PiumaSpace.s12),
+              ],
               PiumaPressable(
                 onTap: () => _delete(current),
                 semanticLabel: l.actionDelete,

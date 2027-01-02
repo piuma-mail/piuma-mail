@@ -6,6 +6,7 @@ import 'package:piuma_mail/compose/templates.dart';
 import 'package:piuma_mail/design/icons.dart';
 import 'package:piuma_mail/inbox/inbox_screen.dart';
 import 'package:piuma_mail/mail/demo_source.dart';
+import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/settings/settings_screen.dart';
 import 'package:piuma_mail/settings/templates_page.dart';
@@ -69,6 +70,65 @@ Future<DemoMailSource> _settings(
   }
   return source;
 }
+
+/// Templates that can't be read or written while [broken].
+class _Broken extends DemoMailSource {
+  _Broken() : super(now: _now);
+  bool broken = false;
+
+  void _check() {
+    if (broken) throw StateError('disk full');
+  }
+
+  @override
+  Future<List<MailTemplate>> templates() async {
+    _check();
+    return super.templates();
+  }
+
+  @override
+  Future<int> saveTemplate(MailTemplate template) async {
+    _check();
+    return super.saveTemplate(template);
+  }
+
+  @override
+  Future<void> deleteTemplate(int id) async {
+    _check();
+    return super.deleteTemplate(id);
+  }
+}
+
+Future<void> _page(
+  WidgetTester tester,
+  MailSource source, {
+  bool phone = false,
+}) async {
+  tester.view.physicalSize = phone
+      ? const Size(390, 844)
+      : const Size(1000, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    PiumaApp(
+      home: (_, _) => Scaffold(
+        body: SingleChildScrollView(
+          child: TemplatesPage(source: source, phone: phone),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Finder _pageField(int i) => find
+    .descendant(
+      of: find.byType(TemplatesPage),
+      matching: find.byType(TextField),
+    )
+    .at(i);
+
+const _putBack = 'That change wasn’t saved, so it’s back as it was. Try again.';
 
 Finder _field(int i) => find
     .descendant(of: find.byType(ComposePane), matching: find.byType(TextField))
@@ -338,4 +398,68 @@ void main() {
       matchesGoldenFile('goldens/phone_templates_settings.png'),
     );
   }, tags: ['golden']);
+
+  for (final phone in [false, true]) {
+    final where = phone ? 'phone' : 'desktop';
+
+    testWidgets('$where: templates that can’t be read say so', (tester) async {
+      final source = _Broken()..broken = true;
+      await _page(tester, source, phone: phone);
+      expect(find.text('Couldn’t show your templates.'), findsOneWidget);
+      expect(
+        find.text('No templates yet. Save what you write as one.'),
+        findsNothing,
+      );
+      source.broken = false;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Couldn’t show your templates.'), findsNothing);
+      expect(find.text('Saved as you type'), findsOneWidget);
+    });
+
+    testWidgets('$where: a save that fails says so and keeps the words', (
+      tester,
+    ) async {
+      final source = _Broken();
+      await _page(tester, source, phone: phone);
+      final first = (await source.templates()).first;
+      source.broken = true;
+      await tester.enterText(_pageField(1), 'New words');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('The template could not be saved'), findsOneWidget);
+      expect(find.text('Saved as you type'), findsNothing);
+      expect(
+        tester.widget<TextField>(_pageField(1)).controller!.text,
+        'New words',
+      );
+
+      source.broken = false;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Saved as you type'), findsOneWidget);
+      expect(
+        (await source.templates()).firstWhere((t) => t.id == first.id).body,
+        'New words',
+      );
+    });
+  }
+
+  testWidgets('New and Delete that fail say so', (tester) async {
+    final source = _Broken();
+    await _page(tester, source);
+    final count = (await source.templates()).length;
+    source.broken = true;
+    await tester.tap(find.text('New template'));
+    await tester.pumpAndSettle();
+    expect(find.text(_putBack), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(find.text(_putBack), findsNothing);
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text(_putBack), findsOneWidget);
+    source.broken = false;
+    expect(await source.templates(), hasLength(count));
+  });
 }
