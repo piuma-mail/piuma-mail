@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 
 import '../design/motion.dart';
 import '../design/theme.dart';
@@ -10,12 +9,10 @@ import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
 import '../widgets/date_time_picker.dart';
 import '../widgets/dialog.dart';
+import '../widgets/load_failed.dart';
 import '../widgets/switch.dart';
 import 'account_page.dart' show SettingsBackLink;
-
-/// "Mon 27 Oct", as the away message writes its days.
-String awayDay(DateTime day, String locale) =>
-    DateFormat('EEE d MMM', locale).format(day);
+import 'day_text.dart';
 
 /// Settings › Accounts › Work › Away message (`RemindAwayPrintToApprove`,
 /// section 2): an automatic reply the mail server sends while the person
@@ -46,7 +43,13 @@ class AwayPage extends StatefulWidget {
 class _AwayPageState extends State<AwayPage> {
   final _subject = TextEditingController();
   final _body = TextEditingController();
+
+  /// Nothing can be changed before the message is read: a change sent
+  /// then would put an empty one in its place.
   bool _loaded = false;
+
+  /// It couldn't be read.
+  bool _failed = false;
   bool _on = false;
   DateTime? _start;
   DateTime? _end;
@@ -105,13 +108,15 @@ class _AwayPageState extends State<AwayPage> {
     final AwayMessage? m;
     try {
       m = await widget.source.awayMessage(widget.account.id);
-    } on AwayUnreachableException {
-      if (mounted) setState(() => _problem = _l.awayOffline);
-      return;
     } catch (_) {
+      if (mounted) setState(() => _failed = true);
       return;
     }
-    if (!mounted || m == null) return;
+    if (!mounted) return;
+    if (m == null) {
+      setState(() => _problem = _l.awayUnsupported);
+      return;
+    }
     final msg = m;
     setState(() {
       _loaded = true;
@@ -129,6 +134,11 @@ class _AwayPageState extends State<AwayPage> {
     _body.addListener(_typedBody);
   }
 
+  void _retry() {
+    setState(() => _failed = false);
+    unawaited(_load());
+  }
+
   /// "Away until 3 November": the day after the last, when it has one.
   void _fillIn() {
     final l = AppLocalizations.of(context);
@@ -140,12 +150,12 @@ class _AwayPageState extends State<AwayPage> {
     if (_madeSubject) {
       _subject.text = back == null
           ? l.awaySubjectPlain
-          : l.awaySubjectUntil(DateFormat('d MMMM', locale).format(back));
+          : l.awaySubjectUntil(longDay(back, locale));
     }
     if (_madeBody) {
       _body.text = back == null
           ? l.awayBodyPlain
-          : l.awayBodyUntil(DateFormat('EEEE d MMMM', locale).format(back));
+          : l.awayBodyUntil(longWeekday(back, locale));
     }
   }
 
@@ -280,11 +290,11 @@ class _AwayPageState extends State<AwayPage> {
     final locale = Localizations.localeOf(context).toLanguageTag();
     final phone = widget.phone;
     final from = switch (_start) {
-      final s? when s.isAfter(_today) => awayDay(s, locale),
+      final s? when s.isAfter(_today) => shortWeekday(s, locale),
       _ => l.awayToday,
     };
     final to = switch (_end) {
-      final e? => awayDay(e, locale),
+      final e? => shortWeekday(e, locale),
       null => l.awayNoEnd,
     };
     final problem = _problem;
@@ -304,79 +314,91 @@ class _AwayPageState extends State<AwayPage> {
       onChanged: _loaded ? _setOn : null,
     );
 
+    final pickFrom = _loaded ? () => _pick(last: false) : null;
+    final pickTo = _loaded ? () => _pick(last: true) : null;
+    final failed = _failed
+        ? LoadFailed(text: l.awayOffline, onRetry: _retry, phone: phone)
+        : null;
+
     if (phone) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(l.awayTitle, style: PiumaType.title.copyWith(color: c.fg)),
           const SizedBox(height: PiumaSpace.s12),
-          _Group(
-            children: [
-              _Row(
-                vertical: 8 - PiumaSwitch.room,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: ExcludeSemantics(
-                        child: Text(
-                          l.awayTitle,
-                          style: PiumaType.body.copyWith(color: c.fg),
+          if (failed != null)
+            failed
+          else ...[
+            _Group(
+              children: [
+                _Row(
+                  vertical: 8 - PiumaSwitch.room,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ExcludeSemantics(
+                          child: Text(
+                            l.awayTitle,
+                            style: PiumaType.body.copyWith(color: c.fg),
+                          ),
                         ),
                       ),
-                    ),
-                    toggle,
-                  ],
-                ),
-              ),
-              _Row(
-                onTap: () => _pick(last: false),
-                semanticLabel: '${l.awayFrom}, $from',
-                child: _Pair(label: l.awayFrom, value: from),
-              ),
-              _Row(
-                onTap: () => _pick(last: true),
-                semanticLabel: '${l.awayTo}, $to',
-                child: _Pair(label: l.awayTo, value: to),
-              ),
-            ],
-          ),
-          if (problemLine != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: PiumaEnter(child: problemLine),
-            ),
-          const SizedBox(height: PiumaSpace.s12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: BoxDecoration(
-              border: Border.all(color: c.line),
-              borderRadius: BorderRadius.circular(PiumaRadius.card),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _Bare(
-                  controller: _subject,
-                  label: l.awaySubject,
-                  style: PiumaType.body.copyWith(
-                    fontWeight: FontWeight.w500,
-                    color: c.fg,
+                      toggle,
+                    ],
                   ),
                 ),
-                const SizedBox(height: 6),
-                _Bare(
-                  controller: _body,
-                  label: l.awayMessage,
-                  lines: true,
-                  style: PiumaType.body.copyWith(
-                    fontSize: PiumaFontSize.medium,
-                    height: 1.5,
-                    color: c.muted,
-                  ),
+                _Row(
+                  onTap: pickFrom,
+                  semanticLabel: '${l.awayFrom}, $from',
+                  child: _Pair(label: l.awayFrom, value: from),
+                ),
+                _Row(
+                  onTap: pickTo,
+                  semanticLabel: '${l.awayTo}, $to',
+                  child: _Pair(label: l.awayTo, value: to),
                 ),
               ],
             ),
-          ),
+            if (problemLine != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: PiumaEnter(child: problemLine),
+              ),
+            const SizedBox(height: PiumaSpace.s12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                border: Border.all(color: c.line),
+                borderRadius: BorderRadius.circular(PiumaRadius.card),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _Bare(
+                    controller: _subject,
+                    readOnly: !_loaded,
+                    label: l.awaySubject,
+                    style: PiumaType.body.copyWith(
+                      fontWeight: FontWeight.w500,
+                      color: c.fg,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _Bare(
+                    controller: _body,
+                    readOnly: !_loaded,
+                    label: l.awayMessage,
+                    lines: true,
+                    style: PiumaType.body.copyWith(
+                      fontSize: PiumaFontSize.medium,
+                      height: 1.5,
+                      color: c.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       );
     }
@@ -400,127 +422,137 @@ class _AwayPageState extends State<AwayPage> {
           ),
         ),
         const SizedBox(height: 18),
-        Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            border: Border.all(color: c.line),
-            borderRadius: BorderRadius.circular(PiumaRadius.card),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 14 - PiumaSwitch.room,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: ExcludeSemantics(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            vertical: PiumaSwitch.room,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                l.awayTitle,
-                                style: PiumaType.body.copyWith(color: c.fg),
-                              ),
-                              Text(
-                                l.awayNote,
-                                style: PiumaType.small.copyWith(color: c.muted),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    toggle,
-                  ],
-                ),
-              ),
-              if (problemLine != null)
+        if (failed != null)
+          failed
+        else
+          Container(
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              border: Border.all(color: c.line),
+              borderRadius: BorderRadius.circular(PiumaRadius.card),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
-                  child: PiumaEnter(child: problemLine),
-                ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 14 - _DayChip.room,
-                ),
-                decoration: BoxDecoration(
-                  border: Border(top: BorderSide(color: c.line)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: ExcludeSemantics(
-                        child: Text(
-                          l.awayFrom,
-                          style: PiumaType.body.copyWith(color: c.fg),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14 - PiumaSwitch.room,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ExcludeSemantics(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: PiumaSwitch.room,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  l.awayTitle,
+                                  style: PiumaType.body.copyWith(color: c.fg),
+                                ),
+                                Text(
+                                  l.awayNote,
+                                  style: PiumaType.small.copyWith(
+                                    color: c.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                    _DayChip(
-                      text: from,
-                      label: '${l.awayFrom}, $from',
-                      onTap: () => _pick(last: false),
-                    ),
-                    const SizedBox(width: 12),
-                    ExcludeSemantics(
-                      child: Text(
-                        l.awayToInline,
-                        style: PiumaType.body.copyWith(color: c.muted),
+                      const SizedBox(width: 12),
+                      toggle,
+                    ],
+                  ),
+                ),
+                if (problemLine != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+                    child: PiumaEnter(child: problemLine),
+                  ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14 - _DayChip.room,
+                  ),
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: c.line)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ExcludeSemantics(
+                          child: Text(
+                            l.awayFrom,
+                            style: PiumaType.body.copyWith(color: c.fg),
+                          ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    _DayChip(
-                      text: to,
-                      label: '${l.awayTo}, $to',
-                      muted: _end == null,
-                      onTap: () => _pick(last: true),
-                    ),
-                  ],
+                      _DayChip(
+                        text: from,
+                        label: '${l.awayFrom}, $from',
+                        onTap: pickFrom,
+                      ),
+                      const SizedBox(width: 12),
+                      ExcludeSemantics(
+                        child: Text(
+                          l.awayToInline,
+                          style: PiumaType.body.copyWith(color: c.muted),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      _DayChip(
+                        text: to,
+                        label: '${l.awayTo}, $to',
+                        muted: _end == null,
+                        onTap: pickTo,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 18,
-                  vertical: 14,
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: c.line)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _Label(l.awaySubject),
+                      const SizedBox(height: 8),
+                      _Boxed(
+                        controller: _subject,
+                        label: l.awaySubject,
+                        readOnly: !_loaded,
+                      ),
+                      const SizedBox(height: 8),
+                      _Label(l.awayMessage),
+                      const SizedBox(height: 8),
+                      _Boxed(
+                        controller: _body,
+                        readOnly: !_loaded,
+                        label: l.awayMessage,
+                        lines: true,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        l.awayEndsNote,
+                        style: PiumaType.small.copyWith(color: c.muted),
+                      ),
+                    ],
+                  ),
                 ),
-                decoration: BoxDecoration(
-                  border: Border(top: BorderSide(color: c.line)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _Label(l.awaySubject),
-                    const SizedBox(height: 8),
-                    _Boxed(controller: _subject, label: l.awaySubject),
-                    const SizedBox(height: 8),
-                    _Label(l.awayMessage),
-                    const SizedBox(height: 8),
-                    _Boxed(
-                      controller: _body,
-                      label: l.awayMessage,
-                      lines: true,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      l.awayEndsNote,
-                      style: PiumaType.small.copyWith(color: c.muted),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
         const SizedBox(height: 40),
       ],
     );
@@ -623,7 +655,7 @@ class _DayChip extends StatelessWidget {
 
   final String text;
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final bool muted;
 
   @override
@@ -671,11 +703,13 @@ class _Boxed extends StatefulWidget {
     required this.controller,
     required this.label,
     this.lines = false,
+    this.readOnly = false,
   });
 
   final TextEditingController controller;
   final String label;
   final bool lines;
+  final bool readOnly;
 
   @override
   State<_Boxed> createState() => _BoxedState();
@@ -717,6 +751,7 @@ class _BoxedState extends State<_Boxed> {
         label: widget.label,
         focusNode: _focus,
         lines: widget.lines,
+        readOnly: widget.readOnly,
         style: PiumaType.body.copyWith(
           fontSize: PiumaFontSize.medium,
           height: widget.lines ? 1.55 : 1.4,
@@ -735,6 +770,7 @@ class _Bare extends StatelessWidget {
     required this.style,
     this.focusNode,
     this.lines = false,
+    this.readOnly = false,
   });
 
   final TextEditingController controller;
@@ -742,6 +778,7 @@ class _Bare extends StatelessWidget {
   final TextStyle style;
   final FocusNode? focusNode;
   final bool lines;
+  final bool readOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -752,6 +789,7 @@ class _Bare extends StatelessWidget {
       child: TextField(
         controller: controller,
         focusNode: focusNode,
+        readOnly: readOnly,
         minLines: 1,
         maxLines: lines ? null : 1,
         keyboardType: lines ? TextInputType.multiline : TextInputType.text,

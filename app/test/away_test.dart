@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -8,6 +10,7 @@ import 'package:piuma_mail/mail/mail_source.dart';
 import 'package:piuma_mail/main.dart';
 import 'package:piuma_mail/settings/account_page.dart';
 import 'package:piuma_mail/settings/away_page.dart';
+import 'package:piuma_mail/settings/day_text.dart';
 import 'package:piuma_mail/settings/settings_screen.dart';
 import 'package:piuma_mail/widgets/date_time_picker.dart';
 import 'package:piuma_mail/widgets/switch.dart';
@@ -19,6 +22,53 @@ final _before = DateTime(2026, 10, 21, 10, 30);
 final _away = DateTime(2026, 10, 28, 9, 15);
 
 const _work = 2;
+
+/// An away server that answers only when [gate] opens, and not at all while
+/// [broken].
+class _SlowAway extends DemoMailSource {
+  _SlowAway() : super(now: _before, away: true);
+
+  Completer<void>? gate;
+  bool broken = false;
+
+  @override
+  Future<AwayMessage?> awayMessage(int accountId) async {
+    await gate?.future;
+    if (broken) throw StateError('can’t be read');
+    return super.awayMessage(accountId);
+  }
+}
+
+/// The page alone, in [locale].
+Future<void> _page(
+  WidgetTester tester,
+  MailSource source, {
+  bool phone = false,
+  Locale locale = const Locale('en'),
+}) async {
+  tester.view.physicalSize = phone
+      ? const Size(390, 844)
+      : const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    PiumaApp(
+      locale: locale,
+      home: (_, _) => Material(
+        child: SingleChildScrollView(
+          child: AwayPage(
+            source: source,
+            account: source.accounts.firstWhere((a) => a.id == _work),
+            onBack: () {},
+            phone: phone,
+            now: () => _before,
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
 
 Future<DemoMailSource> _settings(
   WidgetTester tester, {
@@ -200,6 +250,97 @@ void main() {
       await _leave(tester);
     });
   }
+
+  for (final phone in [false, true]) {
+    final where = phone ? 'phone' : 'desktop';
+
+    testWidgets('$where: nothing can be changed before it is read', (
+      tester,
+    ) async {
+      final source = _SlowAway()..gate = Completer();
+      await _page(tester, source, phone: phone);
+      for (final day in ['Today', 'No end']) {
+        await tester.tap(find.text(day));
+        await tester.pumpAndSettle();
+        expect(find.byType(PickDay), findsNothing);
+      }
+      expect(tester.widget<TextField>(_awayField(0)).readOnly, isTrue);
+      expect(tester.widget<TextField>(_awayField(1)).readOnly, isTrue);
+      expect(source.awaySets, isEmpty);
+
+      source.gate!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Away until 3 November'), findsOneWidget);
+      expect(tester.widget<TextField>(_awayField(0)).readOnly, isFalse);
+      await tester.tap(find.text('Mon 2 Nov'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep it on until I turn it off'));
+      await tester.pumpAndSettle();
+      expect(source.awaySets.single.$2.on, isTrue);
+      expect(source.awaySets.single.$2.subject, 'Away until 3 November');
+      await _leave(tester);
+    });
+
+    testWidgets('$where: when it can’t be read, Try again reads it', (
+      tester,
+    ) async {
+      final source = _SlowAway()..broken = true;
+      await _page(tester, source, phone: phone);
+      expect(
+        find.text("Couldn't reach the server. Try again in a moment."),
+        findsOneWidget,
+      );
+      expect(find.byType(PiumaSwitch), findsNothing);
+      source.broken = false;
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Try again'), findsNothing);
+      expect(find.text('Away until 3 November'), findsOneWidget);
+      expect(source.awaySets, isEmpty);
+      await _leave(tester);
+    });
+  }
+
+  test('days are written as each language writes them', () {
+    final day = DateTime(2026, 11, 3);
+    String all(String locale) => [
+      shortWeekday(day, locale),
+      shortDay(day, locale),
+      longDay(day, locale),
+      longWeekday(day, locale),
+    ].join(' | ');
+    expect(all('en'), 'Tue 3 Nov | 3 Nov | 3 November | Tuesday 3 November');
+    expect(all('it'), 'mar 3 nov | 3 nov | 3 novembre | martedì 3 novembre');
+    expect(
+      all('de'),
+      'Di., 3. Nov. | 3. Nov. | 3. November | Dienstag, 3. November',
+    );
+    expect(
+      all('es'),
+      'mar, 3 nov | 3 nov | 3 de noviembre | martes, 3 de noviembre',
+    );
+    expect(all('fr'), 'mar. 3 nov. | 3 nov. | 3 novembre | mardi 3 novembre');
+    expect(
+      all('pt'),
+      'ter., 3 de nov. | 3 de nov. | 3 de novembro | '
+      'terça-feira, 3 de novembro',
+    );
+  });
+
+  testWidgets('the message sent has its language\'s dates', (tester) async {
+    final source = DemoMailSource(now: _before);
+    await _page(tester, source, locale: const Locale('de'));
+    await tester.tap(find.text('Kein Ende'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(PickDay), matching: find.text('30')),
+    );
+    await tester.pumpAndSettle();
+    final sent = source.awaySets.last.$2;
+    expect(sent.subject, 'Abwesend bis 31. Oktober');
+    expect(sent.body, contains('bis Samstag, 31. Oktober nicht da'));
+    await _leave(tester);
+  });
 
   testWidgets('"Keep it on" clears the last day', (tester) async {
     final source = await _settings(tester, on: true);

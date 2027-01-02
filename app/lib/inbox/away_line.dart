@@ -5,7 +5,7 @@ import '../design/theme.dart';
 import '../design/tokens.g.dart';
 import '../l10n/app_localizations.dart';
 import '../mail/mail_source.dart';
-import '../settings/away_page.dart' show awayDay;
+import '../settings/day_text.dart';
 
 /// The quiet line at the top of the inbox while an away message answers
 /// (`RemindAwayPrintToApprove`, section 2): the account's dot, "Away
@@ -29,7 +29,7 @@ class AwayLineView extends StatelessWidget {
     final l = AppLocalizations.of(context);
     final locale = Localizations.localeOf(context).toLanguageTag();
     final text = switch (end) {
-      final e? => l.awayLineUntil(account.name, awayDay(e, locale)),
+      final e? => l.awayLineUntil(account.name, shortWeekday(e, locale)),
       null => l.awayLineOn(account.name),
     };
     final style = PiumaType.small.copyWith(color: c.accentText);

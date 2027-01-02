@@ -18,6 +18,7 @@ import '../widgets/dialog.dart';
 import '../widgets/switch.dart';
 import '../widgets/text_field.dart';
 import 'contacts_card.dart';
+import 'day_text.dart';
 import 'quota_card.dart';
 import 'saving.dart';
 import '../widgets/bidi.dart';
@@ -542,7 +543,7 @@ class _AccountPageState extends State<AccountPage> {
                             ? l.awayRowOff
                             : switch (away.end) {
                                 final e? => l.awayRowUntil(
-                                  DateFormat('EEE d MMM', locale).format(e),
+                                  shortWeekday(e, locale),
                                 ),
                                 null => l.awayRowOn,
                               },
