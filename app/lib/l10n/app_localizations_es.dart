@@ -5694,6 +5694,9 @@ class AppLocalizationsEs extends AppLocalizations {
       'No se pudo contactar con el servidor. Inténtalo de nuevo en un momento.';
 
   @override
+  String get awayFailed => 'No se pudo mostrar tu respuesta automática.';
+
+  @override
   String awayLineUntil(String account, String date) {
     return 'Respuesta automática activa para $account hasta el $date';
   }

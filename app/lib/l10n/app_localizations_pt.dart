@@ -5689,6 +5689,10 @@ class AppLocalizationsPt extends AppLocalizations {
       'Não foi possível alcançar o servidor. Tente de novo daqui a pouco.';
 
   @override
+  String get awayFailed =>
+      'Não foi possível mostrar a sua resposta automática.';
+
+  @override
   String awayLineUntil(String account, String date) {
     return 'Resposta automática ativa para $account até $date';
   }

@@ -5712,6 +5712,9 @@ class AppLocalizationsIt extends AppLocalizations {
   String get awayOffline => 'Server non raggiungibile. Riprova tra poco.';
 
   @override
+  String get awayFailed => 'Impossibile mostrare la tua risposta automatica.';
+
+  @override
   String awayLineUntil(String account, String date) {
     return 'Risposta automatica attiva per $account fino a $date';
   }

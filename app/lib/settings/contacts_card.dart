@@ -13,6 +13,7 @@ import '../widgets/bidi.dart';
 import '../widgets/button.dart';
 import '../widgets/dialog.dart';
 import '../widgets/switch.dart';
+import 'day_text.dart';
 import 'saving.dart';
 
 /// An account's Contacts card (`ContactsAccountToApprove`,
@@ -284,7 +285,7 @@ class _ContactsCardState extends State<ContactsCard> {
     final days = civilDaysBetween(at, now);
     if (days == 0) return l.accountAtTime(DateFormat.Hm(locale).format(at));
     if (days == 1) return l.contactsYesterday;
-    return l.contactsOnDate(DateFormat('d MMM', locale).format(at));
+    return l.contactsOnDate(shortDay(at, locale));
   }
 
   @override

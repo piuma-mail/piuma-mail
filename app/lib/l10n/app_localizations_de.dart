@@ -5706,6 +5706,10 @@ class AppLocalizationsDe extends AppLocalizations {
       'Der Server war nicht erreichbar. Versuche es gleich noch einmal.';
 
   @override
+  String get awayFailed =>
+      'Deine Abwesenheitsnotiz konnte nicht angezeigt werden.';
+
+  @override
   String awayLineUntil(String account, String date) {
     return 'Abwesenheitsnotiz für $account aktiv bis $date';
   }
